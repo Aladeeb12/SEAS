@@ -1,0 +1,637 @@
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:image/image.dart' as img;
+
+import '../../../../core/utils/qr_payload_signer.dart';
+import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
+import '../../domain/entities/omr_grading_models.dart';
+import '../../domain/repositories/omr_engine.dart';
+
+/// Cross-Platform Offline OMR Grading Engine executed inside background [Isolate.run].
+///
+/// Runs identically on Android, iOS, Windows, and Linux with zero native NDK/CMake friction:
+/// 1. Image Decode & Normalization
+/// 2. Grayscale Conversion + 2D Integral Image (`O(1)` local mean)
+/// 3. 4-Corner Fiducial Anchor Detection (`8x8mm` solid black squares) + Convex Quad Sanity Check
+/// 4. 8x8 Projective Homography Matrix (`A4 mm -> Source px`)
+/// 5. Hybrid Identity Resolution (Signed QR Payload OR 6-Digit Student ID Bubble Grid + Version Row)
+/// 6. Local Adaptive Thresholding + `76%` Inner Circular ROI Fill-Ratio Sampling
+/// 7. Anomaly Classification (`OK`, `BLANK`, `DOUBLE_MARK`) & Score Aggregation
+/// 8. Visual Audit Overlay Rendering (Green/Red/Orange rings + Fiducial boxes)
+class PureDartIsolateOmrEngine implements OmrEngine {
+  const PureDartIsolateOmrEngine();
+
+  @override
+  String get engineName => 'SEAS-PureDart-Isolate-v3';
+
+  @override
+  Future<OmrSheetGradingResult> gradeSheet(OmrGradingInput input) {
+    return Isolate.run(() => _gradeSheetSync(input, engineName));
+  }
+
+  @override
+  Future<List<OmrSheetGradingResult>> gradeBatch(
+    List<OmrGradingInput> inputs, {
+    int maxConcurrency = 4,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    if (inputs.isEmpty) return const [];
+    final concurrency = maxConcurrency.clamp(1, 6);
+    final results = List<OmrSheetGradingResult?>.filled(inputs.length, null);
+    var nextIdx = 0;
+    var completed = 0;
+
+    Future<void> worker() async {
+      while (true) {
+        final idx = nextIdx++;
+        if (idx >= inputs.length) break;
+        results[idx] = await gradeSheet(inputs[idx]);
+        completed++;
+        onProgress?.call(completed, inputs.length);
+      }
+    }
+
+    await Future.wait(List.generate(math.min(concurrency, inputs.length), (_) => worker()));
+    return results.cast<OmrSheetGradingResult>();
+  }
+}
+
+/// Top-level isolate entrypoint: executes the complete 9-stage OMR pipeline synchronously off the UI thread.
+OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) {
+  final sw = Stopwatch()..start();
+
+  if (input.answerKey.isEmpty) {
+    throw const OmrGradingException(
+      'EMPTY_ANSWER_KEY',
+      'مفتاح الإجابة فارغ؛ لا يمكن تصحيح الورقة بدون أسئلة محددة.',
+    );
+  }
+
+  final decoded = img.decodeImage(input.imageBytes);
+  if (decoded == null) {
+    throw const OmrGradingException(
+      'IMAGE_DECODE_FAILED',
+      'تعذر فك ترميز صورة الورقة. يرجى التأكد من أن الملف صورة صالحة (JPG / PNG).',
+    );
+  }
+
+  final cfg = input.config;
+  final work = decoded.width > cfg.maxWorkingWidthPx
+      ? img.copyResize(decoded, width: cfg.maxWorkingWidthPx)
+      : decoded.clone();
+  final w = work.width;
+  final h = work.height;
+
+  // 1. Grayscale conversion + 2D Integral Image for O(1) Local Adaptive Thresholding
+  final gray = Uint8List(w * h);
+  for (var y = 0; y < h; y++) {
+    final rowOffset = y * w;
+    for (var x = 0; x < w; x++) {
+      final px = work.getPixel(x, y);
+      gray[rowOffset + x] =
+          ((0.299 * px.r) + (0.587 * px.g) + (0.114 * px.b)).round().clamp(0, 255);
+    }
+  }
+  final integral = _buildIntegralImage(gray, w, h);
+
+  // 2. Detect 4 Corner Anchor Fiducials (TL, TR, BL, BR)
+  final fids = _detectCornerFiducials(gray, integral, w, h);
+  if (fids == null && cfg.requireAllFourFiducials) {
+    throw const OmrGradingException(
+      'FIDUCIALS_NOT_FOUND',
+      'تعذر رصد علامات الزوايا الأربع السوداء بوضوح. يرجى إظهار كامل الورقة داخل الإطار وتجنب قص الحواف.',
+    );
+  }
+
+  // 3. Solve 8x8 Projective Homography: Canonical A4 (mm) -> Source Image (px)
+  final spec = input.layoutSpec;
+  final homography = fids != null
+      ? _computeHomography(
+          spec.fiducialCentersMm.map((p) => p.toList()).toList(),
+          fids,
+        )
+      : null;
+
+  if (fids != null && homography == null && cfg.requireAllFourFiducials) {
+    throw const OmrGradingException(
+      'DEGENERATE_PERSPECTIVE',
+      'زاوية تصوير الورقة مائلة بشكل حاد يتعذر تصحيحه. يرجى التقاط الصورة بشكل عمودي أكثر.',
+    );
+  }
+
+  final localWinHalf = math.max(16, (w * 0.032).round());
+
+  // 4. Hybrid Identity Resolution (QR Payload OR Generic Student ID Bubble Grid)
+  String? resolvedStudentCode = input.studentCodeHint;
+  String? resolvedVersionCode = input.versionCodeHint;
+  StudentIdReadResult? studentIdRead;
+
+  if (input.qrPayload != null && input.qrPayload!.trim().isNotEmpty) {
+    final parsed = QrPayloadSigner.parse(input.qrPayload!);
+    if (parsed != null) {
+      resolvedStudentCode ??= parsed.studentCode;
+      resolvedVersionCode ??= parsed.versionCode;
+    }
+  }
+
+  if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid) {
+    studentIdRead = _readStudentIdAndVersionGrid(
+      gray: gray,
+      integral: integral,
+      w: w,
+      h: h,
+      gridSpec: spec.studentIdGrid,
+      homography: homography,
+      winHalf: localWinHalf,
+      cfg: cfg,
+    );
+    resolvedStudentCode ??= studentIdRead.rawAcademicNumber;
+    resolvedVersionCode ??= studentIdRead.detectedVersionCode;
+  }
+
+  // 5. Grade all questions using deterministic millimeter centers from OmrSheetLayoutSpec
+  final innerRadiusMm = spec.bubbleRadiusMm * 0.76;
+  final grades = <OmrQuestionGrade>[];
+
+  double totalScore = 0.0;
+  double maxScore = 0.0;
+  var correctCnt = 0;
+  var wrongCnt = 0;
+  var blankCnt = 0;
+  var doubleMarkCnt = 0;
+
+  for (var i = 0; i < input.answerKey.length; i++) {
+    final qSpec = input.answerKey[i];
+    final optionKeys = qSpec.type.optionKeys;
+    final ratios = <String, double>{};
+    final marked = <String>[];
+
+    for (var optIdx = 0; optIdx < optionKeys.length; optIdx++) {
+      final centerMm = spec.answerBubbleCenterMm(i, optIdx);
+      final ratio = _measureBubbleFillRatio(
+        gray: gray,
+        integral: integral,
+        w: w,
+        h: h,
+        cxMm: centerMm.x,
+        cyMm: centerMm.y,
+        radiusMm: innerRadiusMm,
+        homography: homography,
+        winHalf: localWinHalf,
+        adaptiveDelta: cfg.adaptiveDarkDelta,
+      );
+      final roundedRatio = double.parse(ratio.toStringAsFixed(3));
+      ratios[optionKeys[optIdx]] = roundedRatio;
+      if (ratio >= cfg.fillThreshold) {
+        marked.add(optionKeys[optIdx]);
+      }
+    }
+
+    final String detected;
+    final OmrAnswerFlag flag;
+    if (marked.isEmpty) {
+      detected = 'BLANK';
+      flag = OmrAnswerFlag.blank;
+      blankCnt++;
+    } else if (marked.length > 1) {
+      detected = 'MULTI';
+      flag = OmrAnswerFlag.doubleMark;
+      doubleMarkCnt++;
+    } else {
+      detected = marked.first;
+      flag = OmrAnswerFlag.ok;
+    }
+
+    final isCorrect = flag == OmrAnswerFlag.ok && detected == qSpec.correctOption;
+    final earned = isCorrect ? qSpec.marks : 0.0;
+    maxScore += qSpec.marks;
+    if (isCorrect) {
+      correctCnt++;
+      totalScore += earned;
+    } else if (flag == OmrAnswerFlag.ok) {
+      wrongCnt++;
+    }
+
+    grades.add(
+      OmrQuestionGrade(
+        questionNumber: qSpec.questionNumber,
+        questionType: qSpec.type,
+        detectedOption: detected,
+        correctOption: qSpec.correctOption,
+        flag: flag,
+        maxMarks: qSpec.marks,
+        earnedMarks: earned,
+        isCorrect: isCorrect,
+        fillRatios: ratios,
+      ),
+    );
+  }
+
+  // 6. Optional Annotated Visual Audit Overlay (Green/Red/Orange rings + Fiducials)
+  Uint8List? overlayJpeg;
+  if (cfg.generateVisualAuditOverlay) {
+    final annotated = _renderVisualAuditOverlay(
+      canvasImage: work,
+      spec: spec,
+      grades: grades,
+      homography: homography,
+      fids: fids,
+    );
+    overlayJpeg = Uint8List.fromList(
+      img.encodeJpg(annotated, quality: cfg.overlayJpegQuality),
+    );
+  }
+
+  sw.stop();
+
+  final requiresReview = blankCnt > 0 ||
+      doubleMarkCnt > 0 ||
+      (studentIdRead?.requiresIdentityReview ?? false);
+
+  return OmrSheetGradingResult(
+    engineName: engineName,
+    qrPayload: input.qrPayload,
+    resolvedStudentCode: resolvedStudentCode,
+    resolvedVersionCode: resolvedVersionCode,
+    studentIdRead: studentIdRead,
+    fiducialsDetected: fids != null,
+    detectedFiducialPixels: fids,
+    totalScore: double.parse(totalScore.toStringAsFixed(2)),
+    maxScore: double.parse(maxScore.toStringAsFixed(2)),
+    correctCount: correctCnt,
+    wrongCount: wrongCnt,
+    blankCount: blankCnt,
+    doubleMarkCount: doubleMarkCnt,
+    requiresReview: requiresReview,
+    processingMs: sw.elapsedMicroseconds / 1000.0,
+    questionGrades: grades,
+    annotatedAuditImageJpeg: overlayJpeg,
+    gradedAtUtc: DateTime.now().toUtc(),
+  );
+}
+
+StudentIdReadResult _readStudentIdAndVersionGrid({
+  required Uint8List gray,
+  required Int32List integral,
+  required int w,
+  required int h,
+  required StudentIdGridSpec gridSpec,
+  required List<double>? homography,
+  required int winHalf,
+  required OmrEngineConfig cfg,
+}) {
+  final buffer = StringBuffer();
+  final ambiguousCols = <int>[];
+  final idInnerR = gridSpec.bubbleRadiusMm * 0.76;
+
+  for (var col = 0; col < gridSpec.digitColumns; col++) {
+    final markedDigits = <int>[];
+    for (var digit = 0; digit <= 9; digit++) {
+      final center = gridSpec.digitBubbleCenter(col, digit);
+      final ratio = _measureBubbleFillRatio(
+        gray: gray,
+        integral: integral,
+        w: w,
+        h: h,
+        cxMm: center.x,
+        cyMm: center.y,
+        radiusMm: idInnerR,
+        homography: homography,
+        winHalf: winHalf,
+        adaptiveDelta: cfg.adaptiveDarkDelta,
+      );
+      if (ratio >= cfg.fillThreshold) {
+        markedDigits.add(digit);
+      }
+    }
+
+    if (markedDigits.length == 1) {
+      buffer.write(markedDigits.first);
+    } else {
+      buffer.write('?');
+      ambiguousCols.add(col);
+    }
+  }
+
+  // Read Exam Version Selector Row (A, B, C, D)
+  final markedVersions = <String>[];
+  final verInnerR = gridSpec.versionBubbleRadiusMm * 0.76;
+  for (var vIdx = 0; vIdx < gridSpec.versionCodes.length; vIdx++) {
+    final center = gridSpec.versionBubbleCenter(vIdx);
+    final ratio = _measureBubbleFillRatio(
+      gray: gray,
+      integral: integral,
+      w: w,
+      h: h,
+      cxMm: center.x,
+      cyMm: center.y,
+      radiusMm: verInnerR,
+      homography: homography,
+      winHalf: winHalf,
+      adaptiveDelta: cfg.adaptiveDarkDelta,
+    );
+    if (ratio >= cfg.fillThreshold) {
+      markedVersions.add(gridSpec.versionCodes[vIdx]);
+    }
+  }
+
+  return StudentIdReadResult(
+    rawAcademicNumber: buffer.toString(),
+    detectedVersionCode: markedVersions.length == 1 ? markedVersions.first : null,
+    hasAmbiguousDigits: ambiguousCols.isNotEmpty,
+    ambiguousColumnIndices: ambiguousCols,
+    versionAmbiguous: markedVersions.length != 1,
+  );
+}
+
+img.Image _renderVisualAuditOverlay({
+  required img.Image canvasImage,
+  required OmrSheetLayoutSpec spec,
+  required List<OmrQuestionGrade> grades,
+  required List<double>? homography,
+  required List<List<double>>? fids,
+}) {
+  final w = canvasImage.width;
+  final h = canvasImage.height;
+  final pxPerMmApprox = w / OmrSheetLayoutSpec.pageWidthMm;
+  final ringRadiusPx = math.max(5, (spec.bubbleRadiusMm * pxPerMmApprox * 1.15).round());
+
+  final green = img.ColorRgb8(16, 185, 129);
+  final red = img.ColorRgb8(220, 38, 38);
+  final orange = img.ColorRgb8(245, 158, 11);
+  final cyan = img.ColorRgb8(6, 182, 212);
+
+  // Mark the 4 detected corner fiducials with cyan targets
+  if (fids != null) {
+    for (final pt in fids) {
+      final cx = pt[0].round();
+      final cy = pt[1].round();
+      img.drawCircle(canvasImage, x: cx, y: cy, radius: math.max(8, ringRadiusPx), color: cyan);
+      img.drawCircle(canvasImage, x: cx, y: cy, radius: math.max(9, ringRadiusPx + 1), color: cyan);
+    }
+  }
+
+  for (var i = 0; i < grades.length; i++) {
+    final g = grades[i];
+    final keys = g.questionType.optionKeys;
+
+    for (var optIdx = 0; optIdx < keys.length; optIdx++) {
+      final key = keys[optIdx];
+      final centerMm = spec.answerBubbleCenterMm(i, optIdx);
+      final pt = _mapMmToPx(centerMm.x, centerMm.y, w, h, homography);
+      final cx = pt[0].round();
+      final cy = pt[1].round();
+
+      if (g.flag == OmrAnswerFlag.blank) {
+        if (key == g.correctOption) {
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx, color: orange);
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx + 1, color: orange);
+        }
+      } else if (g.flag == OmrAnswerFlag.doubleMark) {
+        final ratio = g.fillRatios[key] ?? 0.0;
+        if (ratio >= 0.40 || key == g.correctOption) {
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx, color: orange);
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx + 1, color: orange);
+        }
+      } else if (g.isCorrect && key == g.detectedOption) {
+        img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx, color: green);
+        img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx + 1, color: green);
+      } else if (!g.isCorrect) {
+        if (key == g.detectedOption) {
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx, color: red);
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx + 1, color: red);
+        } else if (key == g.correctOption) {
+          img.fillCircle(
+            canvasImage,
+            x: cx,
+            y: cy,
+            radius: math.max(3, ringRadiusPx ~/ 2),
+            color: green,
+          );
+        }
+      }
+    }
+  }
+
+  return canvasImage;
+}
+
+Int32List _buildIntegralImage(Uint8List gray, int w, int h) {
+  final stride = w + 1;
+  final integ = Int32List((h + 1) * stride);
+  for (var y = 0; y < h; y++) {
+    var rowSum = 0;
+    final prevRow = y * stride;
+    final currRow = (y + 1) * stride;
+    final gRow = y * w;
+    for (var x = 0; x < w; x++) {
+      rowSum += gray[gRow + x];
+      integ[currRow + x + 1] = integ[prevRow + x + 1] + rowSum;
+    }
+  }
+  return integ;
+}
+
+double _localMean(Int32List integ, int w, int h, int cx, int cy, int half) {
+  final stride = w + 1;
+  final x1 = math.max(0, cx - half);
+  final y1 = math.max(0, cy - half);
+  final x2 = math.min(w - 1, cx + half);
+  final y2 = math.min(h - 1, cy + half);
+  final sum = integ[(y2 + 1) * stride + (x2 + 1)] -
+      integ[y1 * stride + (x2 + 1)] -
+      integ[(y2 + 1) * stride + x1] +
+      integ[y1 * stride + x1];
+  final area = (x2 - x1 + 1) * (y2 - y1 + 1);
+  return area > 0 ? sum / area : 255.0;
+}
+
+double _measureBubbleFillRatio({
+  required Uint8List gray,
+  required Int32List integral,
+  required int w,
+  required int h,
+  required double cxMm,
+  required double cyMm,
+  required double radiusMm,
+  required List<double>? homography,
+  required int winHalf,
+  required double adaptiveDelta,
+}) {
+  var dark = 0;
+  var total = 0;
+  const steps = 4; // 9x9 circular sampling grid (~49 interior sample points)
+
+  for (var dy = -steps; dy <= steps; dy++) {
+    for (var dx = -steps; dx <= steps; dx++) {
+      final nx = dx / steps;
+      final ny = dy / steps;
+      if (nx * nx + ny * ny > 1.0) continue;
+
+      final sxMm = cxMm + nx * radiusMm;
+      final syMm = cyMm + ny * radiusMm;
+      final pt = _mapMmToPx(sxMm, syMm, w, h, homography);
+      final px = pt[0].round();
+      final py = pt[1].round();
+      if (px < 0 || py < 0 || px >= w || py >= h) continue;
+
+      final lum = gray[py * w + px];
+      final mean = _localMean(integral, w, h, px, py, winHalf);
+      if (lum < mean - adaptiveDelta) {
+        dark++;
+      }
+      total++;
+    }
+  }
+  return total > 0 ? dark / total : 0.0;
+}
+
+List<double> _mapMmToPx(double xMm, double yMm, int w, int h, List<double>? hMat) {
+  if (hMat == null) {
+    return [
+      (xMm / OmrSheetLayoutSpec.pageWidthMm) * w,
+      (yMm / OmrSheetLayoutSpec.pageHeightMm) * h,
+    ];
+  }
+  final denom = hMat[6] * xMm + hMat[7] * yMm + 1.0;
+  final px = (hMat[0] * xMm + hMat[1] * yMm + hMat[2]) / denom;
+  final py = (hMat[3] * xMm + hMat[4] * yMm + hMat[5]) / denom;
+  return [px, py];
+}
+
+/// Fast quadrant detector for the 4 solid black 8mm x 8mm corner fiducials with geometric sanity checks.
+List<List<double>>? _detectCornerFiducials(Uint8List gray, Int32List integ, int w, int h) {
+  final estHalf = math.max(4, (w * 0.016).round());
+  final bgHalf = estHalf * 3;
+
+  List<double>? findInBox(int x1, int y1, int x2, int y2, double cornerRefX, double cornerRefY) {
+    double bestScore = -1e9;
+    double bestX = -1;
+    double bestY = -1;
+    final step = math.max(2, estHalf ~/ 3);
+    final diag = math.sqrt(w * w + h * h);
+
+    for (var y = y1; y < y2; y += step) {
+      for (var x = x1; x < x2; x += step) {
+        final innerMean = _localMean(integ, w, h, x, y, estHalf);
+        if (innerMean > 115) continue;
+        final outerMean = _localMean(integ, w, h, x, y, bgHalf);
+        final contrast = outerMean - innerMean;
+        if (contrast <= 48) continue;
+
+        // Reward solid black markers close to the outer paper corner so inner QR finders never win.
+        final distNorm = math.sqrt(math.pow(x - cornerRefX, 2) + math.pow(y - cornerRefY, 2)) / diag;
+        final score = contrast - (innerMean * 0.25) - (distNorm * 140.0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestX = x.toDouble();
+          bestY = y.toDouble();
+        }
+      }
+    }
+    if (bestX < 0) return null;
+
+    // Refine centroid using dark pixels relative to local neighborhood
+    final localBg = _localMean(integ, w, h, bestX.round(), bestY.round(), bgHalf);
+    final darkCutoff = math.min(125.0, localBg * 0.65);
+    double sumX = 0;
+    double sumY = 0;
+    var cnt = 0;
+    final r = estHalf * 2;
+    final yStart = math.max(0, bestY.round() - r);
+    final yEnd = math.min(h - 1, bestY.round() + r);
+    final xStart = math.max(0, bestX.round() - r);
+    final xEnd = math.min(w - 1, bestX.round() + r);
+
+    for (var y = yStart; y <= yEnd; y++) {
+      final row = y * w;
+      for (var x = xStart; x <= xEnd; x++) {
+        if (gray[row + x] < darkCutoff) {
+          sumX += x;
+          sumY += y;
+          cnt++;
+        }
+      }
+    }
+    return cnt > 10 ? [sumX / cnt, sumY / cnt] : [bestX, bestY];
+  }
+
+  final tl = findInBox(estHalf, estHalf, (w * 0.28).round(), (h * 0.24).round(), 0, 0);
+  final tr = findInBox((w * 0.72).round(), estHalf, w - estHalf, (h * 0.24).round(), w.toDouble(), 0);
+  final bl = findInBox(estHalf, (h * 0.76).round(), (w * 0.28).round(), h - estHalf, 0, h.toDouble());
+  final br = findInBox(
+    (w * 0.72).round(),
+    (h * 0.76).round(),
+    w - estHalf,
+    h - estHalf,
+    w.toDouble(),
+    h.toDouble(),
+  );
+
+  if (tl == null || tr == null || bl == null || br == null) return null;
+
+  // Geometric sanity check: corners must form a non-collapsed sheet quad
+  final topW = math.sqrt(math.pow(tr[0] - tl[0], 2) + math.pow(tr[1] - tl[1], 2));
+  final botW = math.sqrt(math.pow(br[0] - bl[0], 2) + math.pow(br[1] - bl[1], 2));
+  final leftH = math.sqrt(math.pow(bl[0] - tl[0], 2) + math.pow(bl[1] - tl[1], 2));
+  final rightH = math.sqrt(math.pow(br[0] - tr[0], 2) + math.pow(br[1] - tr[1], 2));
+
+  if (topW < w * 0.35 || botW < w * 0.35 || leftH < h * 0.35 || rightH < h * 0.35) {
+    return null;
+  }
+
+  return [tl, tr, bl, br];
+}
+
+/// Solve 8x8 projective Homography H mapping src[i] -> dst[i] via Gaussian elimination with partial pivoting.
+List<double>? _computeHomography(List<List<double>> src, List<List<double>> dst) {
+  final a = List.generate(8, (_) => List<double>.filled(9, 0.0));
+  for (var i = 0; i < 4; i++) {
+    final sx = src[i][0];
+    final sy = src[i][1];
+    final dx = dst[i][0];
+    final dy = dst[i][1];
+    final r1 = i * 2;
+    a[r1][0] = sx;
+    a[r1][1] = sy;
+    a[r1][2] = 1.0;
+    a[r1][6] = -dx * sx;
+    a[r1][7] = -dx * sy;
+    a[r1][8] = dx;
+
+    final r2 = i * 2 + 1;
+    a[r2][3] = sx;
+    a[r2][4] = sy;
+    a[r2][5] = 1.0;
+    a[r2][6] = -dy * sx;
+    a[r2][7] = -dy * sy;
+    a[r2][8] = dy;
+  }
+
+  for (var col = 0; col < 8; col++) {
+    var pivot = col;
+    for (var r = col + 1; r < 8; r++) {
+      if (a[r][col].abs() > a[pivot][col].abs()) pivot = r;
+    }
+    if (a[pivot][col].abs() < 1e-10) return null;
+    final tmp = a[col];
+    a[col] = a[pivot];
+    a[pivot] = tmp;
+
+    final div = a[col][col];
+    for (var c = col; c < 9; c++) {
+      a[col][c] /= div;
+    }
+    for (var r = 0; r < 8; r++) {
+      if (r == col) continue;
+      final factor = a[r][col];
+      for (var c = col; c < 9; c++) {
+        a[r][c] -= factor * a[col][c];
+      }
+    }
+  }
+
+  return List<double>.generate(8, (i) => a[i][8]);
+}

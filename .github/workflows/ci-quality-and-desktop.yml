@@ -1,0 +1,106 @@
+name: SEAS Multi-Platform CI (Analyze, Test, Windows & Linux Desktop)
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ci-quality-and-desktop.yml'
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+jobs:
+  analyze-and-test:
+    name: Flutter Codegen, Static Analysis & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SQLite3 shared library for Drift in-memory tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
+
+      - name: Setup Flutter (Stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies, generate Drift code & analyze
+        working-directory: mobile
+        run: |
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter analyze --no-fatal-infos
+
+      - name: Run OMR Engine, Offline PDF & Drift Database Tests
+        working-directory: mobile
+        run: flutter test --reporter expanded
+
+  build-windows-desktop:
+    name: Build Windows Desktop App (.exe)
+    runs-on: windows-latest
+    needs: analyze-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter (Stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Initialize Windows Desktop Runner, Generate Drift & Build Release EXE
+        working-directory: mobile
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows --org edu.seas --project-name seas_mobile .
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter build windows --release
+
+      - name: Upload Windows Release Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: seas-windows-x64-release
+          path: mobile/build/windows/x64/runner/Release/
+          retention-days: 30
+
+  build-linux-desktop:
+    name: Build Linux Desktop App
+    runs-on: ubuntu-latest
+    needs: analyze-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Desktop Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libsqlite3-dev libsecret-1-dev libjsoncpp-dev
+
+      - name: Setup Flutter (Stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Initialize Linux Desktop Runner, Generate Drift & Build Release Bundle
+        working-directory: mobile
+        run: |
+          flutter config --enable-linux-desktop
+          flutter create --platforms=linux --org edu.seas --project-name seas_mobile .
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter build linux --release
+
+      - name: Upload Linux Release Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: seas-linux-x64-release
+          path: mobile/build/linux/x64/release/bundle/
+          retention-days: 30

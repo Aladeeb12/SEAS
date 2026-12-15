@@ -1,0 +1,12 @@
+-- المرجع الموحّد والمطابق لملف الترحيل الرسمي:
+-- supabase/migrations/20261215000001_init_seas_omr_core_schema.sql
+--
+-- أهم معايير الأمان والأداء المطبّقة فيه:
+-- 1. دوال SECURITY DEFINER في مخطط private غير المكشوف عبر PostgREST.
+-- 2. استدعاء الدوال داخل استعلام فرعي (select private.current_user_institution_id()) لتفعيل InitPlan caching.
+-- 3. تفعيل TO authenticated مع شرطي USING و WITH CHECK على جميع سياسات RLS.
+-- 4. فهارس صريحة على جميع المفاتيح الأجنبية وأعمدة المزامنة (institution_id, updated_at).
+-- 5. حاوية التخزين الخاصة exam-sheets مع سياسات SELECT + INSERT + UPDATE + DELETE لدعم upsert.
+
+-- راجع الملف الكامل القابل للتشغيل المباشر في:
+-- supabase/migrations/20261215000001_init_seas_omr_core_schema.sql

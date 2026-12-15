@@ -1,0 +1,65 @@
+# ============================================================================
+# SEAS OMR — Root .gitignore (Flutter Cross-Platform + Supabase + Legacy Web)
+# ============================================================================
+
+# --- Secrets & Environment Variables ---
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+key.properties
+service-account*.json
+
+# --- Flutter & Dart (Mobile + Windows + Linux + iOS) ---
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+**/build/
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/flutter_export_environment.sh
+**/Generated.xcconfig
+**/ephemeral/
+coverage/
+*.iml
+
+# Drift / Build Runner temporary caches (keep committed *.g.dart if desired, ignore cache)
+*.drift.temp.dart
+
+# --- Legacy Backend (Python / FastAPI) & Runtime Databases ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+backend/data/*.db
+backend/data/*.db-shm
+backend/data/*.db-wal
+backend/data/backups/
+backend/data/exports/
+backend/data/tenants/
+
+# --- Legacy Frontend (Node / React / Vite) ---
+node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+yarn-error.log*
+
+# --- Unrelated Workspace Folders (Excluded from SEAS Repository) ---
+MT5_Experts/
+
+# --- IDEs & OS Metadata ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini

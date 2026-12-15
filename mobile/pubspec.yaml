@@ -1,0 +1,61 @@
+name: seas_mobile
+description: "SEAS - Smart Exam Automation System (Cross-Platform Offline-First Flutter OMR App)"
+publish_to: "none"
+version: 3.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # State Management & Core Architecture (Clean Architecture + DI)
+  flutter_riverpod: ^2.6.1
+  uuid: ^4.5.1
+  crypto: ^3.0.6
+
+  # Local Offline-First Relational Database (Single Source of Truth on Mobile + Windows + Linux)
+  drift: ^2.28.0
+  drift_flutter: ^0.2.8
+  sqlite3_flutter_libs: ^0.5.32
+
+  # Cloud Backend, Auth & Secure Session Storage (Supabase)
+  supabase_flutter: ^2.8.4
+  flutter_secure_storage: ^9.2.4
+
+  # Offline A4 OMR Bubble Sheet PDF Generation & Printing (Mobile + Windows + Linux)
+  pdf: ^3.11.1
+  printing: ^5.13.4
+
+  # Cross-Platform Image Processing & File Picking (Mobile + Windows + Linux)
+  image: ^4.3.0
+  file_picker: ^8.1.4
+  path: ^1.9.0
+  connectivity_plus: ^6.1.1
+
+  # Mobile Live Camera QR & Legacy v2.0 Companion Compatibility (Guarded at runtime for Mobile only)
+  mobile_scanner: ^6.0.2
+  sqflite: ^2.4.1
+  http: ^1.2.2
+  shared_preferences: ^2.3.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  drift_dev: ^2.28.0
+  build_runner: ^2.4.15
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/fonts/
+  fonts:
+    - family: SeasArabic
+      fonts:
+        - asset: assets/fonts/SeasArabic-Regular.ttf
+        - asset: assets/fonts/SeasArabic-Bold.ttf
+          weight: 700
