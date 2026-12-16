@@ -38,10 +38,14 @@ jobs:
         run: |
           cp android_overrides/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           cp -r android_overrides/res/* android/app/src/main/res/
-          # Ensure minSdk >= 24 for modern Android plugins (mobile_scanner, printing, file_picker)
+          # Ensure compileSdk = 36 (required by modern AndroidX dependencies) & minSdk = 24
           if [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/g' android/app/build.gradle.kts
             sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle.kts
           elif [ -f android/app/build.gradle ]; then
+            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/g' android/app/build.gradle
+            sed -i 's/compileSdk flutter.compileSdkVersion/compileSdk 36/g' android/app/build.gradle
+            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 36/g' android/app/build.gradle
             sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle
             sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' android/app/build.gradle
           fi
