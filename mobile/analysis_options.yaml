@@ -24,7 +24,6 @@ linter:
     cancel_subscriptions: true
     close_sinks: true
     directives_ordering: true
-    final_style_todos: false
     prefer_const_constructors: true
     prefer_const_declarations: true
     prefer_final_fields: true

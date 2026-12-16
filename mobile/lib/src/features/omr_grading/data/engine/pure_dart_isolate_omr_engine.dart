@@ -28,7 +28,8 @@ class PureDartIsolateOmrEngine implements OmrEngine {
 
   @override
   Future<OmrSheetGradingResult> gradeSheet(OmrGradingInput input) {
-    return Isolate.run(() => _gradeSheetSync(input, engineName));
+    final name = engineName;
+    return Isolate.run(() => _gradeSheetSync(input, name));
   }
 
   @override

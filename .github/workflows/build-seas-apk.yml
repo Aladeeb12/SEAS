@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Flutter (Stable)
         uses: subosito/flutter-action@v2
@@ -38,12 +38,12 @@ jobs:
         run: |
           cp android_overrides/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           cp -r android_overrides/res/* android/app/src/main/res/
-          # Ensure minSdk >= 23 for mobile_scanner & sqflite
+          # Ensure minSdk >= 24 for modern Android plugins (mobile_scanner, secure_storage, printing)
           if [ -f android/app/build.gradle.kts ]; then
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle.kts
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle.kts
           elif [ -f android/app/build.gradle ]; then
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle
-            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle
+            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' android/app/build.gradle
           fi
 
       - name: Fetch Flutter dependencies, generate Drift code & analyze

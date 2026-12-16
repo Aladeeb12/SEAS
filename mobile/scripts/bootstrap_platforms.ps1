@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 # SEAS OMR — Cross-Platform Flutter Bootstrap Script (Windows PowerShell)
 # يفعّل منصات سطح المكتب (Windows / Linux) والجوال (Android / iOS) بأمان
 # دون المساس بملفات lib/ أو pubspec.yaml أو android_overrides/
