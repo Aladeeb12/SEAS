@@ -59,11 +59,19 @@ jobs:
           find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -type f \( -name 'build.gradle.kts' -o -name 'build.gradle' \) \
             -path '*/android/*' -print0 |
           while IFS= read -r -d '' gradle_file; do
-            sed -i -E \
-              -e 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' \
-              -e 's/^([[:space:]]*)compileSdk[[:space:]]+.*$/\1compileSdk 36/' \
-              -e 's/^([[:space:]]*)compileSdkVersion[[:space:]]+.*$/\1compileSdkVersion 36/' \
-              "$gradle_file"
+            if [[ "$gradle_file" == *.kts ]]; then
+              sed -i -E \
+                -e 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' \
+                -e 's/^([[:space:]]*)compileSdk[[:space:]]+.*$/\1compileSdk = 36/' \
+                -e 's/^([[:space:]]*)compileSdkVersion[[:space:]]*=.*$/\1compileSdk = 36/' \
+                "$gradle_file"
+            else
+              sed -i -E \
+                -e 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' \
+                -e 's/^([[:space:]]*)compileSdk[[:space:]]+.*$/\1compileSdk 36/' \
+                -e 's/^([[:space:]]*)compileSdkVersion[[:space:]]+.*$/\1compileSdkVersion 36/' \
+                "$gradle_file"
+            fi
           done
           dart run build_runner build --delete-conflicting-outputs
           dart analyze
