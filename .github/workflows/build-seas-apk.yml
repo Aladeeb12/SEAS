@@ -54,6 +54,17 @@ jobs:
         working-directory: mobile
         run: |
           flutter pub get
+          # Some plugins keep an older compileSdk value in their own Android module.
+          # Override every downloaded plugin module to the same SDK as the app.
+          find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -type f \( -name 'build.gradle.kts' -o -name 'build.gradle' \) \
+            -path '*/android/*' -print0 |
+          while IFS= read -r -d '' gradle_file; do
+            sed -i -E \
+              -e 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' \
+              -e 's/^([[:space:]]*)compileSdk[[:space:]]+.*$/\1compileSdk 36/' \
+              -e 's/^([[:space:]]*)compileSdkVersion[[:space:]]+.*$/\1compileSdkVersion 36/' \
+              "$gradle_file"
+          done
           dart run build_runner build --delete-conflicting-outputs
           dart analyze
 
