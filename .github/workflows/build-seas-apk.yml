@@ -40,15 +40,15 @@ jobs:
           cp -r android_overrides/res/* android/app/src/main/res/
           # Ensure compileSdk = 36 (required by modern AndroidX dependencies) & minSdk = 24
           if [ -f android/app/build.gradle.kts ]; then
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/g' android/app/build.gradle.kts
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle.kts
+            sed -i -E 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' android/app/build.gradle.kts
+            sed -i -E 's/^([[:space:]]*)minSdk[[:space:]]*=.*$/\1minSdk = 24/' android/app/build.gradle.kts
           elif [ -f android/app/build.gradle ]; then
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/g' android/app/build.gradle
-            sed -i 's/compileSdk flutter.compileSdkVersion/compileSdk 36/g' android/app/build.gradle
-            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 36/g' android/app/build.gradle
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle
-            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' android/app/build.gradle
+            sed -i -E 's/^([[:space:]]*)compileSdk([[:space:]]*=|[[:space:]]+).*$/\1compileSdk 36/' android/app/build.gradle
+            sed -i -E 's/^([[:space:]]*)compileSdkVersion[[:space:]]+.*$/\1compileSdkVersion 36/' android/app/build.gradle
+            sed -i -E 's/^([[:space:]]*)minSdk([[:space:]]*=|[[:space:]]+).*$/\1minSdk 24/' android/app/build.gradle
+            sed -i -E 's/^([[:space:]]*)minSdkVersion[[:space:]]+.*$/\1minSdkVersion 24/' android/app/build.gradle
           fi
+          grep -nE 'compileSdk|compileSdkVersion' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
 
       - name: Fetch Flutter dependencies, generate Drift code & analyze
         working-directory: mobile
