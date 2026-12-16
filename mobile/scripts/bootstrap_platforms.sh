@@ -24,6 +24,6 @@ fi
 echo "4/4 Installing packages, generating Drift DB code, and running analyzer & tests..."
 flutter pub get
 dart run build_runner build --delete-conflicting-outputs
-flutter analyze --no-fatal-infos
+dart analyze
 flutter test
 echo "SEAS Cross-Platform Flutter workspace is ready!"

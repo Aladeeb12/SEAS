@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # SEAS OMR — Cross-Platform Flutter Bootstrap Script (Windows PowerShell)
 # يفعّل منصات سطح المكتب (Windows / Linux) والجوال (Android / iOS) بأمان
 # دون المساس بملفات lib/ أو pubspec.yaml أو android_overrides/
@@ -28,7 +28,7 @@ try {
     Write-Host "4/4 Installing packages, generating Drift DB code, and verifying..." -ForegroundColor Cyan
     flutter pub get
     dart run build_runner build --delete-conflicting-outputs
-    flutter analyze --no-fatal-infos
+    dart analyze
     flutter test
     Write-Host "SEAS Cross-Platform Flutter workspace is ready!" -ForegroundColor Green
 } finally {
