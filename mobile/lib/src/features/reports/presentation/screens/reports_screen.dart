@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
+import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -18,11 +20,17 @@ import '../providers/reports_providers.dart';
 class ReportsScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String institutionName;
+  final Uint8List? institutionLogoBytes;
+  final bool canExportReports;
+  final InstitutionTerminology terminology;
 
   const ReportsScreen({
     super.key,
     required this.institutionId,
     required this.institutionName,
+    this.institutionLogoBytes,
+    this.canExportReports = true,
+    this.terminology = const InstitutionTerminology(InstitutionCategory.school),
   });
 
   @override
@@ -126,6 +134,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 final submissions = subSnap.data ?? const <SubmissionEntity>[];
                 final report = ExamAnalyticsCalculator.compute(
                   institutionName: widget.institutionName,
+                  institutionLogoBytes: widget.institutionLogoBytes,
                   exam: selectedExam,
                   submissions: submissions,
                   students: students,
@@ -155,22 +164,24 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             onChanged: (v) => setState(() => _selectedExamId = v),
                           ),
                         ),
-                        FilledButton.icon(
-                          onPressed: _exporting || s.totalSubmissions == 0
-                              ? null
-                              : () => unawaited(_exportExcel(report)),
-                          icon: const Icon(Icons.table_view),
-                          label: const Text('تصدير Excel (.xlsx)'),
-                          style: FilledButton.styleFrom(backgroundColor: SeasTheme.successGreen),
-                        ),
-                        FilledButton.icon(
-                          onPressed: _exporting || s.totalSubmissions == 0
-                              ? null
-                              : () => unawaited(_exportPdf(report)),
-                          icon: const Icon(Icons.picture_as_pdf),
-                          label: const Text('تصدير / طباعة PDF عربي'),
-                          style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
-                        ),
+                        if (widget.canExportReports) ...[
+                          FilledButton.icon(
+                            onPressed: _exporting || s.totalSubmissions == 0
+                                ? null
+                                : () => unawaited(_exportExcel(report)),
+                            icon: const Icon(Icons.table_view),
+                            label: const Text('تصدير Excel (.xlsx)'),
+                            style: FilledButton.styleFrom(backgroundColor: SeasTheme.successGreen),
+                          ),
+                          FilledButton.icon(
+                            onPressed: _exporting || s.totalSubmissions == 0
+                                ? null
+                                : () => unawaited(_exportPdf(report)),
+                            icon: const Icon(Icons.picture_as_pdf),
+                            label: const Text('تصدير / طباعة PDF عربي'),
+                            style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
+                          ),
+                        ],
                       ],
                     ),
                     if (_exporting) ...[
@@ -334,7 +345,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'كشف درجات الطلاب (${report.gradeRows.length})',
+              'كشف درجات ${widget.terminology.learnerPluralAr} (${report.gradeRows.length})',
               style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 15,

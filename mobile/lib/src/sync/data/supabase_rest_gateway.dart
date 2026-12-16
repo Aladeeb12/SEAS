@@ -105,4 +105,33 @@ class SupabaseRestGateway {
       throw Exception('Supabase Storage upload failed [${res.statusCode}]: ${utf8.decode(res.bodyBytes)}');
     }
   }
+
+  /// Calls the hardened Read-Only Learner / Guardian Portal RPC (`get_learner_portal_results`).
+  Future<Map<String, dynamic>> fetchLearnerPortalResults({
+    required String institutionCode,
+    required String academicNumber,
+    String? guardianPhone,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/rest/v1/rpc/get_learner_portal_results');
+    final res = await _httpClient
+        .post(
+          uri,
+          headers: {
+            'apikey': _publishableKey,
+            'Authorization': 'Bearer $_publishableKey',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'p_institution_code': institutionCode,
+            'p_academic_number': academicNumber,
+            'p_guardian_phone': guardianPhone,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('تعذر الاستعلام السحابي عن النتائج [${res.statusCode}]');
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+  }
 }

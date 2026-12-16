@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../../screens/login_screen.dart';
 import '../../../../core/config/app_platform.dart';
+import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/config/supabase_config.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/database_providers.dart';
@@ -14,16 +15,21 @@ import '../../../academic/domain/entities/student_entity.dart';
 import '../../../auth/domain/entities/auth_session.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../omr_grading/presentation/screens/sheet_studio_and_omr_lab_screen.dart';
+import '../../../question_bank/domain/entities/question_item_entity.dart';
 
-/// Main Overview & Supabase Bidirectional Cloud Sync Console (100% Offline-First).
+/// Main Overview & Supabase Bidirectional Cloud Sync Console (RBAC & Institution-Aware).
 class DashboardAndSyncTab extends ConsumerStatefulWidget {
   final AuthSession session;
-  final ValueChanged<int> onNavigateTab;
+  final InstitutionEntity? institution;
+  final InstitutionTerminology terminology;
+  final ValueChanged<String> onNavigateKey;
 
   const DashboardAndSyncTab({
     super.key,
     required this.session,
-    required this.onNavigateTab,
+    required this.institution,
+    required this.terminology,
+    required this.onNavigateKey,
   });
 
   @override
@@ -65,7 +71,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
       if (authState.hasError) {
         _authMessage = 'تعذر الاتصال بالسحابة: ${authState.error}';
       } else {
-        _authMessage = 'تم تسجيل الدخول السحابي بنجاح — يمكنك المزامنة الآن مع Supabase ✓';
+        _authMessage = 'تم ربط الحساب السحابي بنجاح — يمكنك المزامنة الآن مع Supabase ✓';
         _passwordCtrl.clear();
       }
     });
@@ -84,15 +90,20 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
   Widget build(BuildContext context) {
     final studentRepo = ref.watch(studentRepositoryProvider);
     final examRepo = ref.watch(examRepositoryProvider);
+    final qBankRepo = ref.watch(questionBankRepositoryProvider);
     final pendingAsync = ref.watch(pendingSyncCountProvider);
     final syncState = ref.watch(syncControllerProvider);
 
     final pendingCount = pendingAsync.valueOrNull ?? 0;
+    final inst = widget.institution;
+    final terms = widget.terminology;
+    final p = widget.session.permissions;
+    final logoBytes = inst?.logoBytes;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // Welcome Header Card
+        // Welcome Header Card with Institution Logo & Public Portal Code
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
@@ -103,41 +114,62 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
             ),
             borderRadius: BorderRadius.circular(16),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.session.institutionName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+              if (logoBytes != null) ...[
+                Container(
+                  width: 62,
+                  height: 62,
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  Chip(
-                    avatar: Icon(
-                      widget.session.hasCloudToken ? Icons.cloud_done : Icons.offline_bolt,
-                      color: widget.session.hasCloudToken
-                          ? SeasTheme.successGreen
-                          : SeasTheme.warningAmber,
-                      size: 18,
+                  child: Image.memory(logoBytes, fit: BoxFit.contain),
+                ),
+                const SizedBox(width: 14),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            inst?.name ?? widget.session.institutionName,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 19,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Chip(
+                          avatar: Icon(
+                            widget.session.hasCloudToken ? Icons.cloud_done : Icons.offline_bolt,
+                            color: widget.session.hasCloudToken
+                                ? SeasTheme.successGreen
+                                : SeasTheme.warningAmber,
+                            size: 18,
+                          ),
+                          label: Text(
+                            widget.session.hasCloudToken ? 'متصل بالسحابة' : 'وضع أوفلاين نشط',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5),
+                          ),
+                        ),
+                      ],
                     ),
-                    label: Text(
-                      widget.session.hasCloudToken ? 'متصل بالسحابة' : 'وضع أوفلاين نشط',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                    const SizedBox(height: 6),
+                    Text(
+                      'مرحباً ${widget.session.fullName} (${widget.session.appRole.labelAr}) • '
+                      'رمز البوابة: ${inst?.code ?? widget.session.institutionCode} • '
+                      'نوع الجهة: ${terms.entityLabelAr}',
+                      style: const TextStyle(color: Colors.white70, fontSize: 12.5),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'مرحباً ${widget.session.fullName} • المنصة: ${AppPlatform.platformCode.toUpperCase()} • قاعدة البيانات المحلية: Drift SQLite (SSOT)',
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ],
+                ),
               ),
             ],
           ),
@@ -148,37 +180,53 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         StreamBuilder<List<StudentEntity>>(
           stream: studentRepo.watchStudents(widget.session.institutionId),
           builder: (context, stSnap) {
-            final studentCount = stSnap.data?.length ?? 0;
+            final learnerCount = stSnap.data?.length ?? 0;
             return StreamBuilder<List<ExamEntity>>(
               stream: examRepo.watchExams(widget.session.institutionId),
               builder: (context, exSnap) {
                 final examCount = exSnap.data?.length ?? 0;
-                return Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    _OverviewStatTile(
-                      label: 'الطلاب المسجلون',
-                      value: '$studentCount',
-                      icon: Icons.groups,
-                      color: SeasTheme.navyPrimary,
-                      onTap: () => widget.onNavigateTab(1),
-                    ),
-                    _OverviewStatTile(
-                      label: 'الاختبارات المحفوظة',
-                      value: '$examCount',
-                      icon: Icons.assignment,
-                      color: SeasTheme.tealSecondary,
-                      onTap: () => widget.onNavigateTab(2),
-                    ),
-                    _OverviewStatTile(
-                      label: 'بانتظار المزامنة',
-                      value: '$pendingCount',
-                      icon: Icons.sync,
-                      color: pendingCount > 0 ? SeasTheme.warningAmber : SeasTheme.successGreen,
-                      onTap: () => unawaited(_runSync()),
-                    ),
-                  ],
+                return StreamBuilder<List<QuestionItemEntity>>(
+                  stream: qBankRepo.watchQuestions(widget.session.institutionId),
+                  builder: (context, qbSnap) {
+                    final qCount = qbSnap.data?.length ?? 0;
+                    return Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        if (p.manageLearners)
+                          _OverviewStatTile(
+                            label: terms.learnerPluralAr,
+                            value: '$learnerCount',
+                            icon: Icons.groups,
+                            color: SeasTheme.navyPrimary,
+                            onTap: () => widget.onNavigateKey('learners'),
+                          ),
+                        if (p.manageQuestionBank)
+                          _OverviewStatTile(
+                            label: 'بنك الأسئلة',
+                            value: '$qCount',
+                            icon: Icons.quiz,
+                            color: const Color(0xFF2563EB),
+                            onTap: () => widget.onNavigateKey('qbank'),
+                          ),
+                        if (p.manageExams)
+                          _OverviewStatTile(
+                            label: 'الاختبارات المحفوظة',
+                            value: '$examCount',
+                            icon: Icons.assignment,
+                            color: SeasTheme.tealSecondary,
+                            onTap: () => widget.onNavigateKey('exams'),
+                          ),
+                        _OverviewStatTile(
+                          label: 'بانتظار المزامنة',
+                          value: '$pendingCount',
+                          icon: Icons.sync,
+                          color: pendingCount > 0 ? SeasTheme.warningAmber : SeasTheme.successGreen,
+                          onTap: () => unawaited(_runSync()),
+                        ),
+                      ],
+                    );
+                  },
                 );
               },
             );
@@ -186,9 +234,9 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         ),
         const SizedBox(height: 16),
 
-        // Quick Actions Grid
+        // RBAC-Filtered Quick Actions Grid
         const Text(
-          'الإجراءات السريعة (تعمل 100% بدون إنترنت)',
+          'الإجراءات المتاحة حسب صلاحياتك (تعمل 100% أوفلاين)',
           style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: SeasTheme.navyPrimary),
         ),
         const SizedBox(height: 8),
@@ -196,43 +244,69 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
           spacing: 10,
           runSpacing: 10,
           children: [
-            _QuickActionCard(
-              title: 'إدارة الطلاب (CSV)',
-              subtitle: 'إضافة واستيراد الطلاب محلياً',
-              icon: Icons.person_add_alt_1,
-              onTap: () => widget.onNavigateTab(1),
-            ),
-            _QuickActionCard(
-              title: 'إنشاء اختبار وورقة A4',
-              subtitle: 'توليد ورق الإجابة QR / ID Grid',
-              icon: Icons.picture_as_pdf_outlined,
-              onTap: () => widget.onNavigateTab(2),
-            ),
-            _QuickActionCard(
-              title: 'التصحيح البصري OMR',
-              subtitle: 'تصحيح دفعي ومراجعة الشواذ',
-              icon: Icons.document_scanner_outlined,
-              onTap: () => widget.onNavigateTab(3),
-            ),
-            _QuickActionCard(
-              title: 'التقارير و Excel / PDF',
-              subtitle: 'تحليل الصعوبة وتصدير الكشوف',
-              icon: Icons.analytics_outlined,
-              onTap: () => widget.onNavigateTab(4),
-            ),
-            _QuickActionCard(
-              title: 'استوديو ومختبر OMR',
-              subtitle: 'اختبار المحرك الفوري بالمحاكاة',
-              icon: Icons.science_outlined,
-              onTap: () {
-                unawaited(
-                  Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(builder: (_) => const SheetStudioAndOmrLabScreen()),
-                  ),
-                );
-              },
-            ),
-            if (AppPlatform.supportsLiveCameraScanner)
+            if (p.manageLearners)
+              _QuickActionCard(
+                title: 'إدارة ${terms.learnerPluralAr} (CSV)',
+                subtitle: 'إضافة واستيراد السجلات محلياً',
+                icon: Icons.person_add_alt_1,
+                onTap: () => widget.onNavigateKey('learners'),
+              ),
+            if (p.manageQuestionBank)
+              _QuickActionCard(
+                title: 'بنك الأسئلة (يدوي وآلي)',
+                subtitle: 'إدخال يدوي أو رفع آلي عبر CSV',
+                icon: Icons.quiz_outlined,
+                onTap: () => widget.onNavigateKey('qbank'),
+              ),
+            if (p.manageExams)
+              _QuickActionCard(
+                title: 'إنشاء اختبار وورقة A4',
+                subtitle: 'طباعة أوراق الإجابة بالشعار و QR',
+                icon: Icons.picture_as_pdf_outlined,
+                onTap: () => widget.onNavigateKey('exams'),
+              ),
+            if (p.gradeSheets)
+              _QuickActionCard(
+                title: 'التصحيح البصري OMR',
+                subtitle: 'تصحيح دفعي ومراجعة الشواذ',
+                icon: Icons.document_scanner_outlined,
+                onTap: () => widget.onNavigateKey('grading'),
+              ),
+            if (p.viewReports)
+              _QuickActionCard(
+                title: 'التقارير و Excel / PDF',
+                subtitle: 'تحليل الصعوبة وتصدير الكشوف',
+                icon: Icons.analytics_outlined,
+                onTap: () => widget.onNavigateKey('reports'),
+              ),
+            if (p.manageInstitution)
+              _QuickActionCard(
+                title: 'المستخدمون والصلاحيات',
+                subtitle: 'تحديد صلاحيات كل عضو في النظام',
+                icon: Icons.manage_accounts_outlined,
+                onTap: () => widget.onNavigateKey('users'),
+              ),
+            if (p.manageInstitution)
+              _QuickActionCard(
+                title: 'هوية وشعار المؤسسة',
+                subtitle: 'الاسم والشعار ونوع الجهة والبوابة',
+                icon: Icons.business_outlined,
+                onTap: () => widget.onNavigateKey('settings'),
+              ),
+            if (p.gradeSheets || p.manageExams)
+              _QuickActionCard(
+                title: 'استوديو ومختبر OMR',
+                subtitle: 'اختبار المحرك الفوري بالمحاكاة',
+                icon: Icons.science_outlined,
+                onTap: () {
+                  unawaited(
+                    Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(builder: (_) => const SheetStudioAndOmrLabScreen()),
+                    ),
+                  );
+                },
+              ),
+            if (AppPlatform.supportsLiveCameraScanner && p.gradeSheets)
               _QuickActionCard(
                 title: 'ماسح الكاميرا المباشر',
                 subtitle: 'التقاط حي بالكاميرا على الجوال',
@@ -285,7 +359,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                 const SizedBox(height: 12),
                 if (widget.session.hasCloudToken) ...[
                   Text(
-                    'مسجل الدخول سحابياً كـ: ${widget.session.email} (الصلاحية: ${widget.session.role})',
+                    'مسجل الدخول سحابياً كـ: ${widget.session.email} (${widget.session.appRole.labelAr})',
                     style: const TextStyle(fontWeight: FontWeight.w600, color: SeasTheme.successGreen),
                   ),
                   const SizedBox(height: 10),
@@ -313,7 +387,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                   ),
                 ] else ...[
                   const Text(
-                    'التطبيق يعمل بالكامل بدون إنترنت الآن. سجّل الدخول بحساب Supabase عند توفر الإنترنت لرفع البيانات وسحب تحديثات بقية الأجهزة:',
+                    'يعمل التطبيق بالكامل بدون إنترنت الآن. يمكنك ربط حساب Supabase السحابي لمزامنة البيانات مع بقية الأجهزة وبوابة المتعلّم:',
                     style: TextStyle(fontSize: 12.5, color: Colors.black87),
                   ),
                   const SizedBox(height: 10),
@@ -402,7 +476,7 @@ class _OverviewStatTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 220,
+      width: 215,
       child: Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
@@ -454,7 +528,7 @@ class _QuickActionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 230,
+      width: 225,
       child: Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(14),

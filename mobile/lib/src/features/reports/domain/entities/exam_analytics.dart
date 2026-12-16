@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
@@ -97,6 +98,7 @@ class QuestionItemAnalysis {
 /// Complete offline exam report payload ready for UI visualization, Excel `.xlsx`, and Arabic RTL PDF.
 class ExamFullAnalyticsReport {
   final String institutionName;
+  final Uint8List? institutionLogoBytes;
   final ExamEntity exam;
   final List<StudentGradeRow> gradeRows;
   final ExamSummaryStats summary;
@@ -104,6 +106,7 @@ class ExamFullAnalyticsReport {
 
   const ExamFullAnalyticsReport({
     required this.institutionName,
+    this.institutionLogoBytes,
     required this.exam,
     required this.gradeRows,
     required this.summary,
@@ -123,6 +126,7 @@ final class ExamAnalyticsCalculator {
 
   static ExamFullAnalyticsReport compute({
     required String institutionName,
+    Uint8List? institutionLogoBytes,
     required ExamEntity exam,
     required List<SubmissionEntity> submissions,
     required List<StudentEntity> students,
@@ -144,6 +148,7 @@ final class ExamAnalyticsCalculator {
     if (rows.isEmpty) {
       return ExamFullAnalyticsReport(
         institutionName: institutionName,
+        institutionLogoBytes: institutionLogoBytes,
         exam: exam,
         gradeRows: const [],
         summary: ExamSummaryStats(
@@ -252,6 +257,7 @@ final class ExamAnalyticsCalculator {
 
     return ExamFullAnalyticsReport(
       institutionName: institutionName,
+      institutionLogoBytes: institutionLogoBytes,
       exam: exam,
       gradeRows: rows,
       summary: summary,

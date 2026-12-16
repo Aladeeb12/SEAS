@@ -19,6 +19,7 @@ part 'app_database.g.dart';
     AppUsers,
     AcademicUnits,
     Students,
+    QuestionBankItems,
     Exams,
     Submissions,
     SyncOutboxEntries,
@@ -37,7 +38,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   static QueryExecutor _openPersistentConnection() {
     return driftDatabase(name: 'seas_omr_offline_v3');
@@ -49,6 +50,19 @@ class AppDatabase extends _$AppDatabase {
       onCreate: (Migrator m) async {
         await m.createAll();
         await _createPerformanceIndexes();
+      },
+      onUpgrade: (Migrator m, int from, int to) async {
+        if (from < 2) {
+          await m.addColumn(institutions, institutions.logoBase64);
+          await m.addColumn(institutions, institutions.contactPhone);
+          await m.addColumn(institutions, institutions.contactEmail);
+          await m.addColumn(institutions, institutions.address);
+          await m.addColumn(institutions, institutions.portalEnabled);
+          await m.addColumn(appUsers, appUsers.linkedStudentId);
+          await m.addColumn(appUsers, appUsers.localPinHash);
+          await m.createTable(questionBankItems);
+          await _createPerformanceIndexes();
+        }
       },
       beforeOpen: (OpeningDetails details) async {
         // Enforce relational foreign keys and WAL concurrency on every connection open.
@@ -64,6 +78,9 @@ class AppDatabase extends _$AppDatabase {
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_exams_inst_updated ON exams(institution_id, updated_at)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_qbank_inst_subject ON question_bank(institution_id, subject_name)',
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_submissions_exam ON submissions(exam_id)',
@@ -85,8 +102,6 @@ class AppDatabase extends _$AppDatabase {
     final now = (timestampUtc ?? DateTime.now()).toUtc();
     final encoded = jsonEncode(supabasePayload);
 
-    // Coalesce multiple offline edits to the same entity into one fresh outbox entry
-    // so only the latest state is pushed to Supabase when connectivity returns.
     final existing = await (select(syncOutboxEntries)
           ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(entityId)))
         .getSingleOrNull();

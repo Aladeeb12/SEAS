@@ -5,12 +5,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/config/supabase_config.dart';
+import '../../academic/domain/entities/student_entity.dart';
 import '../../academic/domain/repositories/student_repository.dart';
+import '../../portal/domain/entities/learner_portal_models.dart';
 import '../domain/entities/auth_session.dart';
+import '../domain/entities/rbac_permissions.dart';
+import '../domain/entities/user_account_entity.dart';
+import '../domain/repositories/user_management_repository.dart';
 
-/// Pure-HTTP Supabase Auth (GoTrue) & Offline Session Manager.
-/// Supports full offline-first bootstrapping plus cloud Sign-In / Sign-Up / Token Refresh
-/// with zero native C++ desktop build issues across Windows, Linux, Android, and iOS.
+/// Pure-HTTP Supabase Auth (GoTrue) + Local Offline Multi-Role RBAC Session Manager.
 class SupabaseAuthService {
   static const String _sessionPrefsKey = 'seas_v3_auth_session_json';
   static const Uuid _uuid = Uuid();
@@ -33,44 +36,59 @@ class SupabaseAuthService {
         if (bearerToken != null) 'Authorization': 'Bearer $bearerToken',
       };
 
-  /// Loads cached session or initializes a ready-to-use local offline workspace immediately.
-  Future<AuthSession> loadOrCreateOfflineSession(StudentRepository studentRepo) async {
+  /// Ensures a default offline Institution + Admin account exist so first-time users can log in immediately.
+  Future<InstitutionEntity> ensureLocalWorkspaceBootstrapped({
+    required StudentRepository studentRepo,
+    required UserManagementRepository userRepo,
+  }) async {
+    final existing = await studentRepo.listInstitutions();
+    final inst = existing.isNotEmpty
+        ? existing.first
+        : await studentRepo.upsertInstitution(
+            id: _uuid.v4(),
+            code: 'seas2026',
+            name: 'المؤسسة التعليمية النموذجية',
+            institutionType: 'SCHOOL',
+            academicYear: '2026-2027',
+          );
+
+    await userRepo.ensureDefaultAdminAccount(
+      institutionId: inst.id,
+      adminName: 'مسؤول النظام',
+      adminUsername: 'admin',
+      defaultPin: '1234',
+    );
+
+    return inst;
+  }
+
+  /// Restores a previously signed-in session (or returns `null` to display the Unified Login Screen).
+  Future<AuthSession?> loadSavedSession({
+    required StudentRepository studentRepo,
+    required UserManagementRepository userRepo,
+  }) async {
+    await ensureLocalWorkspaceBootstrapped(studentRepo: studentRepo, userRepo: userRepo);
+
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_sessionPrefsKey);
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final session = AuthSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-        await studentRepo.upsertInstitution(
-          id: session.institutionId,
-          code: session.institutionCode,
-          name: session.institutionName,
-        );
-        return session;
-      } catch (_) {
-        // Corrupted cached session: recreate cleanly below
+    if (raw == null || raw.isEmpty) return null;
+
+    try {
+      final session = AuthSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      if (!session.isReadOnlyPortal) {
+        final inst = await studentRepo.watchInstitution(session.institutionId).first;
+        if (inst != null) {
+          return session.copyWith(
+            institutionCode: inst.code,
+            institutionName: inst.name,
+            institutionType: inst.institutionType,
+          );
+        }
       }
+      return session;
+    } catch (_) {
+      return null;
     }
-
-    final instId = _uuid.v4();
-    await studentRepo.upsertInstitution(
-      id: instId,
-      code: 'seas_local',
-      name: 'مدرسة الأمل النموذجية',
-      academicYear: '2026-2027',
-    );
-
-    final offlineSession = AuthSession(
-      userId: _uuid.v4(),
-      institutionId: instId,
-      institutionCode: 'seas_local',
-      institutionName: 'مدرسة الأمل النموذجية',
-      fullName: 'المدرس (وضع أوفلاين)',
-      email: 'offline@seas.local',
-      role: 'admin',
-      isOfflineMode: true,
-    );
-    await saveSession(offlineSession);
-    return offlineSession;
   }
 
   Future<void> saveSession(AuthSession session) async {
@@ -78,12 +96,72 @@ class SupabaseAuthService {
     await prefs.setString(_sessionPrefsKey, jsonEncode(session.toJson()));
   }
 
-  /// Signs into Supabase Auth (GoTrue) and loads the user's institution & RBAC profile.
+  Future<void> clearSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_sessionPrefsKey);
+  }
+
+  /// Authenticates a local offline account managed by the Institution Admin (`admin` / `teacher` / `grader` / etc.).
+  Future<AuthSession> signInLocalAccount({
+    required String emailOrUsername,
+    required String pinOrPassword,
+    required StudentRepository studentRepo,
+    required UserManagementRepository userRepo,
+  }) async {
+    await ensureLocalWorkspaceBootstrapped(studentRepo: studentRepo, userRepo: userRepo);
+
+    final UserAccountEntity? user = await userRepo.authenticateLocal(
+      emailOrUsername: emailOrUsername,
+      pinOrPassword: pinOrPassword,
+    );
+    if (user == null) {
+      throw Exception('اسم المستخدم أو رمز الدخول غير صحيح، أو أن الحساب موقوف من قِبل الإدارة.');
+    }
+
+    final inst = await studentRepo.watchInstitution(user.institutionId).first;
+    final session = AuthSession(
+      userId: user.id,
+      institutionId: user.institutionId,
+      institutionCode: inst?.code ?? 'seas2026',
+      institutionName: inst?.name ?? 'المؤسسة التعليمية',
+      institutionType: inst?.institutionType ?? 'SCHOOL',
+      fullName: user.fullName,
+      email: user.emailOrUsername,
+      role: user.role.wireValue,
+      permissions: user.permissions,
+      linkedStudentId: user.linkedStudentId,
+      isOfflineMode: true,
+    );
+    await saveSession(session);
+    return session;
+  }
+
+  /// Creates a strict Read-Only Learner/Guardian Portal session after verification.
+  Future<AuthSession> createLearnerPortalSession(LearnerPortalSnapshot snapshot) async {
+    final session = AuthSession(
+      userId: snapshot.learnerId,
+      institutionId: snapshot.institutionId,
+      institutionCode: snapshot.institutionCode,
+      institutionName: snapshot.institutionName,
+      institutionType: snapshot.institutionType,
+      fullName: snapshot.learnerName,
+      email: snapshot.academicNumber,
+      role: AppRole.student.wireValue,
+      permissions: UserPermissions.readOnlyPortal,
+      linkedStudentId: snapshot.learnerId,
+      linkedAcademicNumber: snapshot.academicNumber,
+      isOfflineMode: !snapshot.isFromCloud,
+    );
+    await saveSession(session);
+    return session;
+  }
+
+  /// Signs into Supabase Auth (GoTrue) and loads the user's institution, branding, and granular RBAC permissions.
   Future<AuthSession> signInWithCloud({
     required String email,
     required String password,
     required StudentRepository studentRepo,
-    required AuthSession fallbackLocalSession,
+    AuthSession? fallbackLocalSession,
   }) async {
     final uri = Uri.parse('$_baseUrl/auth/v1/token?grant_type=password');
     final res = await _httpClient
@@ -99,8 +177,9 @@ class SupabaseAuthService {
 
     final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      final msg = (body['error_description'] ?? body['msg'] ?? body['message'] ?? 'فشل تسجيل الدخول السحابي')
-          .toString();
+      final msg =
+          (body['error_description'] ?? body['msg'] ?? body['message'] ?? 'فشل تسجيل الدخول السحابي')
+              .toString();
       throw Exception(msg);
     }
 
@@ -108,17 +187,20 @@ class SupabaseAuthService {
     final refreshToken = body['refresh_token'] as String?;
     final expiresIn = (body['expires_in'] as num?)?.toInt() ?? 3600;
     final userObj = (body['user'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
-    final userId = (userObj['id'] as String?) ?? fallbackLocalSession.userId;
+    final userId = (userObj['id'] as String?) ?? fallbackLocalSession?.userId ?? _uuid.v4();
 
-    // Fetch tenant profile from `public.users` (strictly RLS-scoped)
-    var instId = fallbackLocalSession.institutionId;
-    var instName = fallbackLocalSession.institutionName;
-    var instCode = fallbackLocalSession.institutionCode;
+    var instId = fallbackLocalSession?.institutionId ?? _uuid.v4();
+    var instName = fallbackLocalSession?.institutionName ?? 'المؤسسة التعليمية';
+    var instCode = fallbackLocalSession?.institutionCode ?? 'seas2026';
+    var instType = fallbackLocalSession?.institutionType ?? 'SCHOOL';
+    String? logoBase64;
     var fullName = email.split('@').first;
     var role = 'teacher';
+    String? linkedStudentId;
+    Map<String, dynamic> rawPerms = const <String, dynamic>{};
 
     final profileUri = Uri.parse(
-      '$_baseUrl/rest/v1/users?id=eq.$userId&select=id,institution_id,full_name,role,institutions(id,code,name)',
+      '$_baseUrl/rest/v1/users?id=eq.$userId&select=id,institution_id,full_name,role,permissions,linked_student_id,institutions(id,code,name,institution_type,logo_base64)',
     );
     final profRes = await _httpClient
         .get(profileUri, headers: _headers(bearerToken: accessToken))
@@ -131,28 +213,42 @@ class SupabaseAuthService {
         instId = (row['institution_id'] as String?) ?? instId;
         fullName = (row['full_name'] as String?) ?? fullName;
         role = (row['role'] as String?) ?? role;
+        linkedStudentId = row['linked_student_id'] as String?;
+        if (row['permissions'] is Map<String, dynamic>) {
+          rawPerms = row['permissions'] as Map<String, dynamic>;
+        }
         final instMap = row['institutions'] as Map<String, dynamic>?;
         if (instMap != null) {
           instCode = (instMap['code'] as String?) ?? instCode;
           instName = (instMap['name'] as String?) ?? instName;
+          instType = (instMap['institution_type'] as String?) ?? instType;
+          logoBase64 = instMap['logo_base64'] as String?;
         }
       }
     }
 
-    await studentRepo.upsertInstitution(
-      id: instId,
-      code: instCode,
-      name: instName,
-    );
+    final parsedRole = AppRole.fromWire(role);
+    if (!parsedRole.isReadOnlyPortal) {
+      await studentRepo.upsertInstitution(
+        id: instId,
+        code: instCode,
+        name: instName,
+        institutionType: instType,
+        logoBase64: logoBase64,
+      );
+    }
 
     final session = AuthSession(
       userId: userId,
       institutionId: instId,
       institutionCode: instCode,
       institutionName: instName,
+      institutionType: instType,
       fullName: fullName,
       email: email.trim(),
-      role: role,
+      role: parsedRole.wireValue,
+      permissions: UserPermissions.fromJsonMap(rawPerms, role: parsedRole),
+      linkedStudentId: linkedStudentId,
       accessToken: accessToken,
       refreshToken: refreshToken,
       expiresAtUtc: DateTime.now().toUtc().add(Duration(seconds: expiresIn)),
@@ -201,9 +297,12 @@ class SupabaseAuthService {
       institutionId: current.institutionId,
       institutionCode: current.institutionCode,
       institutionName: current.institutionName,
-      fullName: '${current.fullName} (أوفلاين)',
+      institutionType: current.institutionType,
+      fullName: current.fullName,
       email: current.email,
       role: current.role,
+      permissions: current.permissions,
+      linkedStudentId: current.linkedStudentId,
       isOfflineMode: true,
     );
     await saveSession(offline);

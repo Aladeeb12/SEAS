@@ -6,16 +6,22 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../domain/entities/student_entity.dart';
 
-/// Offline-First Students Management Screen (Add, Edit, Search, Soft-Delete, Bulk CSV Import).
+/// Offline-First Learners Management Screen (Add, Edit, Search, Soft-Delete, Bulk CSV Import).
 class StudentsScreen extends ConsumerStatefulWidget {
   final String institutionId;
+  final InstitutionTerminology terminology;
 
-  const StudentsScreen({super.key, required this.institutionId});
+  const StudentsScreen({
+    super.key,
+    required this.institutionId,
+    this.terminology = const InstitutionTerminology(InstitutionCategory.school),
+  });
 
   @override
   ConsumerState<StudentsScreen> createState() => _StudentsScreenState();
@@ -38,33 +44,38 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final sectionCtrl = TextEditingController(text: existing?.classSection ?? '');
     final phoneCtrl = TextEditingController(text: existing?.guardianPhone ?? '');
 
+    final terms = widget.terminology;
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'إضافة طالب جديد (أوفلاين)' : 'تعديل بيانات الطالب'),
+        title: Text(
+          existing == null
+              ? 'إضافة ${terms.learnerSingularAr} جديد (أوفلاين)'
+              : 'تعديل بيانات ${terms.learnerSingularAr}',
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: codeCtrl,
-                decoration: const InputDecoration(labelText: 'الرقم الأكاديمي (مثال: 240918)'),
+                decoration: InputDecoration(labelText: '${terms.idNumberLabelAr} (مثال: 240918)'),
                 keyboardType: TextInputType.number,
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'اسم الطالب الكامل'),
+                decoration: InputDecoration(labelText: 'الاسم الكامل (${terms.learnerSingularAr})'),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: sectionCtrl,
-                decoration: const InputDecoration(labelText: 'الصف / الشعبة (اختياري)'),
+                decoration: InputDecoration(labelText: '${terms.unitLabelAr} (اختياري)'),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: phoneCtrl,
-                decoration: const InputDecoration(labelText: 'جوال ولي الأمر (اختياري)'),
+                decoration: InputDecoration(labelText: terms.guardianContactLabelAr),
                 keyboardType: TextInputType.phone,
               ),
             ],
@@ -205,7 +216,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    'سجل الطلاب (${allStudents.length})',
+                    'سجل ${widget.terminology.learnerPluralAr} (${allStudents.length})',
                     style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -229,7 +240,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                       FilledButton.icon(
                         onPressed: () => unawaited(_showStudentDialog()),
                         icon: const Icon(Icons.person_add, size: 18),
-                        label: const Text('إضافة طالب'),
+                        label: Text('إضافة ${widget.terminology.learnerSingularAr}'),
                         style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
                       ),
                     ],
@@ -239,9 +250,10 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
               const SizedBox(height: 12),
               TextField(
                 controller: _searchCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'ابحث باسم الطالب أو الرقم الأكاديمي أو الشعبة...',
-                  prefixIcon: Icon(Icons.search),
+                decoration: InputDecoration(
+                  hintText:
+                      'ابحث بالاسم أو ${widget.terminology.idNumberLabelAr} أو ${widget.terminology.unitLabelAr}...',
+                  prefixIcon: const Icon(Icons.search),
                 ),
                 onChanged: (v) => setState(() => _query = v.trim()),
               ),
@@ -292,7 +304,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                                 style: const TextStyle(fontWeight: FontWeight.bold),
                               ),
                               subtitle: Text(
-                                'الرقم الأكاديمي: ${student.academicNumber}'
+                                '${widget.terminology.idNumberLabelAr}: ${student.academicNumber}'
                                 '${student.classSection != null ? ' • ${student.classSection}' : ''}',
                               ),
                               trailing: Wrap(

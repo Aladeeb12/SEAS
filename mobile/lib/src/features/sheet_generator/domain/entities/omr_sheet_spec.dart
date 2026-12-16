@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 /// Identity mode printed on the A4 OMR Bubble Sheet.
 enum SheetIdentityMode {
@@ -297,6 +298,7 @@ class BubbleSheetPageData {
   final String? qrPayload; // Required when identityMode == qrCode
   final String? studentName;
   final String? studentCode;
+  final Uint8List? institutionLogoBytes;
   final List<SheetQuestionSpec> questions;
 
   const BubbleSheetPageData({
@@ -311,6 +313,7 @@ class BubbleSheetPageData {
     this.qrPayload,
     this.studentName,
     this.studentCode,
+    this.institutionLogoBytes,
   });
 
   OmrSheetLayoutSpec get layoutSpec => OmrSheetLayoutSpec.forQuestionCount(

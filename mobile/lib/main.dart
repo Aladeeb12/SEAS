@@ -31,8 +31,8 @@ class SeasApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: SeasTheme.light(isDesktop: AppPlatform.isDesktop),
-      // Unified Offline-First Adaptive RTL Shell for Android, iOS, Windows, and Linux.
-      home: const SeasAppShell(),
+      // Unified Multi-Role Gate: Login -> Admin/Instructor RBAC Shell OR Read-Only Learner/Guardian Portal.
+      home: const SeasAuthGate(),
     );
   }
 }

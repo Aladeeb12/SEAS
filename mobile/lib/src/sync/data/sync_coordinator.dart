@@ -21,6 +21,7 @@ class SyncCoordinator {
     'institutions',
     'academic_units',
     'students',
+    'question_bank',
     'exams',
     'submissions',
   ];
@@ -240,6 +241,10 @@ class SyncCoordinator {
         await (_db.update(_db.students)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const StudentsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'question_bank':
+        await (_db.update(_db.questionBankItems)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const QuestionBankItemsCompanion(syncStatus: Value(SyncStateValues.synced)));
       case 'exams':
         await (_db.update(_db.exams)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
@@ -269,6 +274,11 @@ class SyncCoordinator {
                 name: remote['name'] as String,
                 institutionType: Value((remote['institution_type'] as String?) ?? 'SCHOOL'),
                 academicYear: Value(remote['academic_year'] as String?),
+                logoBase64: Value(remote['logo_base64'] as String?),
+                contactPhone: Value(remote['contact_phone'] as String?),
+                contactEmail: Value(remote['contact_email'] as String?),
+                address: Value(remote['address'] as String?),
+                portalEnabled: Value((remote['portal_enabled'] as bool?) ?? true),
                 createdAt: remoteCreated,
                 updatedAt: remoteUpdated,
                 deletedAt: Value(remoteDeleted),
@@ -323,6 +333,31 @@ class SyncCoordinator {
               ),
             );
         return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'question_bank':
+        final optsJson = remote['options'] is String
+            ? remote['options'] as String
+            : jsonEncode(remote['options'] ?? const <dynamic>[]);
+        await _db.into(_db.questionBankItems).insertOnConflictUpdate(
+              QuestionBankItemsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                createdBy: Value(remote['created_by'] as String?),
+                subjectName: remote['subject_name'] as String,
+                topic: Value(remote['topic'] as String?),
+                questionText: remote['question_text'] as String,
+                questionType: Value((remote['question_type'] as String?) ?? 'MCQ'),
+                optionsJson: Value(optsJson),
+                correctOption: remote['correct_option'] as String,
+                marks: Value((remote['marks'] as num?)?.toDouble() ?? 1.0),
+                difficulty: Value((remote['difficulty'] as String?) ?? 'medium'),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return false;
 
       case 'exams':
         final local =

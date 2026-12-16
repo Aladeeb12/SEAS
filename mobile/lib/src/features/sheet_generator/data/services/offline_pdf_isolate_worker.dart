@@ -273,29 +273,50 @@ void _addQrIdentityHeader({
           borderRadius: pw.BorderRadius.circular(2.0 * _mm),
           border: pw.Border.all(color: _borderGray, width: 0.7),
         ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.end,
-          mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
+        child: pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
-            pw.Text(
-              'المؤسسة: ${data.institutionName}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: boldFont, fontSize: 8.8, color: _textDark),
-            ),
-            pw.Text(
-              'الاختبار: ${data.examTitle} — ${data.subjectName}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: regularFont, fontSize: 8.4, color: _textDark),
-            ),
-            pw.Text(
-              'اسم الطالب: ${data.studentName ?? '................................'} (${data.studentCode ?? '-'})',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: boldFont, fontSize: 8.6, color: _navy),
-            ),
-            pw.Text(
-              'الصف/الشعبة: ${data.academicUnitName}   |   النموذج: ($versionAr)   |   التاريخ: ${data.examDateIso}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: regularFont, fontSize: 8.0, color: _textMuted),
+            if (data.institutionLogoBytes != null && data.institutionLogoBytes!.isNotEmpty) ...[
+              pw.Container(
+                width: 24.0 * _mm,
+                height: 24.0 * _mm,
+                padding: const pw.EdgeInsets.all(1.5),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.white,
+                  borderRadius: pw.BorderRadius.circular(4),
+                  border: pw.Border.all(color: _borderGray, width: 0.5),
+                ),
+                child: pw.Image(pw.MemoryImage(data.institutionLogoBytes!), fit: pw.BoxFit.contain),
+              ),
+              pw.SizedBox(width: 3.0 * _mm),
+            ],
+            pw.Expanded(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
+                children: [
+                  pw.Text(
+                    'المؤسسة: ${data.institutionName}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: boldFont, fontSize: 8.8, color: _textDark),
+                  ),
+                  pw.Text(
+                    'الاختبار: ${data.examTitle} — ${data.subjectName}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: regularFont, fontSize: 8.4, color: _textDark),
+                  ),
+                  pw.Text(
+                    'الاسم: ${data.studentName ?? '................................'} (${data.studentCode ?? '-'})',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: boldFont, fontSize: 8.6, color: _navy),
+                  ),
+                  pw.Text(
+                    'المجموعة / الشعبة: ${data.academicUnitName}   |   النموذج: ($versionAr)   |   التاريخ: ${data.examDateIso}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: regularFont, fontSize: 8.0, color: _textMuted),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -338,9 +359,9 @@ void _addStudentIdGridHeader({
         color: _navy,
         alignment: pw.Alignment.center,
         child: pw.Text(
-          'الرقم الأكاديمي (من اليسار لليمين)',
+          'الرقم التعريفي / الأكاديمي (يسار ← يمين)',
           textDirection: pw.TextDirection.rtl,
-          style: pw.TextStyle(font: boldFont, fontSize: 6.8, color: PdfColors.white),
+          style: pw.TextStyle(font: boldFont, fontSize: 6.4, color: PdfColors.white),
         ),
       ),
     ),
@@ -409,29 +430,50 @@ void _addStudentIdGridHeader({
           borderRadius: pw.BorderRadius.circular(1.8 * _mm),
           border: pw.Border.all(color: _borderGray, width: 0.7),
         ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.end,
-          mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
+        child: pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
-            pw.Text(
-              'المؤسسة: ${data.institutionName}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: boldFont, fontSize: 8.2, color: _textDark),
-            ),
-            pw.Text(
-              'الاختبار: ${data.examTitle} — ${data.subjectName}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: regularFont, fontSize: 7.8, color: _textDark),
-            ),
-            pw.Text(
-              'اسم الطالب: ${data.studentName ?? '..................................................'}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: boldFont, fontSize: 8.0, color: _navy),
-            ),
-            pw.Text(
-              'الشعبة: ${data.academicUnitName}   |   التاريخ: ${data.examDateIso}',
-              textDirection: pw.TextDirection.rtl,
-              style: pw.TextStyle(font: regularFont, fontSize: 7.5, color: _textMuted),
+            if (data.institutionLogoBytes != null && data.institutionLogoBytes!.isNotEmpty) ...[
+              pw.Container(
+                width: 19.0 * _mm,
+                height: 19.0 * _mm,
+                padding: const pw.EdgeInsets.all(1.2),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.white,
+                  borderRadius: pw.BorderRadius.circular(3.5),
+                  border: pw.Border.all(color: _borderGray, width: 0.5),
+                ),
+                child: pw.Image(pw.MemoryImage(data.institutionLogoBytes!), fit: pw.BoxFit.contain),
+              ),
+              pw.SizedBox(width: 2.5 * _mm),
+            ],
+            pw.Expanded(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
+                children: [
+                  pw.Text(
+                    'المؤسسة: ${data.institutionName}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: boldFont, fontSize: 8.2, color: _textDark),
+                  ),
+                  pw.Text(
+                    'الاختبار: ${data.examTitle} — ${data.subjectName}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: regularFont, fontSize: 7.8, color: _textDark),
+                  ),
+                  pw.Text(
+                    'الاسم: ${data.studentName ?? '..................................................'}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: boldFont, fontSize: 8.0, color: _navy),
+                  ),
+                  pw.Text(
+                    'المجموعة / الشعبة: ${data.academicUnitName}   |   التاريخ: ${data.examDateIso}',
+                    textDirection: pw.TextDirection.rtl,
+                    style: pw.TextStyle(font: regularFont, fontSize: 7.5, color: _textMuted),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

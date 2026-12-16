@@ -10,7 +10,8 @@ final class SyncStateValues {
   static const String conflict = 'conflict';
 }
 
-/// 1. Institutions (Multi-Tenant Schools & Institutes) — 1:1 with `public.institutions`.
+/// 1. Institutions (Multi-Tenant Schools, Institutes, Universities, Academies & Training Centers).
+/// 1:1 with `public.institutions`.
 @DataClassName('InstitutionRow')
 class Institutions extends Table {
   TextColumn get id => text()(); // UUID v4
@@ -18,6 +19,11 @@ class Institutions extends Table {
   TextColumn get name => text()();
   TextColumn get institutionType => text().withDefault(const Constant('SCHOOL'))();
   TextColumn get academicYear => text().nullable()();
+  TextColumn get logoBase64 => text().nullable()();
+  TextColumn get contactPhone => text().nullable()();
+  TextColumn get contactEmail => text().nullable()();
+  TextColumn get address => text().nullable()();
+  BoolColumn get portalEnabled => boolean().withDefault(const Constant(true))();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
   DateTimeColumn get deletedAt => dateTime().nullable()();
@@ -27,29 +33,32 @@ class Institutions extends Table {
   Set<Column<Object>> get primaryKey => {id};
 }
 
-/// 2. Users & RBAC Roles (`admin` | `teacher` | `grader`) — 1:1 with `public.users`.
+/// 2. Users & Granular RBAC Roles (`admin` | `teacher` | `grader` | `student` | `guardian`).
+/// 1:1 with `public.users` (plus local-only `localPinHash` for offline shared-device login).
 @DataClassName('AppUserRow')
 class AppUsers extends Table {
   @override
   String get tableName => 'users';
 
-  TextColumn get id => text()(); // UUID matching Supabase auth.uid()
+  TextColumn get id => text()(); // UUID matching Supabase auth.uid() or offline UUID
   TextColumn get institutionId => text().references(Institutions, #id, onDelete: KeyAction.cascade)();
   TextColumn get fullName => text()();
   TextColumn get emailOrUsername => text()();
   TextColumn get role => text().withDefault(const Constant('teacher'))();
   TextColumn get permissionsJson => text().withDefault(const Constant('{}'))();
+  TextColumn get linkedStudentId => text().nullable()();
+  TextColumn get localPinHash => text().nullable()(); // Local-only SHA-256 PIN/password hash (never synced)
   BoolColumn get isActive => boolean().withDefault(const Constant(true))();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
   DateTimeColumn get deletedAt => dateTime().nullable()();
-  TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.synced))();
+  TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.pending))();
 
   @override
   Set<Column<Object>> get primaryKey => {id};
 }
 
-/// 3. Academic Units (Grades / Sections / Levels / Groups) — 1:1 with `public.academic_units`.
+/// 3. Academic Units (Grades / Sections / Levels / Courses / Groups) — 1:1 with `public.academic_units`.
 @DataClassName('AcademicUnitRow')
 class AcademicUnits extends Table {
   TextColumn get id => text()(); // UUID v4
@@ -66,7 +75,7 @@ class AcademicUnits extends Table {
   Set<Column<Object>> get primaryKey => {id};
 }
 
-/// 4. Students (Core Table) — 1:1 with `public.students`.
+/// 4. Learners / Students / Trainees — 1:1 with `public.students`.
 @DataClassName('StudentRow')
 class Students extends Table {
   TextColumn get id => text()(); // UUID v4
@@ -90,7 +99,33 @@ class Students extends Table {
       ];
 }
 
-/// 5. Exams & Answer Keys (Core Table) — 1:1 with `public.exams`.
+/// 5. Question Bank Items (Manual Entry & Automated CSV/TXT Import) — 1:1 with `public.question_bank`.
+@DataClassName('QuestionBankRow')
+class QuestionBankItems extends Table {
+  @override
+  String get tableName => 'question_bank';
+
+  TextColumn get id => text()(); // UUID v4
+  TextColumn get institutionId => text().references(Institutions, #id, onDelete: KeyAction.cascade)();
+  TextColumn get createdBy => text().nullable()();
+  TextColumn get subjectName => text()();
+  TextColumn get topic => text().nullable()();
+  TextColumn get questionText => text()();
+  TextColumn get questionType => text().withDefault(const Constant('MCQ'))(); // MCQ | TRUE_FALSE
+  TextColumn get optionsJson => text().withDefault(const Constant('[]'))();
+  TextColumn get correctOption => text()(); // 1..4 | T | F
+  RealColumn get marks => real().withDefault(const Constant(1.0))();
+  TextColumn get difficulty => text().withDefault(const Constant('medium'))(); // easy | medium | hard
+  DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+  DateTimeColumn get deletedAt => dateTime().nullable()();
+  TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.pending))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// 6. Exams & Answer Keys (Core Table) — 1:1 with `public.exams`.
 @DataClassName('ExamRow')
 class Exams extends Table {
   TextColumn get id => text()(); // UUID v4
@@ -115,7 +150,7 @@ class Exams extends Table {
   Set<Column<Object>> get primaryKey => {id};
 }
 
-/// 6. Graded Sheet Submissions (Core Table) — 1:1 with `public.submissions`.
+/// 7. Graded Sheet Submissions (Core Table) — 1:1 with `public.submissions`.
 @DataClassName('SubmissionRow')
 class Submissions extends Table {
   TextColumn get id => text()(); // UUID v4

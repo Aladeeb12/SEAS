@@ -21,56 +21,101 @@ class DriftStudentRepository implements StudentRepository {
     required String name,
     String institutionType = 'SCHOOL',
     String? academicYear,
+    String? logoBase64,
+    bool clearLogo = false,
+    String? contactPhone,
+    String? contactEmail,
+    String? address,
+    bool portalEnabled = true,
   }) async {
     final now = DateTime.now().toUtc();
-    final instId = id ?? _uuid.v4();
+    final cleanCode = code.trim().toLowerCase();
 
     return _db.transaction(() async {
-      final existing = await (_db.select(_db.institutions)..where((t) => t.id.equals(instId)))
-          .getSingleOrNull();
+      InstitutionRow? existing;
+      if (id != null) {
+        existing = await (_db.select(_db.institutions)..where((t) => t.id.equals(id))).getSingleOrNull();
+      }
+      existing ??=
+          await (_db.select(_db.institutions)..where((t) => t.code.equals(cleanCode))).getSingleOrNull();
+
+      final instId = existing?.id ?? id ?? _uuid.v4();
       final createdAt = existing?.createdAt ?? now;
+      final resolvedLogo = clearLogo ? null : (logoBase64 ?? existing?.logoBase64);
+      final resolvedYear = academicYear ?? existing?.academicYear;
+      final resolvedPhone = contactPhone ?? existing?.contactPhone;
+      final resolvedEmail = contactEmail ?? existing?.contactEmail;
+      final resolvedAddress = address ?? existing?.address;
 
       await _db.into(_db.institutions).insertOnConflictUpdate(
             InstitutionsCompanion.insert(
               id: instId,
-              code: code.trim().toLowerCase(),
+              code: cleanCode,
               name: name.trim(),
               institutionType: Value(institutionType),
-              academicYear: Value(academicYear),
+              academicYear: Value(resolvedYear),
+              logoBase64: Value(resolvedLogo),
+              contactPhone: Value(resolvedPhone),
+              contactEmail: Value(resolvedEmail),
+              address: Value(resolvedAddress),
+              portalEnabled: Value(portalEnabled),
               createdAt: createdAt,
               updatedAt: now,
               syncStatus: const Value(SyncStateValues.pending),
             ),
           );
 
+      final entity = InstitutionEntity(
+        id: instId,
+        code: cleanCode,
+        name: name.trim(),
+        institutionType: institutionType,
+        academicYear: resolvedYear,
+        logoBase64: resolvedLogo,
+        contactPhone: resolvedPhone,
+        contactEmail: resolvedEmail,
+        address: resolvedAddress,
+        portalEnabled: portalEnabled,
+        createdAtUtc: createdAt.toUtc(),
+        updatedAtUtc: now,
+        syncStatus: SyncStateValues.pending,
+      );
+
       await _db.enqueueOutboxChange(
         entityType: 'institutions',
         entityId: instId,
         operation: 'UPSERT',
         timestampUtc: now,
-        supabasePayload: {
-          'id': instId,
-          'code': code.trim().toLowerCase(),
-          'name': name.trim(),
-          'institution_type': institutionType,
-          'academic_year': academicYear,
-          'created_at': createdAt.toUtc().toIso8601String(),
-          'updated_at': now.toIso8601String(),
-          'deleted_at': null,
-        },
+        supabasePayload: entity.toSupabaseJson(),
       );
 
-      return InstitutionEntity(
-        id: instId,
-        code: code.trim().toLowerCase(),
-        name: name.trim(),
-        institutionType: institutionType,
-        academicYear: academicYear,
-        createdAtUtc: createdAt,
-        updatedAtUtc: now,
-        syncStatus: SyncStateValues.pending,
-      );
+      return entity;
     });
+  }
+
+  @override
+  Stream<InstitutionEntity?> watchInstitution(String institutionId) {
+    final query = _db.select(_db.institutions)
+      ..where((t) => t.id.equals(institutionId) & t.deletedAt.isNull());
+    return query.watchSingleOrNull().map((row) => row == null ? null : _mapInstitution(row));
+  }
+
+  @override
+  Future<InstitutionEntity?> findInstitutionByCode(String code) async {
+    final clean = code.trim().toLowerCase();
+    final row = await (_db.select(_db.institutions)
+          ..where((t) => t.code.equals(clean) & t.deletedAt.isNull()))
+        .getSingleOrNull();
+    return row == null ? null : _mapInstitution(row);
+  }
+
+  @override
+  Future<List<InstitutionEntity>> listInstitutions() async {
+    final rows = await (_db.select(_db.institutions)
+          ..where((t) => t.deletedAt.isNull())
+          ..orderBy([(t) => OrderingTerm.asc(t.name)]))
+        .get();
+    return rows.map(_mapInstitution).toList();
   }
 
   @override
@@ -112,7 +157,6 @@ class DriftStudentRepository implements StudentRepository {
     final cleanName = fullName.trim();
 
     return _db.transaction(() async {
-      // Idempotency: preserve existing UUID if same (institutionId, academicNumber) exists
       StudentRow? existing;
       if (id != null) {
         existing = await (_db.select(_db.students)..where((t) => t.id.equals(id))).getSingleOrNull();
@@ -150,7 +194,7 @@ class DriftStudentRepository implements StudentRepository {
         fullName: cleanName,
         classSection: classSection,
         guardianPhone: guardianPhone,
-        createdAtUtc: createdAt,
+        createdAtUtc: createdAt.toUtc(),
         updatedAtUtc: now,
         syncStatus: SyncStateValues.pending,
       );
@@ -197,6 +241,22 @@ class DriftStudentRepository implements StudentRepository {
       );
     });
   }
+
+  InstitutionEntity _mapInstitution(InstitutionRow row) => InstitutionEntity(
+        id: row.id,
+        code: row.code,
+        name: row.name,
+        institutionType: row.institutionType,
+        academicYear: row.academicYear,
+        logoBase64: row.logoBase64,
+        contactPhone: row.contactPhone,
+        contactEmail: row.contactEmail,
+        address: row.address,
+        portalEnabled: row.portalEnabled,
+        createdAtUtc: row.createdAt.toUtc(),
+        updatedAtUtc: row.updatedAt.toUtc(),
+        syncStatus: row.syncStatus,
+      );
 
   StudentEntity _mapRow(StudentRow row) => StudentEntity(
         id: row.id,

@@ -43,19 +43,43 @@ Future<Uint8List> buildGradebookPdfInIsolate({
             color: _navy,
             borderRadius: pw.BorderRadius.circular(8),
           ),
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.end,
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              pw.Text(
-                report.institutionName,
-                textDirection: pw.TextDirection.rtl,
-                style: pw.TextStyle(font: boldFont, fontSize: 14, color: PdfColors.white),
-              ),
-              pw.SizedBox(height: 4),
-              pw.Text(
-                'كشف الدرجات والتحليل الإحصائي: ${report.exam.title} — ${report.exam.subjectName} (${report.exam.examDateIso})',
-                textDirection: pw.TextDirection.rtl,
-                style: pw.TextStyle(font: regularFont, fontSize: 10.5, color: PdfColors.white),
+              if (report.institutionLogoBytes != null &&
+                  report.institutionLogoBytes!.isNotEmpty) ...[
+                pw.Container(
+                  width: 42,
+                  height: 42,
+                  padding: const pw.EdgeInsets.all(3),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColors.white,
+                    borderRadius: pw.BorderRadius.circular(6),
+                  ),
+                  child: pw.Image(
+                    pw.MemoryImage(report.institutionLogoBytes!),
+                    fit: pw.BoxFit.contain,
+                  ),
+                ),
+                pw.SizedBox(width: 12),
+              ],
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    pw.Text(
+                      report.institutionName,
+                      textDirection: pw.TextDirection.rtl,
+                      style: pw.TextStyle(font: boldFont, fontSize: 14, color: PdfColors.white),
+                    ),
+                    pw.SizedBox(height: 4),
+                    pw.Text(
+                      'كشف الدرجات والتحليل الإحصائي: ${report.exam.title} — ${report.exam.subjectName} (${report.exam.examDateIso})',
+                      textDirection: pw.TextDirection.rtl,
+                      style: pw.TextStyle(font: regularFont, fontSize: 10.5, color: PdfColors.white),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -74,9 +98,9 @@ Future<Uint8List> buildGradebookPdfInIsolate({
         ),
         pw.SizedBox(height: 16),
 
-        // Student Gradebook Table
+        // Learner Gradebook Table
         pw.Text(
-          'أولاً: كشف درجات الطلاب',
+          'أولاً: كشف درجات المتعلّمين',
           textDirection: pw.TextDirection.rtl,
           style: pw.TextStyle(font: boldFont, fontSize: 12, color: _navy),
         ),
@@ -102,8 +126,8 @@ Future<Uint8List> buildGradebookPdfInIsolate({
                 _hdrCell('الدرجة', boldFont),
                 _hdrCell('صحيح/خطأ', boldFont),
                 _hdrCell('نموذج', boldFont),
-                _hdrCell('اسم الطالب', boldFont),
-                _hdrCell('الرقم الأكاديمي', boldFont),
+                _hdrCell('الاسم', boldFont),
+                _hdrCell('الرقم التعريفي', boldFont),
                 _hdrCell('م', boldFont),
               ],
             ),
