@@ -51,7 +51,7 @@ jobs:
         run: |
           flutter pub get
           dart run build_runner build --delete-conflicting-outputs
-          flutter analyze --no-fatal-infos
+          dart analyze --no-fatal-infos
 
       - name: Build Release APK
         working-directory: mobile

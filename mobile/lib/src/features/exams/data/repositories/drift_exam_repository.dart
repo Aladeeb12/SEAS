@@ -112,7 +112,7 @@ class DriftExamRepository implements ExamRepository {
   @override
   Future<void> softDeleteExam(String examId) async {
     final now = DateTime.now().toUtc();
-    await _db.transaction(() async {
+    await _db.transaction<void>(() async {
       final existing =
           await (_db.select(_db.exams)..where((t) => t.id.equals(examId))).getSingleOrNull();
       if (existing == null) return;

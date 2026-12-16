@@ -125,7 +125,7 @@ class _CameraScannerScreenState extends State<CameraScannerScreen> {
 
   @override
   void dispose() {
-    _scannerController.dispose();
+    unawaited(_scannerController.dispose());
     super.dispose();
   }
 

@@ -170,7 +170,7 @@ class DriftStudentRepository implements StudentRepository {
   @override
   Future<void> softDeleteStudent(String studentId) async {
     final now = DateTime.now().toUtc();
-    await _db.transaction(() async {
+    await _db.transaction<void>(() async {
       final existing =
           await (_db.select(_db.students)..where((t) => t.id.equals(studentId))).getSingleOrNull();
       if (existing == null) return;
