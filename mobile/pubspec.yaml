@@ -22,17 +22,13 @@ dependencies:
   drift_flutter: ^0.2.8
   sqlite3_flutter_libs: ^0.5.32
 
-  # Cloud Backend, Auth & Secure Session Storage (Supabase)
-  supabase_flutter: ^2.8.4
-  flutter_secure_storage: ^9.2.4
-
   # Offline A4 OMR Bubble Sheet PDF Generation & Printing (Mobile + Windows + Linux)
-  pdf: ^3.11.1
-  printing: ^5.13.4
+  pdf: ^3.11.3
+  printing: ^5.14.2
 
   # Cross-Platform Image Processing & File Picking (Mobile + Windows + Linux)
   image: ^4.3.0
-  file_picker: ^8.1.4
+  file_picker: ^8.3.6
   path: ^1.9.0
   connectivity_plus: ^6.1.1
 
