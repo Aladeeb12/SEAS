@@ -4,22 +4,26 @@
 
 ---
 
-## [Unreleased] — الإصدار 3.0.0 (التحول الشامل من ويب إلى تطبيق متعدد المنصات)
+## [3.0.0] — 2026-12-16 (الإصدار الموحّد متعدد المنصات — Cross-Platform Offline-First Flutter + Drift + Supabase)
 
 ### أُضيف (Added)
-- دستور الوكيل المعماري [AGENTS.md](./AGENTS.md) لفرض معمارية `Feature-First Clean Architecture` ونمط `Offline-First SSOT`.
-- حزمة مهارات هندسية متخصصة للمشروع في `.agents/skills/`:
-  - `omr-sheet-and-engine`: مواصفة ورقة الإجابة الهجينة (4 علامات زاوية + `QR` / شبكة تظليل الرقم الأكاديمي) ومحرك التصحيح في `Isolate`.
-  - `offline-first-drift-sync`: قواعد جداول `Drift (SQLite)` وطابور المزامنة `UUID + Sync Outbox` مع سكربت `Supabase PostgreSQL + RLS` الكامل.
-  - `flutter-clean-feature`: دليل بناء وترحيل الواجهات المتجاوبة للجوال (`Android/iOS`) وسطح المكتب (`Windows/Linux`).
-  - `batch-scanner-and-reports`: خط أنابيب التصحيح الدفعي لملفات PDF/السكانر ومعادلات التحليل الإحصائي وتصدير `Excel/PDF`.
-- حزمة التوثيق الهندسي الكاملة في `docs/` (`PROJECT_BRIEF.md`, `PROJECT_STATUS.md`, `PROJECT_ROADMAP.md`, `ARCHITECTURE.md`, `DATABASE_ERD.md`, وسجلات القرارات المعمارية `ADR`).
-- ملفات حوكمة وجودة المستودع الاحترافية (`.gitignore`, `.env.example`, `CONTRIBUTING.md`, `mobile/analysis_options.yaml`, قوالب GitHub وخط فحص `CI`).
-
-### مخطط للترحيل القادم (Planned in Phases 1–4)
-- ترقية قاعدة البيانات المحلية في تطبيق Flutter من `sqflite` المحدود إلى **`Drift`** لتوحيد التشغيل على الموبايل والويندوز واللينكس.
-- ربط المزامنة السحابية التلقائية مع **Supabase** بدلاً من الاعتماد على خادم الشبكة المحلية `FastAPI`.
-- نقل توليد أوراق الإجابة PDF والتقارير إلى داخل تطبيق Flutter مباشرة للعمل 100% أوفلاين.
+- **الحوكمة والمعمارية الاحترافية:**
+  - دستور الوكيل المعماري [AGENTS.md](./AGENTS.md)، 4 مهارات هندسية في `.agents/skills/`، وثائق المشروع الكاملة في `docs/`، وملفات CI/CD متعددة المنصات.
+- **المرحلة 1 — هندسة الورقة ومحرك التصحيح أوفلاين (`Isolate`):**
+  - مواصفة الورقة القياسية الهجينة `SEAS_A4_OMR_V3.0` (`1..50` سؤالاً، 4 علامات زاوية `8mm × 8mm`، وضع `QR-H` + شبكة تظليل الرقم الأكاديمي `Student ID Grid` + نموذج `A/B/C/D`).
+  - مولّد PDF أوفلاين بالكامل (`OfflinePdfSheetGenerator`) بخطوط عربية مدمجة `SeasArabic-Regular/Bold.ttf` داخل `Isolate`.
+  - محرك التصحيح البصري أوفلاين (`PureDartIsolateOmrEngine`) بتصحيح الميلان `Homography 8×8` والعتبة التكيفية وكشف `BLANK`/`DOUBLE_MARK` وصورة المعاينة الملونة JPEG.
+- **المرحلة 2 — النواة المحلية (`Drift SQLite`) والواجهات المتجاوبة (`Adaptive RTL UI`):**
+  - قاعدة بيانات محلية من 10 جداول (`institutions`, `users`, `academic_units`, `students`, `exams`, `submissions`, `sync_outbox`, `media_upload_queue`, `sync_cursors`, `sync_conflicts_log`) بمعرفات `UUID v4` وعمليات ذرية.
+  - تطبيق Flutter موحّد بـ `SeasAppShell` متجاوب (`NavigationRail` لسطح المكتب و `NavigationBar` للجوال) وشاشات كاملة: `DashboardAndSyncTab`، `StudentsScreen` (مع استيراد/تصدير CSV)، `ExamsScreen` (مع توليد وطباعة PDF)، `GradingHubScreen` (التصحيح الدفعي + المراجعة اليدوية بلمسة واحدة)، و `ReportsScreen`.
+- **المرحلة 3 — السحابة (`Supabase`) ومحرك المزامنة ثنائي الاتجاه:**
+  - تطبيق ترحيل PostgreSQL المتطابق `1:1` مع سياسات `RLS` وحاوية `exam-sheets` الخاصة على مشروع `seas-omr` (`0` تحذيرات أمنية).
+  - خدمة المصادقة السحابية والأوفلاين `SupabaseAuthService` وبوابة `SupabaseRestGateway` ومحرك `SyncCoordinator` (`Outbox Push` بترتيب العلاقات + `Media Upload Queue` + `Incremental Watermark Pull` + حماية التعديل اليدوي للمعلم وتوثيق `sync_conflicts_log`).
+- **المرحلة 4 — التحليل السيكومتري وتصدير Excel / PDF الرسمي أوفلاين:**
+  - محرك التحليل التربوي `ExamAnalyticsCalculator` (نسبة النجاح، المتوسطات، توزيع التقديرات، معامل الصعوبة `P%` ومعامل التمييز `D` وتوزيع البدائل المشتتة).
+  - مصدّر ملفات Microsoft Excel (`.xlsx`) عربي RTL بصفحتين (`OfflineXlsxGradebookExporter`) ومصدّر تقارير PDF عربية رسمية (`OfflinePdfGradebookExporter`) أوفلاين بالكامل داخل `Isolate`.
+  - 6 حزم اختبارات آلية تغطي هندسة الورقة، توليد PDF، محرك OMR، قاعدة بيانات Drift، محرك المزامنة `SyncCoordinator`، والتحليل السيكومتري وتصدير Excel/PDF.
+  - إصلاح دائم لخط بناء `Android APK` في GitHub Actions عبر ضبط `compileSdk` تلقائياً للتطبيق وكافة مكتبات Gradle الفرعية.
 
 ---
 

@@ -1,0 +1,444 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../database/app_database.dart';
+import '../../database/tables/core_tables.dart';
+import '../../features/auth/domain/entities/auth_session.dart';
+import '../domain/sync_models.dart';
+import 'supabase_rest_gateway.dart';
+
+/// Bidirectional Offline-First Sync Coordinator (Outbox Push -> Media Upload -> Watermark Pull).
+///
+/// Enforces parent dependency ordering, idempotent UUID upserts, decoupled audit image uploads,
+/// UTC incremental watermarks, and conflict resolution with permanent `sync_conflicts_log` auditing.
+class SyncCoordinator {
+  static const Uuid _uuid = Uuid();
+  static const List<String> _dependencyOrder = [
+    'institutions',
+    'academic_units',
+    'students',
+    'exams',
+    'submissions',
+  ];
+
+  final AppDatabase _db;
+  final SupabaseRestGateway _gateway;
+  final Future<Uint8List?> Function(String localPath) _fileReader;
+
+  bool _isRunning = false;
+
+  SyncCoordinator({
+    required AppDatabase db,
+    required SupabaseRestGateway gateway,
+    Future<Uint8List?> Function(String localPath)? fileReader,
+  })  : _db = db,
+        _gateway = gateway,
+        _fileReader = fileReader ?? _defaultReadFile;
+
+  static Future<Uint8List?> _defaultReadFile(String path) async {
+    final file = File(path);
+    if (!await file.exists()) return null;
+    return file.readAsBytes();
+  }
+
+  Future<SyncRunReport> syncAll(AuthSession session) async {
+    if (!session.hasCloudToken) {
+      return SyncRunReport(
+        pushedOutboxCount: 0,
+        uploadedMediaCount: 0,
+        pulledRemoteCount: 0,
+        conflictsResolvedCount: 0,
+        failedCount: 0,
+        completedAtUtc: DateTime.now().toUtc(),
+        errorMessage: 'الجهاز يعمل في الوضع المحلي أوفلاين (سجّل الدخول بحساب Supabase لتفعيل المزامنة السحابية).',
+      );
+    }
+
+    if (_isRunning) {
+      return SyncRunReport(
+        pushedOutboxCount: 0,
+        uploadedMediaCount: 0,
+        pulledRemoteCount: 0,
+        conflictsResolvedCount: 0,
+        failedCount: 0,
+        completedAtUtc: DateTime.now().toUtc(),
+      );
+    }
+
+    _isRunning = true;
+    var pushed = 0;
+    var uploadedMedia = 0;
+    var pulled = 0;
+    var conflicts = 0;
+    var failed = 0;
+    String? fatalError;
+
+    try {
+      final token = session.accessToken!;
+
+      // ---------------------------------------------------------------------
+      // Stage 1: Push Outbox Queue in Strict Foreign-Key Dependency Order
+      // ---------------------------------------------------------------------
+      for (final entityType in _dependencyOrder) {
+        final entries = await (_db.select(_db.syncOutboxEntries)
+              ..where((t) => t.entityType.equals(entityType))
+              ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
+              ..limit(50))
+            .get();
+
+        if (entries.isEmpty) continue;
+
+        final payloads = entries
+            .map((e) => jsonDecode(e.payloadJson) as Map<String, dynamic>)
+            .toList();
+
+        try {
+          await _gateway.upsertBatch(
+            table: entityType,
+            rows: payloads,
+            accessToken: token,
+          );
+
+          await _db.transaction<void>(() async {
+            for (final entry in entries) {
+              // Verify outbox entry wasn't modified locally while HTTP push was in-flight
+              final latestOutbox = await (_db.select(_db.syncOutboxEntries)
+                    ..where((t) => t.id.equals(entry.id)))
+                  .getSingleOrNull();
+              if (latestOutbox != null && latestOutbox.updatedAt == entry.updatedAt) {
+                await (_db.delete(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).go();
+                await _markEntitySynced(entityType, entry.entityId, entry.updatedAt);
+              }
+            }
+          });
+          pushed += entries.length;
+        } catch (e) {
+          failed += entries.length;
+          for (final entry in entries) {
+            await (_db.update(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).write(
+              SyncOutboxEntriesCompanion(
+                retryCount: Value(entry.retryCount + 1),
+                lastError: Value(e.toString()),
+              ),
+            );
+          }
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Stage 2: Upload Decoupled Compressed Audit JPEGs (`media_upload_queue`)
+      // ---------------------------------------------------------------------
+      final pendingMedia = await (_db.select(_db.mediaUploadQueue)
+            ..where((t) => t.uploadStatus.equals('pending') | t.uploadStatus.equals('failed'))
+            ..limit(20))
+          .get();
+
+      for (final media in pendingMedia) {
+        try {
+          final bytes = await _fileReader(media.localFilePath);
+          if (bytes == null) {
+            await (_db.update(_db.mediaUploadQueue)
+                  ..where((t) => t.submissionId.equals(media.submissionId)))
+                .write(
+              const MediaUploadQueueCompanion(
+                uploadStatus: Value('failed'),
+                lastError: Value('الملف المحلي غير موجود'),
+              ),
+            );
+            continue;
+          }
+
+          await _gateway.uploadAuditImage(
+            remoteStoragePath: media.remoteStoragePath,
+            imageBytes: bytes,
+            accessToken: token,
+          );
+
+          await (_db.update(_db.mediaUploadQueue)
+                ..where((t) => t.submissionId.equals(media.submissionId)))
+              .write(
+            MediaUploadQueueCompanion(
+              uploadStatus: const Value('uploaded'),
+              lastError: const Value(null),
+              updatedAt: Value(DateTime.now().toUtc()),
+            ),
+          );
+          uploadedMedia++;
+        } catch (e) {
+          failed++;
+          await (_db.update(_db.mediaUploadQueue)
+                ..where((t) => t.submissionId.equals(media.submissionId)))
+              .write(
+            MediaUploadQueueCompanion(
+              uploadStatus: const Value('failed'),
+              retryCount: Value(media.retryCount + 1),
+              lastError: Value(e.toString()),
+            ),
+          );
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Stage 3: Incremental Watermark Pull (`updated_at > last_pulled_at`)
+      // ---------------------------------------------------------------------
+      for (final table in _dependencyOrder) {
+        final cursor = await _db.getSyncCursor(table);
+        final remoteRows = await _gateway.pullSince(
+          table: table,
+          institutionId: session.institutionId,
+          sinceUtc: cursor,
+          accessToken: token,
+        );
+        if (remoteRows.isEmpty) continue;
+
+        DateTime maxWatermark = cursor;
+        await _db.transaction<void>(() async {
+          for (final row in remoteRows) {
+            final rowUpdated = DateTime.parse(row['updated_at'] as String).toUtc();
+            if (rowUpdated.isAfter(maxWatermark)) {
+              maxWatermark = rowUpdated;
+            }
+            final hadConflict = await _mergePulledRow(table, row);
+            if (hadConflict) conflicts++;
+            pulled++;
+          }
+        });
+        await _db.setSyncCursor(table, maxWatermark);
+      }
+    } catch (e) {
+      fatalError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      _isRunning = false;
+    }
+
+    return SyncRunReport(
+      pushedOutboxCount: pushed,
+      uploadedMediaCount: uploadedMedia,
+      pulledRemoteCount: pulled,
+      conflictsResolvedCount: conflicts,
+      failedCount: failed,
+      completedAtUtc: DateTime.now().toUtc(),
+      errorMessage: fatalError,
+    );
+  }
+
+  Future<void> _markEntitySynced(String entityType, String entityId, DateTime expectedUpdatedAt) async {
+    switch (entityType) {
+      case 'institutions':
+        await (_db.update(_db.institutions)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const InstitutionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'academic_units':
+        await (_db.update(_db.academicUnits)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const AcademicUnitsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'students':
+        await (_db.update(_db.students)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'exams':
+        await (_db.update(_db.exams)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const ExamsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'submissions':
+        await (_db.update(_db.submissions)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const SubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+    }
+  }
+
+  /// Merges a pulled remote row using Last-Write-Wins + Teacher Manual-Override protection.
+  /// Returns `true` if a pending local edit conflicted with the incoming remote row.
+  Future<bool> _mergePulledRow(String table, Map<String, dynamic> remote) async {
+    final id = remote['id'] as String;
+    final remoteUpdated = DateTime.parse(remote['updated_at'] as String).toUtc();
+    final remoteCreated = DateTime.parse(remote['created_at'] as String).toUtc();
+    final remoteDeleted =
+        remote['deleted_at'] != null ? DateTime.parse(remote['deleted_at'] as String).toUtc() : null;
+
+    switch (table) {
+      case 'institutions':
+        await _db.into(_db.institutions).insertOnConflictUpdate(
+              InstitutionsCompanion.insert(
+                id: id,
+                code: remote['code'] as String,
+                name: remote['name'] as String,
+                institutionType: Value((remote['institution_type'] as String?) ?? 'SCHOOL'),
+                academicYear: Value(remote['academic_year'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return false;
+
+      case 'academic_units':
+        await _db.into(_db.academicUnits).insertOnConflictUpdate(
+              AcademicUnitsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                parentId: Value(remote['parent_id'] as String?),
+                name: remote['name'] as String,
+                unitLevel: Value((remote['unit_level'] as String?) ?? 'section'),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return false;
+
+      case 'students':
+        final local =
+            await (_db.select(_db.students)..where((t) => t.id.equals(id))).getSingleOrNull();
+        if (local != null && local.syncStatus == SyncStateValues.pending) {
+          final localWins = !remoteUpdated.isAfter(local.updatedAt.toUtc());
+          await _logConflict(
+            entityType: 'students',
+            entityId: id,
+            localSnapshot: {'full_name': local.fullName, 'updated_at': local.updatedAt.toIso8601String()},
+            remoteSnapshot: remote,
+            resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+          );
+          if (localWins) return true;
+        }
+        await _db.into(_db.students).insertOnConflictUpdate(
+              StudentsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicUnitId: Value(remote['academic_unit_id'] as String?),
+                academicNumber: remote['academic_number'] as String,
+                fullName: remote['full_name'] as String,
+                classSection: Value(remote['class_section'] as String?),
+                guardianPhone: Value(remote['guardian_phone'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'exams':
+        final local =
+            await (_db.select(_db.exams)..where((t) => t.id.equals(id))).getSingleOrNull();
+        if (local != null && local.syncStatus == SyncStateValues.pending) {
+          final localWins = !remoteUpdated.isAfter(local.updatedAt.toUtc());
+          await _logConflict(
+            entityType: 'exams',
+            entityId: id,
+            localSnapshot: {'title': local.title, 'updated_at': local.updatedAt.toIso8601String()},
+            remoteSnapshot: remote,
+            resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+          );
+          if (localWins) return true;
+        }
+        final akJson = remote['answer_key'] is String
+            ? remote['answer_key'] as String
+            : jsonEncode(remote['answer_key']);
+        final specJson = remote['sheet_template_spec'] is String
+            ? remote['sheet_template_spec'] as String
+            : jsonEncode(remote['sheet_template_spec'] ?? const {'spec_version': 'SEAS_A4_OMR_V3.0'});
+        await _db.into(_db.exams).insertOnConflictUpdate(
+              ExamsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicUnitId: Value(remote['academic_unit_id'] as String?),
+                createdBy: Value(remote['created_by'] as String?),
+                title: remote['title'] as String,
+                subjectName: remote['subject_name'] as String,
+                examDateIso: remote['exam_date'] as String,
+                questionCount: (remote['question_count'] as num).toInt(),
+                totalMarks: Value((remote['total_marks'] as num?)?.toDouble() ?? 100.0),
+                answerKeyJson: akJson,
+                sheetTemplateSpecJson: Value(specJson),
+                status: Value((remote['status'] as String?) ?? 'published'),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'submissions':
+        final local =
+            await (_db.select(_db.submissions)..where((t) => t.id.equals(id))).getSingleOrNull();
+        final remoteOverride = (remote['is_manual_override'] as bool?) ?? false;
+        if (local != null && local.syncStatus == SyncStateValues.pending) {
+          // Protect an explicit local teacher manual override against a non-override remote scan
+          final localWins = (local.isManualOverride && !remoteOverride) ||
+              !remoteUpdated.isAfter(local.updatedAt.toUtc());
+          await _logConflict(
+            entityType: 'submissions',
+            entityId: id,
+            localSnapshot: {
+              'final_score': local.finalScore,
+              'is_manual_override': local.isManualOverride,
+              'updated_at': local.updatedAt.toIso8601String(),
+            },
+            remoteSnapshot: remote,
+            resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+          );
+          if (localWins) return true;
+        }
+        final readAnsJson = remote['read_answers'] is String
+            ? remote['read_answers'] as String
+            : jsonEncode(remote['read_answers'] ?? const <dynamic>[]);
+        await _db.into(_db.submissions).insertOnConflictUpdate(
+              SubmissionsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                examId: remote['exam_id'] as String,
+                studentId: remote['student_id'] as String,
+                gradedBy: Value(remote['graded_by'] as String?),
+                versionCode: Value((remote['version_code'] as String?) ?? 'A'),
+                qrPayload: Value(remote['qr_payload'] as String?),
+                readAnswersJson: readAnsJson,
+                finalScore: Value((remote['final_score'] as num?)?.toDouble() ?? 0.0),
+                totalMarks: Value((remote['total_marks'] as num?)?.toDouble() ?? 0.0),
+                correctCount: Value((remote['correct_count'] as num?)?.toInt() ?? 0),
+                wrongCount: Value((remote['wrong_count'] as num?)?.toInt() ?? 0),
+                blankCount: Value((remote['blank_count'] as num?)?.toInt() ?? 0),
+                doubleMarkCount: Value((remote['double_mark_count'] as num?)?.toInt() ?? 0),
+                requiresReview: Value((remote['requires_review'] as bool?) ?? false),
+                isManualOverride: Value(remoteOverride),
+                remoteSheetImagePath: Value(remote['sheet_image_path'] as String?),
+                devicePlatform: Value(remote['device_platform'] as String?),
+                scannedAt: DateTime.parse(remote['scanned_at'] as String).toUtc(),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+    }
+    return false;
+  }
+
+  Future<void> _logConflict({
+    required String entityType,
+    required String entityId,
+    required Map<String, dynamic> localSnapshot,
+    required Map<String, dynamic> remoteSnapshot,
+    required String resolution,
+  }) async {
+    await _db.into(_db.syncConflictsLog).insert(
+          SyncConflictsLogCompanion.insert(
+            id: _uuid.v4(),
+            entityType: entityType,
+            entityId: entityId,
+            localPayloadJson: jsonEncode(localSnapshot),
+            remotePayloadJson: jsonEncode(remoteSnapshot),
+            resolution: resolution,
+            occurredAtUtc: DateTime.now().toUtc(),
+          ),
+        );
+  }
+}

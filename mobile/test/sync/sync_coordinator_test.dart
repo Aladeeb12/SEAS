@@ -1,0 +1,315 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:seas_mobile/src/database/app_database.dart';
+import 'package:seas_mobile/src/database/tables/core_tables.dart';
+import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/auth_session.dart';
+import 'package:seas_mobile/src/features/exams/data/repositories/drift_exam_repository.dart';
+import 'package:seas_mobile/src/features/omr_grading/data/repositories/drift_submission_repository.dart';
+import 'package:seas_mobile/src/features/omr_grading/domain/entities/omr_grading_models.dart';
+import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
+import 'package:seas_mobile/src/sync/data/supabase_rest_gateway.dart';
+import 'package:seas_mobile/src/sync/data/sync_coordinator.dart';
+
+void main() {
+  late AppDatabase db;
+  late DriftStudentRepository studentRepo;
+  late DriftExamRepository examRepo;
+  late DriftSubmissionRepository submissionRepo;
+
+  setUp(() {
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    studentRepo = DriftStudentRepository(db);
+    examRepo = DriftExamRepository(db);
+    submissionRepo = DriftSubmissionRepository(db);
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  group('SyncCoordinator (Outbox Push, Media Queue, Watermark Pull & Conflict Resolution)', () {
+    test('pushes outbox in strict FK dependency order, uploads audit JPEG, and clears pending count', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'seas_sync_test',
+        name: 'ثانوية المزامنة',
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: '240901',
+        fullName: 'فهد القحطاني',
+        classSection: '3-ب',
+      );
+      const key = [
+        SheetQuestionSpec(questionNumber: 1, type: OmrQuestionType.trueFalse, correctOption: 'T', marks: 5.0),
+        SheetQuestionSpec(questionNumber: 2, type: OmrQuestionType.mcq, correctOption: '2', marks: 5.0),
+      ];
+      final exam = await examRepo.upsertExam(
+        institutionId: inst.id,
+        title: 'اختبار المزامنة',
+        subjectName: 'الرياضيات',
+        examDateIso: '2026-12-16',
+        answerKeysByVersion: {'A': key},
+      );
+
+      final fakeResult = OmrSheetGradingResult(
+        engineName: 'test-engine',
+        qrPayload: null,
+        resolvedStudentCode: student.academicNumber,
+        resolvedVersionCode: 'A',
+        studentIdRead: null,
+        fiducialsDetected: true,
+        detectedFiducialPixels: null,
+        totalScore: 10.0,
+        maxScore: 10.0,
+        correctCount: 2,
+        wrongCount: 0,
+        blankCount: 0,
+        doubleMarkCount: 0,
+        requiresReview: false,
+        processingMs: 42.0,
+        questionGrades: const [
+          OmrQuestionGrade(
+            questionNumber: 1,
+            questionType: OmrQuestionType.trueFalse,
+            detectedOption: 'T',
+            correctOption: 'T',
+            flag: OmrAnswerFlag.ok,
+            maxMarks: 5.0,
+            earnedMarks: 5.0,
+            isCorrect: true,
+            fillRatios: {'T': 0.85, 'F': 0.05},
+          ),
+          OmrQuestionGrade(
+            questionNumber: 2,
+            questionType: OmrQuestionType.mcq,
+            detectedOption: '2',
+            correctOption: '2',
+            flag: OmrAnswerFlag.ok,
+            maxMarks: 5.0,
+            earnedMarks: 5.0,
+            isCorrect: true,
+            fillRatios: {'1': 0.04, '2': 0.88, '3': 0.03, '4': 0.02},
+          ),
+        ],
+        annotatedAuditImageJpeg: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
+        gradedAtUtc: DateTime.now().toUtc(),
+      );
+
+      await submissionRepo.saveGradingResult(
+        institutionId: inst.id,
+        examId: exam.id,
+        studentId: student.id,
+        gradingResult: fakeResult,
+        localSheetImagePath: '/virtual/audit_240901.jpg',
+        devicePlatform: 'windows',
+      );
+
+      expect(await db.watchPendingOutboxCount().first, 4);
+
+      final pushedTablesOrder = <String>[];
+      var uploadedStorageCount = 0;
+
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          final table = req.url.path.split('/').last;
+          pushedTablesOrder.add(table);
+          expect(req.headers['Authorization'], 'Bearer test-jwt-token');
+          expect(req.headers['Prefer'], contains('resolution=merge-duplicates'));
+          return http.Response('', 201);
+        }
+        if (req.method == 'POST' && req.url.path.startsWith('/storage/v1/object/exam-sheets/')) {
+          uploadedStorageCount++;
+          expect(req.headers['x-upsert'], 'true');
+          return http.Response('{"Key":"ok"}', 200);
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('[]', 200);
+        }
+        return http.Response('unexpected', 404);
+      });
+
+      final gateway = SupabaseRestGateway(
+        httpClient: mockClient,
+        baseUrl: 'https://test.supabase.co',
+        publishableKey: 'sb_publishable_test',
+      );
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: gateway,
+        fileReader: (_) async => Uint8List.fromList([0xFF, 0xD8, 0x01, 0xFF, 0xD9]),
+      );
+
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000001',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'أستاذ الاختبار',
+        email: 'teacher@seas.edu',
+        role: 'teacher',
+        accessToken: 'test-jwt-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+
+      expect(report.hasErrors, isFalse);
+      expect(report.pushedOutboxCount, 4);
+      expect(report.uploadedMediaCount, 1);
+      expect(pushedTablesOrder, ['institutions', 'students', 'exams', 'submissions']);
+      expect(uploadedStorageCount, 1);
+      expect(await db.watchPendingOutboxCount().first, 0);
+
+      final syncedStudent = await studentRepo.findByAcademicNumber(
+        institutionId: inst.id,
+        academicNumber: '240901',
+      );
+      expect(syncedStudent?.syncStatus, SyncStateValues.synced);
+
+      final mediaRows = await db.select(db.mediaUploadQueue).get();
+      expect(mediaRows.single.uploadStatus, 'uploaded');
+    });
+
+    test('protects local teacher manual override against remote non-override scan and logs conflict', () async {
+      final inst = await studentRepo.upsertInstitution(code: 'conflict_inst', name: 'مدرسة التعارض');
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: '330011',
+        fullName: 'يوسف الدوسري',
+      );
+      final exam = await examRepo.upsertExam(
+        institutionId: inst.id,
+        title: 'اختبار العلوم',
+        subjectName: 'العلوم',
+        examDateIso: '2026-12-16',
+        answerKeysByVersion: const {
+          'A': [
+            SheetQuestionSpec(questionNumber: 1, type: OmrQuestionType.mcq, correctOption: '1', marks: 10.0),
+          ],
+        },
+      );
+
+      final sub = await submissionRepo.saveGradingResult(
+        institutionId: inst.id,
+        examId: exam.id,
+        studentId: student.id,
+        gradingResult: OmrSheetGradingResult(
+          engineName: 'test-engine',
+          qrPayload: null,
+          resolvedStudentCode: student.academicNumber,
+          resolvedVersionCode: 'A',
+          studentIdRead: null,
+          fiducialsDetected: true,
+          detectedFiducialPixels: null,
+          totalScore: 0.0,
+          maxScore: 10.0,
+          correctCount: 0,
+          wrongCount: 0,
+          blankCount: 1,
+          doubleMarkCount: 0,
+          requiresReview: true,
+          processingMs: 25.0,
+          questionGrades: const [
+            OmrQuestionGrade(
+              questionNumber: 1,
+              questionType: OmrQuestionType.mcq,
+              detectedOption: 'BLANK',
+              correctOption: '1',
+              flag: OmrAnswerFlag.blank,
+              maxMarks: 10.0,
+              earnedMarks: 0.0,
+              isCorrect: false,
+              fillRatios: {'1': 0.1, '2': 0.05, '3': 0.04, '4': 0.03},
+            ),
+          ],
+          annotatedAuditImageJpeg: null,
+          gradedAtUtc: DateTime.now().toUtc(),
+        ),
+      );
+
+      // Teacher manually overrides Q1 -> '1' (now finalScore = 10.0, isManualOverride = true, syncStatus = pending)
+      await submissionRepo.applyManualOverride(
+        submissionId: sub.id,
+        questionNumber: 1,
+        newOption: '1',
+      );
+
+      // Clear outbox to isolate Stage 3 Pull conflict behavior while keeping local submission pending
+      await db.delete(db.syncOutboxEntries).go();
+
+      final futureRemoteTs = DateTime.now().toUtc().add(const Duration(minutes: 5)).toIso8601String();
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'GET' && req.url.path == '/rest/v1/submissions') {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': sub.id,
+                'institution_id': inst.id,
+                'exam_id': exam.id,
+                'student_id': student.id,
+                'version_code': 'A',
+                'read_answers': const <Map<String, dynamic>>[],
+                'final_score': 0.0,
+                'total_marks': 10.0,
+                'correct_count': 0,
+                'wrong_count': 1,
+                'blank_count': 0,
+                'double_mark_count': 0,
+                'requires_review': true,
+                'is_manual_override': false,
+                'scanned_at': futureRemoteTs,
+                'created_at': futureRemoteTs,
+                'updated_at': futureRemoteTs,
+                'deleted_at': null,
+              },
+            ]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000002',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'معلم',
+        email: 'm@seas.edu',
+        role: 'teacher',
+        accessToken: 'valid-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.conflictsResolvedCount, 1);
+
+      // Local manual override score (10.0) MUST be preserved!
+      final localAfter = await submissionRepo.watchExamSubmissions(exam.id).first;
+      expect(localAfter.single.finalScore, 10.0);
+      expect(localAfter.single.isManualOverride, isTrue);
+
+      // Conflict audit record MUST exist in sync_conflicts_log
+      final logs = await db.select(db.syncConflictsLog).get();
+      expect(logs.length, 1);
+      expect(logs.single.resolution, 'LOCAL_WON');
+      expect(logs.single.entityType, 'submissions');
+    });
+  });
+}
