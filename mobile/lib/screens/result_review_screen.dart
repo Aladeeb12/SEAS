@@ -23,7 +23,7 @@ class _ResultReviewScreenState extends State<ResultReviewScreen> {
       widget.sheet.recalculate();
     });
     await LocalDb.instance.saveGradedSheetLocally(widget.sheet);
-    final synced = await SyncService.instance.pushPendingSheets().catchError((_) => 0);
+    final synced = await SyncService.instance.pushPendingSheets().catchError((Object _) => 0);
     if (mounted && synced > 0) {
       setState(() => widget.sheet.syncStatus = 'SYNCED');
     }

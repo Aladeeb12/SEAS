@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/sync_service.dart';
@@ -18,7 +20,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
   }
 
   Future<void> _load() async {
@@ -39,7 +41,8 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
   @override
   Widget build(BuildContext context) {
     final student = _data?['student'] as Map<String, dynamic>?;
-    final results = (_data?['results'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final results =
+        (_data?['results'] as List<dynamic>? ?? const <dynamic>[]).cast<Map<String, dynamic>>();
 
     return Scaffold(
       appBar: AppBar(title: const Text('نتائج الطالب (عرض فقط)')),

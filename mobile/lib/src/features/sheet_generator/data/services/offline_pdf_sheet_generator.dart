@@ -340,7 +340,7 @@ void _addQrIdentityHeader({
       child: pw.Container(
         width: hdrW * _mm,
         height: 36.0 * _mm,
-        padding: pw.EdgeInsets.symmetric(horizontal: 3.0 * _mm, vertical: 2.0 * _mm),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 3.0 * _mm, vertical: 2.0 * _mm),
         decoration: pw.BoxDecoration(
           color: _lightBg,
           borderRadius: pw.BorderRadius.circular(2.0 * _mm),
@@ -481,7 +481,7 @@ void _addStudentIdGridHeader({
       child: pw.Container(
         width: hdrW * _mm,
         height: 26.5 * _mm,
-        padding: pw.EdgeInsets.symmetric(horizontal: 3.0 * _mm, vertical: 1.5 * _mm),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 3.0 * _mm, vertical: 1.5 * _mm),
         decoration: pw.BoxDecoration(
           color: _lightBg,
           borderRadius: pw.BorderRadius.circular(1.8 * _mm),

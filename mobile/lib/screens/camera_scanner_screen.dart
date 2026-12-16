@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -89,12 +90,12 @@ class _CameraScannerScreenState extends State<CameraScannerScreen> {
           qrPayload: _lockedQr!,
         );
         await LocalDb.instance.saveGradedSheetLocally(graded);
-        SyncService.instance.pushPendingSheets().catchError((_) => 0);
+        unawaited(SyncService.instance.pushPendingSheets().catchError((Object _) => 0));
       }
 
       if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => ResultReviewScreen(sheet: graded)),
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(builder: (_) => ResultReviewScreen(sheet: graded)),
       );
       if (mounted) {
         setState(() {

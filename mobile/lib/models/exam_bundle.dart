@@ -105,7 +105,7 @@ class OfflineExamBundle {
       examDate: j['exam_date'] as String? ?? '',
       totalMarks: (j['total_marks'] as num?)?.toDouble() ?? 0.0,
       questionCount: (j['question_count'] as num?)?.toInt() ?? 0,
-      layoutGeometry: (j['layout_geometry'] as Map<String, dynamic>?) ?? {},
+      layoutGeometry: (j['layout_geometry'] as Map<String, dynamic>?) ?? const <String, dynamic>{},
       answerKeysByVersion: keysMap,
       sheetsByQr: sheetMap,
     );

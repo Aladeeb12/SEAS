@@ -65,7 +65,7 @@ class SyncService {
         .timeout(const Duration(seconds: 10));
 
     if (res.statusCode != 200) {
-      final err = jsonDecode(utf8.decode(res.bodyBytes));
+      final err = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
       throw Exception(err['detail'] ?? 'فشل تسجيل الدخول');
     }
 
@@ -77,7 +77,7 @@ class SyncService {
     await prefs.setString(_kToken, data['access_token'] as String);
     await prefs.setString(_kUserName, (user['full_name'] as String?) ?? username);
     await prefs.setString(_kUserRole, (user['role'] as String?) ?? 'TEACHER');
-    await prefs.setString(_kPermsJson, jsonEncode(user['permissions'] ?? {}));
+    await prefs.setString(_kPermsJson, jsonEncode(user['permissions'] ?? const <String, dynamic>{}));
     return data;
   }
 
@@ -98,7 +98,7 @@ class SyncService {
         .get(Uri.parse('$base/api/portal/my-results'), headers: {'Authorization': 'Bearer $token'})
         .timeout(const Duration(seconds: 10));
     if (res.statusCode != 200) {
-      final err = jsonDecode(utf8.decode(res.bodyBytes));
+      final err = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
       throw Exception(err['detail'] ?? 'تعذر جلب نتائج الطالب');
     }
     return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
@@ -130,7 +130,7 @@ class SyncService {
       return {
         'qr_payload': row['qr_payload'],
         'device_id': 'flutter-mobile-offline',
-        'answers': jsonDecode(row['answers_json'] as String),
+        'answers': jsonDecode(row['answers_json'] as String) as List<dynamic>,
       };
     }).toList();
 

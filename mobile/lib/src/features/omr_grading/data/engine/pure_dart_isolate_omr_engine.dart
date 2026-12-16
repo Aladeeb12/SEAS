@@ -53,7 +53,9 @@ class PureDartIsolateOmrEngine implements OmrEngine {
       }
     }
 
-    await Future.wait(List.generate(math.min(concurrency, inputs.length), (_) => worker()));
+    await Future.wait<void>(
+      List<Future<void>>.generate(math.min(concurrency, inputs.length), (_) => worker()),
+    );
     return results.cast<OmrSheetGradingResult>();
   }
 }

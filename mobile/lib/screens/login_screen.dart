@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/sync_service.dart';
@@ -24,12 +26,16 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
-    SyncService.instance.getServerUrl().then((url) {
-      if (mounted) _serverCtrl.text = url;
-    });
-    SyncService.instance.getTenantUsername().then((t) {
-      if (mounted) _instCtrl.text = t;
-    });
+    unawaited(
+      SyncService.instance.getServerUrl().then((url) {
+        if (mounted) _serverCtrl.text = url;
+      }),
+    );
+    unawaited(
+      SyncService.instance.getTenantUsername().then((t) {
+        if (mounted) _instCtrl.text = t;
+      }),
+    );
   }
 
   Future<void> _handleLogin() async {
@@ -45,14 +51,19 @@ class _LoginScreenState extends State<LoginScreen> {
         password: _passCtrl.text,
       );
       if (!mounted) return;
-      final role = (res['user']['role'] as String?) ?? 'TEACHER';
+      final userMap = (res['user'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+      final role = (userMap['role'] as String?) ?? 'TEACHER';
       if (role == 'STUDENT_PARENT') {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const StudentPortalScreen()),
+        unawaited(
+          Navigator.of(context).pushReplacement<void, void>(
+            MaterialPageRoute<void>(builder: (_) => const StudentPortalScreen()),
+          ),
         );
       } else {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const ExamsOfflineScreen()),
+        unawaited(
+          Navigator.of(context).pushReplacement<void, void>(
+            MaterialPageRoute<void>(builder: (_) => const ExamsOfflineScreen()),
+          ),
         );
       }
     } catch (e) {
@@ -63,8 +74,10 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _continueOffline() {
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const ExamsOfflineScreen()),
+    unawaited(
+      Navigator.of(context).pushReplacement<void, void>(
+        MaterialPageRoute<void>(builder: (_) => const ExamsOfflineScreen()),
+      ),
     );
   }
 
@@ -161,9 +174,11 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 8),
                     TextButton.icon(
                       onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const SheetStudioAndOmrLabScreen(),
+                        unawaited(
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const SheetStudioAndOmrLabScreen(),
+                            ),
                           ),
                         );
                       },

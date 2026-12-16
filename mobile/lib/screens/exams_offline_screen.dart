@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/exam_bundle.dart';
@@ -25,8 +27,8 @@ class _ExamsOfflineScreenState extends State<ExamsOfflineScreen> {
   @override
   void initState() {
     super.initState();
-    _loadRole();
-    _refreshAll();
+    unawaited(_loadRole());
+    unawaited(_refreshAll());
   }
 
   Future<void> _loadRole() async {
@@ -167,8 +169,8 @@ class _ExamsOfflineScreenState extends State<ExamsOfflineScreen> {
                   subtitle: Text('${bundle.subjectName} • ${bundle.questionCount} سؤال • ${bundle.sheetsByQr.length} ورقة'),
                   trailing: FilledButton.icon(
                     onPressed: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => CameraScannerScreen(bundle: bundle)),
+                      await Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(builder: (_) => CameraScannerScreen(bundle: bundle)),
                       );
                       await _refreshAll();
                     },
