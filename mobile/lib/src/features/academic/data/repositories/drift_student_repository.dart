@@ -6,8 +6,7 @@ import '../../../../database/tables/core_tables.dart';
 import '../../domain/entities/student_entity.dart';
 import '../../domain/repositories/student_repository.dart';
 
-/// Offline-First Drift implementation of [StudentRepository].
-/// Every mutation writes to SQLite + `sync_outbox` inside a single atomic transaction.
+/// Offline-First Drift implementation of [StudentRepository] (aligned with Rev 5).
 class DriftStudentRepository implements StudentRepository {
   final AppDatabase _db;
   static const Uuid _uuid = Uuid();
@@ -23,6 +22,10 @@ class DriftStudentRepository implements StudentRepository {
     String? academicYear,
     String? logoBase64,
     bool clearLogo = false,
+    String? primaryColor,
+    String? secondaryColor,
+    String? accentColor,
+    String? defaultLocale,
     String? contactPhone,
     String? contactEmail,
     String? address,
@@ -34,10 +37,11 @@ class DriftStudentRepository implements StudentRepository {
     return _db.transaction(() async {
       InstitutionRow? existing;
       if (id != null) {
-        existing = await (_db.select(_db.institutions)..where((t) => t.id.equals(id))).getSingleOrNull();
+        existing =
+            await (_db.select(_db.institutions)..where((t) => t.id.equals(id))).getSingleOrNull();
       }
-      existing ??=
-          await (_db.select(_db.institutions)..where((t) => t.code.equals(cleanCode))).getSingleOrNull();
+      existing ??= await (_db.select(_db.institutions)..where((t) => t.code.equals(cleanCode)))
+          .getSingleOrNull();
 
       final instId = existing?.id ?? id ?? _uuid.v4();
       final createdAt = existing?.createdAt ?? now;
@@ -46,6 +50,11 @@ class DriftStudentRepository implements StudentRepository {
       final resolvedPhone = contactPhone ?? existing?.contactPhone;
       final resolvedEmail = contactEmail ?? existing?.contactEmail;
       final resolvedAddress = address ?? existing?.address;
+      final resolvedPrimary = primaryColor ?? existing?.primaryColor ?? '#10283F';
+      final resolvedSecondary = secondaryColor ?? existing?.secondaryColor ?? '#1C4963';
+      final resolvedAccent = accentColor ?? existing?.accentColor ?? '#20B89A';
+      final resolvedLocale = defaultLocale ?? existing?.defaultLocale ?? 'ar';
+      final resolvedSubStatus = existing?.subscriptionStatus ?? 'active';
 
       await _db.into(_db.institutions).insertOnConflictUpdate(
             InstitutionsCompanion.insert(
@@ -55,6 +64,11 @@ class DriftStudentRepository implements StudentRepository {
               institutionType: Value(institutionType),
               academicYear: Value(resolvedYear),
               logoBase64: Value(resolvedLogo),
+              primaryColor: Value(resolvedPrimary),
+              secondaryColor: Value(resolvedSecondary),
+              accentColor: Value(resolvedAccent),
+              defaultLocale: Value(resolvedLocale),
+              subscriptionStatus: Value(resolvedSubStatus),
               contactPhone: Value(resolvedPhone),
               contactEmail: Value(resolvedEmail),
               address: Value(resolvedAddress),
@@ -72,6 +86,11 @@ class DriftStudentRepository implements StudentRepository {
         institutionType: institutionType,
         academicYear: resolvedYear,
         logoBase64: resolvedLogo,
+        primaryColor: resolvedPrimary,
+        secondaryColor: resolvedSecondary,
+        accentColor: resolvedAccent,
+        defaultLocale: resolvedLocale,
+        subscriptionStatus: resolvedSubStatus,
         contactPhone: resolvedPhone,
         contactEmail: resolvedEmail,
         address: resolvedAddress,
@@ -119,9 +138,15 @@ class DriftStudentRepository implements StudentRepository {
   }
 
   @override
-  Stream<List<StudentEntity>> watchStudents(String institutionId) {
+  Stream<List<StudentEntity>> watchStudents(
+    String institutionId, {
+    bool includeArchived = true,
+  }) {
     final query = _db.select(_db.students)
-      ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull())
+      ..where((t) {
+        final base = t.institutionId.equals(institutionId) & t.deletedAt.isNull();
+        return includeArchived ? base : (base & t.enrollmentStatus.equals('active'));
+      })
       ..orderBy([(t) => OrderingTerm.asc(t.academicNumber)]);
     return query.watch().map((rows) => rows.map(_mapRow).toList());
   }
@@ -147,14 +172,19 @@ class DriftStudentRepository implements StudentRepository {
     String? id,
     required String institutionId,
     String? academicUnitId,
+    String? userId,
     required String academicNumber,
+    String? seatingNumber,
     required String fullName,
     String? classSection,
     String? guardianPhone,
+    String enrollmentStatus = 'active',
+    String? qrIdentityCode,
   }) async {
     final now = DateTime.now().toUtc();
     final cleanCode = academicNumber.trim();
     final cleanName = fullName.trim();
+    final cleanSeat = seatingNumber?.trim().isEmpty ?? true ? null : seatingNumber!.trim();
 
     return _db.transaction(() async {
       StudentRow? existing;
@@ -169,16 +199,23 @@ class DriftStudentRepository implements StudentRepository {
 
       final studentId = existing?.id ?? id ?? _uuid.v4();
       final createdAt = existing?.createdAt ?? now;
+      final resolvedQr = qrIdentityCode ??
+          existing?.qrIdentityCode ??
+          'SEAS-STU-${studentId.substring(0, 8).toUpperCase()}';
 
       await _db.into(_db.students).insertOnConflictUpdate(
             StudentsCompanion.insert(
               id: studentId,
               institutionId: institutionId,
-              academicUnitId: Value(academicUnitId),
+              academicUnitId: Value(academicUnitId ?? existing?.academicUnitId),
+              userId: Value(userId ?? existing?.userId),
               academicNumber: cleanCode,
+              seatingNumber: Value(cleanSeat ?? existing?.seatingNumber),
               fullName: cleanName,
-              classSection: Value(classSection),
-              guardianPhone: Value(guardianPhone),
+              classSection: Value(classSection ?? existing?.classSection),
+              guardianPhone: Value(guardianPhone ?? existing?.guardianPhone),
+              enrollmentStatus: Value(enrollmentStatus),
+              qrIdentityCode: Value(resolvedQr),
               createdAt: createdAt,
               updatedAt: now,
               deletedAt: const Value(null),
@@ -189,11 +226,15 @@ class DriftStudentRepository implements StudentRepository {
       final entity = StudentEntity(
         id: studentId,
         institutionId: institutionId,
-        academicUnitId: academicUnitId,
+        academicUnitId: academicUnitId ?? existing?.academicUnitId,
+        userId: userId ?? existing?.userId,
         academicNumber: cleanCode,
+        seatingNumber: cleanSeat ?? existing?.seatingNumber,
         fullName: cleanName,
-        classSection: classSection,
-        guardianPhone: guardianPhone,
+        classSection: classSection ?? existing?.classSection,
+        guardianPhone: guardianPhone ?? existing?.guardianPhone,
+        enrollmentStatus: enrollmentStatus,
+        qrIdentityCode: resolvedQr,
         createdAtUtc: createdAt.toUtc(),
         updatedAtUtc: now,
         syncStatus: SyncStateValues.pending,
@@ -208,6 +249,40 @@ class DriftStudentRepository implements StudentRepository {
       );
 
       return entity;
+    });
+  }
+
+  @override
+  Future<void> setStudentEnrollmentStatus({
+    required String studentId,
+    required String enrollmentStatus,
+  }) async {
+    final now = DateTime.now().toUtc();
+    await _db.transaction<void>(() async {
+      final existing =
+          await (_db.select(_db.students)..where((t) => t.id.equals(studentId))).getSingleOrNull();
+      if (existing == null) return;
+
+      await (_db.update(_db.students)..where((t) => t.id.equals(studentId))).write(
+        StudentsCompanion(
+          enrollmentStatus: Value(enrollmentStatus),
+          updatedAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+
+      final mapped = _mapRow(existing);
+      await _db.enqueueOutboxChange(
+        entityType: 'students',
+        entityId: studentId,
+        operation: 'UPSERT',
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          ...mapped.toSupabaseJson(),
+          'enrollment_status': enrollmentStatus,
+          'updated_at': now.toIso8601String(),
+        },
+      );
     });
   }
 
@@ -233,7 +308,7 @@ class DriftStudentRepository implements StudentRepository {
         entityId: studentId,
         operation: 'DELETE',
         timestampUtc: now,
-        supabasePayload: {
+        supabasePayload: <String, dynamic>{
           ...updated.toSupabaseJson(),
           'updated_at': now.toIso8601String(),
           'deleted_at': now.toIso8601String(),
@@ -249,6 +324,11 @@ class DriftStudentRepository implements StudentRepository {
         institutionType: row.institutionType,
         academicYear: row.academicYear,
         logoBase64: row.logoBase64,
+        primaryColor: row.primaryColor,
+        secondaryColor: row.secondaryColor,
+        accentColor: row.accentColor,
+        defaultLocale: row.defaultLocale,
+        subscriptionStatus: row.subscriptionStatus,
         contactPhone: row.contactPhone,
         contactEmail: row.contactEmail,
         address: row.address,
@@ -262,10 +342,14 @@ class DriftStudentRepository implements StudentRepository {
         id: row.id,
         institutionId: row.institutionId,
         academicUnitId: row.academicUnitId,
+        userId: row.userId,
         academicNumber: row.academicNumber,
+        seatingNumber: row.seatingNumber,
         fullName: row.fullName,
         classSection: row.classSection,
         guardianPhone: row.guardianPhone,
+        enrollmentStatus: row.enrollmentStatus,
+        qrIdentityCode: row.qrIdentityCode,
         createdAtUtc: row.createdAt.toUtc(),
         updatedAtUtc: row.updatedAt.toUtc(),
         deletedAtUtc: row.deletedAt?.toUtc(),

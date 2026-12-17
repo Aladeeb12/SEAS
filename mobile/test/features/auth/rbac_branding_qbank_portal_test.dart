@@ -7,251 +7,404 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
-import 'package:seas_mobile/src/core/config/institution_terminology.dart';
+import 'package:seas_mobile/src/core/config/institution_category.dart';
+import 'package:seas_mobile/src/core/security/password_kdf.dart';
+import 'package:seas_mobile/src/core/security/secure_token_store.dart';
+import 'package:seas_mobile/src/core/utils/qr_payload_signer.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
+import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
 import 'package:seas_mobile/src/features/auth/data/repositories/drift_user_management_repository.dart';
+import 'package:seas_mobile/src/features/auth/data/supabase_auth_service.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/auth_session.dart';
 import 'package:seas_mobile/src/features/auth/domain/entities/rbac_permissions.dart';
-import 'package:seas_mobile/src/features/exams/data/repositories/drift_exam_repository.dart';
-import 'package:seas_mobile/src/features/omr_grading/data/repositories/drift_submission_repository.dart';
-import 'package:seas_mobile/src/features/omr_grading/domain/entities/omr_grading_models.dart';
-import 'package:seas_mobile/src/features/portal/data/learner_portal_service.dart';
+import 'package:seas_mobile/src/features/portal/data/student_guardian_portal_service.dart';
 import 'package:seas_mobile/src/features/question_bank/data/repositories/drift_question_bank_repository.dart';
 import 'package:seas_mobile/src/features/sheet_generator/data/services/offline_pdf_sheet_generator.dart';
 import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
-import 'package:seas_mobile/src/sync/data/supabase_rest_gateway.dart';
+import 'package:seas_mobile/src/infrastructure/backends/supabase/supabase_backend_adapter.dart';
 
 Future<EmbeddedArabicFonts> _loadDiskFonts() async {
-  final reg = await File('assets/fonts/SeasArabic-Regular.ttf').readAsBytes();
-  final bold = await File('assets/fonts/SeasArabic-Bold.ttf').readAsBytes();
+  final reg = await File('assets/fonts/IBMPlexSansArabic-Regular.ttf').readAsBytes();
+  final bold = await File('assets/fonts/IBMPlexSansArabic-Bold.ttf').readAsBytes();
   return EmbeddedArabicFonts(regularTtf: reg, boldTtf: bold);
 }
 
 void main() {
   late AppDatabase db;
   late DriftStudentRepository studentRepo;
+  late DriftInstitutionalRepository instRepo;
   late DriftUserManagementRepository userRepo;
   late DriftQuestionBankRepository qBankRepo;
-  late DriftExamRepository examRepo;
-  late DriftSubmissionRepository subRepo;
 
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     studentRepo = DriftStudentRepository(db);
+    instRepo = DriftInstitutionalRepository(db);
     userRepo = DriftUserManagementRepository(db);
     qBankRepo = DriftQuestionBankRepository(db);
-    examRepo = DriftExamRepository(db);
-    subRepo = DriftSubmissionRepository(db);
   });
 
   tearDown(() async {
     await db.close();
   });
 
-  group('Universal Institution Terminology, RBAC Permissions, Question Bank & Read-Only Portal', () {
-    test('adapts Arabic terminology cleanly across schools, institutes, universities & training centers', () {
-      expect(InstitutionTerminology.fromWire('SCHOOL').learnerPluralAr, 'الطلاب');
-      expect(InstitutionTerminology.fromWire('TRAINING_CENTER').learnerPluralAr, 'المتدرّبون');
-      expect(InstitutionTerminology.fromWire('TRAINING_CENTER').instructorLabelAr, 'المدرّب / المحاضر');
-      expect(InstitutionTerminology.fromWire('UNIVERSITY').idNumberLabelAr, 'الرقم الجامعي');
-      expect(InstitutionTerminology.fromWire('ACADEMY').learnerSingularAr, 'المتعلّم');
+  group('Phase 3 Security Remediations (S1, S2, S3, S5) & 6-Role RBAC', () {
+    test('PBKDF2-HMAC-SHA256 derives unique salted hashes and verifies in constant time (S3)', () {
+      final hashA = PasswordKdf.hashSecret('SeasPin#2026');
+      final hashB = PasswordKdf.hashSecret('SeasPin#2026');
+
+      expect(hashA.startsWith(r'pbkdf2_sha256$12000$'), isTrue);
+      expect(hashA, isNot(equals(hashB))); // Unique random salt per derivation
+      expect(PasswordKdf.verifySecret('SeasPin#2026', hashA), isTrue);
+      expect(PasswordKdf.verifySecret('SeasPin#2026', hashB), isTrue);
+      expect(PasswordKdf.verifySecret('wrong-pin', hashA), isFalse);
     });
 
-    test('enforces granular Admin RBAC permissions and strict zero-write isolation for learners/guardians', () async {
-      final inst = await studentRepo.upsertInstitution(
-        code: 'acad2026',
-        name: 'أكاديمية المستقبل للتدريب',
-        institutionType: 'ACADEMY',
+    test('QrTokenHasher hashes opaque tokens without storing plaintext secrets (S5)', () {
+      const raw = 'opaque-128bit-token-7K9M';
+      final digest = QrTokenHasher.hashOpaqueToken(raw);
+      final hint = QrTokenHasher.nonUsableHint(raw);
+
+      expect(digest.length, 64);
+      expect(digest.contains(raw), isFalse);
+      expect(hint, 'S4-op..9M');
+      expect(hint.contains(raw), isFalse);
+    });
+
+    test('SupabaseAuthService persists sessions exclusively in SecureTokenStore (S1) & rejects weak PIN (S3)', () async {
+      final tokenStore = InMemorySecureTokenStore();
+      final authService = SupabaseAuthService(tokenStore: tokenStore);
+
+      // Weak PIN < 6 chars MUST be rejected
+      await expectLater(
+        () => authService.provisionInitialLocalAdmin(
+          institutionName: 'مدرسة النجاح',
+          institutionCode: 'najah2026',
+          institutionType: InstitutionCategory.school.wireValue,
+          adminFullName: 'أ. خالد السعيد',
+          adminEmail: 'admin@najah.edu',
+          strongPin: '1234',
+          studentRepo: studentRepo,
+          userRepo: userRepo,
+        ),
+        throwsException,
       );
 
-      final admin = await userRepo.ensureDefaultAdminAccount(institutionId: inst.id);
-      expect(admin.role, AppRole.admin);
-      expect(admin.permissions.manageInstitution, isTrue);
+      final session = await authService.provisionInitialLocalAdmin(
+        institutionName: 'مدرسة النجاح',
+        institutionCode: 'najah2026',
+        institutionType: InstitutionCategory.school.wireValue,
+        adminFullName: 'أ. خالد السعيد',
+        adminEmail: 'admin@najah.edu',
+        strongPin: 'Strong#2026',
+        studentRepo: studentRepo,
+        userRepo: userRepo,
+      );
 
-      // Admin creates an Instructor with restricted permissions (cannot export or manage settings)
+      expect(session.appRole, AppRole.institutionAdmin);
+      expect(session.permissions.resultsPublish, isTrue);
+
+      final restored = await authService.loadSavedSession(studentRepo: studentRepo);
+      expect(restored, isNotNull);
+      expect(restored!.email, 'admin@najah.edu');
+
+      await authService.clearSession();
+      expect(await authService.loadSavedSession(studentRepo: studentRepo), isNull);
+    });
+
+    test('enforces exact 6 commercial roles, separated OMR/publish permissions, and immutable Student/Guardian read-only', () async {
+      expect(AppRole.values.length, 6);
+      expect(AppRole.fromWire('exam_officer'), AppRole.examOfficer);
+      expect(AppRole.fromWire('institution_admin'), AppRole.institutionAdmin);
+
+      final officerDefaults = UserPermissions.defaultsForRole(AppRole.examOfficer);
+      expect(officerDefaults.omrScan, isTrue);
+      expect(officerDefaults.omrReview, isTrue);
+      expect(officerDefaults.resultsApprove, isFalse);
+      expect(officerDefaults.resultsPublish, isFalse);
+
+      // Forged JSON permissions on Student or Guardian MUST still collapse to readOnlyPortal
+      final forgedStudent = UserPermissions.fromJsonMap(
+        const <String, dynamic>{
+          'manage_institution': true,
+          'omr.scan': true,
+          'results.approve': true,
+          'results.publish': true,
+        },
+        role: AppRole.student,
+      );
+      expect(forgedStudent.manageInstitution, isFalse);
+      expect(forgedStudent.omrScan, isFalse);
+      expect(forgedStudent.resultsApprove, isFalse);
+      expect(forgedStudent.resultsPublish, isFalse);
+
+      final inst = await studentRepo.upsertInstitution(
+        code: 'acad2026',
+        name: 'أكاديمية المستقبل',
+        institutionType: 'ACADEMY',
+      );
       final teacher = await userRepo.upsertUser(
         institutionId: inst.id,
         fullName: 'أ. سارة العتيبي',
         emailOrUsername: 'sara@acad.edu',
         role: AppRole.teacher,
-        permissions: UserPermissions.defaultsForRole(AppRole.teacher).copyWith(
-          exportReports: false,
-          manageInstitution: false,
-        ),
-        newLocalPin: '5678',
+        newLocalPin: 'Teacher#99',
       );
 
-      // Verify local PIN authentication
-      final wrongPin = await userRepo.authenticateLocal(
+      expect(
+        await userRepo.authenticateLocal(emailOrUsername: 'sara@acad.edu', pinOrPassword: 'wrong'),
+        isNull,
+      );
+      final ok = await userRepo.authenticateLocal(
         emailOrUsername: 'sara@acad.edu',
-        pinOrPassword: '0000',
+        pinOrPassword: 'Teacher#99',
       );
-      expect(wrongPin, isNull);
+      expect(ok, isNotNull);
+      expect(ok!.permissions.resultsPublish, isFalse);
 
-      final okLogin = await userRepo.authenticateLocal(
-        emailOrUsername: 'sara@acad.edu',
-        pinOrPassword: '5678',
-      );
-      expect(okLogin, isNotNull);
-      expect(okLogin!.permissions.manageQuestionBank, isTrue);
-      expect(okLogin.permissions.exportReports, isFalse);
-      expect(okLogin.permissions.manageInstitution, isFalse);
-
-      // Deactivating user immediately blocks login
       await userRepo.setUserActive(userId: teacher.id, isActive: false);
-      final disabledLogin = await userRepo.authenticateLocal(
-        emailOrUsername: 'sara@acad.edu',
-        pinOrPassword: '5678',
+      expect(
+        await userRepo.authenticateLocal(emailOrUsername: 'sara@acad.edu', pinOrPassword: 'Teacher#99'),
+        isNull,
       );
-      expect(disabledLogin, isNull);
 
-      // Tampered JSON for student/guardian role MUST still be forced Read-Only
-      final forgedStudentPerms = UserPermissions.fromJsonMap(
-        const {'manage_institution': true, 'grade_sheets': true, 'manage_exams': true},
-        role: AppRole.student,
-      );
-      expect(forgedStudentPerms.manageInstitution, isFalse);
-      expect(forgedStudentPerms.gradeSheets, isFalse);
-      expect(forgedStudentPerms.manageExams, isFalse);
+      // Verify immutable audit entries were logged
+      final audits = await instRepo.watchAuditLogs(inst.id).first;
+      expect(audits.any((a) => a.action == 'user_created'), isTrue);
+      expect(audits.any((a) => a.action == 'user_suspended'), isTrue);
     });
+  });
 
-    test('supports manual & automated CSV Question Bank import and builds exam key specs', () async {
-      final inst = await studentRepo.upsertInstitution(code: 'qbank_inst', name: 'معهد التقنية');
+  group('Phase 3 Core Institutional Management (Years, Structure, Subjects, Students, Guardians, Teacher Assignments)', () {
+    test('manages complete educational structure, multi-student guardians, teacher assignments & announcements', () async {
+      final inst = await studentRepo.upsertInstitution(code: 'seas_ent', name: 'مدارس التميز الأهلية');
 
-      final template = DriftQuestionBankRepository.buildQuestionsCsvTemplate();
-      final drafts = DriftQuestionBankRepository.parseQuestionsCsv(template);
-      expect(drafts.length, 3);
-      expect(drafts[0].questionType, OmrQuestionType.mcq);
-      expect(drafts[1].questionType, OmrQuestionType.trueFalse);
-      expect(drafts[1].correctOption, 'T');
-
-      final inserted = await qBankRepo.importQuestionsBatch(
+      final year = await instRepo.upsertAcademicYear(
         institutionId: inst.id,
-        drafts: drafts,
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
       );
-      expect(inserted, 3);
-
-      final savedList = await qBankRepo.watchQuestions(inst.id).first;
-      expect(savedList.length, 3);
-      final spec = savedList.first.toSheetQuestionSpec(1);
-      expect(spec.questionNumber, 1);
-    });
-
-    test('Learner/Guardian Portal returns ONLY the matching learner published results with phone verification', () async {
-      final inst = await studentRepo.upsertInstitution(
-        code: 'portal2026',
-        name: 'جامعة النور',
-        institutionType: 'UNIVERSITY',
-        portalEnabled: true,
-      );
-
-      final learnerA = await studentRepo.upsertStudent(
+      final term = await instRepo.upsertTerm(
         institutionId: inst.id,
-        academicNumber: '440101',
-        fullName: 'عبدالله السبيعي',
-        classSection: 'المستوى الرابع',
-        guardianPhone: '0551239876',
+        academicYearId: year.id,
+        name: 'الفصل الدراسي الأول',
+        termOrder: 1,
+        isCurrent: true,
       );
-      final learnerB = await studentRepo.upsertStudent(
+      expect(term.academicYearId, year.id);
+
+      final stage = await instRepo.upsertAcademicUnit(
         institutionId: inst.id,
-        academicNumber: '440102',
-        fullName: 'ناصر المالكي',
-        guardianPhone: '0550001111',
+        academicYearId: year.id,
+        name: 'المرحلة الثانوية',
+        unitLevel: 'stage',
+      );
+      final classUnit = await instRepo.upsertAcademicUnit(
+        institutionId: inst.id,
+        academicYearId: year.id,
+        parentId: stage.id,
+        name: 'الصف الثالث - أ',
+        unitLevel: 'class',
+      );
+      final math = await instRepo.upsertSubject(
+        institutionId: inst.id,
+        stageUnitId: stage.id,
+        code: 'MATH301',
+        name: 'الرياضيات',
+        nameEn: 'Mathematics',
       );
 
-      final exam = await examRepo.upsertExam(
+      final stu1 = await studentRepo.upsertStudent(
         institutionId: inst.id,
-        title: 'اختبار قواعد البيانات',
-        subjectName: 'نظم قواعد البيانات',
-        examDateIso: '2026-12-16',
-        answerKeysByVersion: const {
-          'A': [
-            SheetQuestionSpec(questionNumber: 1, type: OmrQuestionType.trueFalse, correctOption: 'T', marks: 10.0),
-          ],
-        },
+        academicUnitId: classUnit.id,
+        academicNumber: '2026001',
+        seatingNumber: 'A-101',
+        fullName: 'أحمد العلي',
+        classSection: classUnit.name,
+      );
+      final stu2 = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicUnitId: classUnit.id,
+        academicNumber: '2026002',
+        seatingNumber: 'A-102',
+        fullName: 'محمد العلي',
+        classSection: classUnit.name,
+      );
+      expect(stu1.qrIdentityCode, isNotNull);
+      expect(stu1.seatingNumber, 'A-101');
+
+      // Archive student without losing record
+      await studentRepo.setStudentEnrollmentStatus(studentId: stu2.id, enrollmentStatus: 'archived');
+      final activeOnly = await studentRepo.watchStudents(inst.id, includeArchived: false).first;
+      expect(activeOnly.length, 1);
+
+      // Guardian linked to BOTH students (M:N multi-student support)
+      final guardian = await instRepo.upsertGuardian(
+        institutionId: inst.id,
+        userId: 'guard-uid-1',
+        fullName: 'سالم العلي',
+        phone: '0551112222',
+        email: 'salem@family.edu',
+      );
+      await instRepo.linkStudentToGuardian(
+        institutionId: inst.id,
+        studentId: stu1.id,
+        guardianId: guardian.id,
+        relationshipType: 'father',
+      );
+      await instRepo.linkStudentToGuardian(
+        institutionId: inst.id,
+        studentId: stu2.id,
+        guardianId: guardian.id,
+        relationshipType: 'father',
       );
 
-      OmrSheetGradingResult makeGrade(double score, int corr, int wrong) => OmrSheetGradingResult(
-            engineName: 'test',
-            qrPayload: null,
-            resolvedStudentCode: null,
-            resolvedVersionCode: 'A',
-            studentIdRead: null,
-            fiducialsDetected: true,
-            detectedFiducialPixels: null,
-            totalScore: score,
-            maxScore: 10.0,
-            correctCount: corr,
-            wrongCount: wrong,
-            blankCount: 0,
-            doubleMarkCount: 0,
-            requiresReview: false,
-            processingMs: 12.0,
-            questionGrades: const [],
-            annotatedAuditImageJpeg: null,
-            gradedAtUtc: DateTime.now().toUtc(),
+      final links = await instRepo.watchStudentGuardianLinks(inst.id).first;
+      expect(links.length, 2);
+
+      // Explicit Teacher Assignment
+      final teacher = await userRepo.upsertUser(
+        institutionId: inst.id,
+        fullName: 'أ. فهد الحربي',
+        emailOrUsername: 'fahad@seas.edu',
+        role: AppRole.teacher,
+        newLocalPin: 'Pass#1234',
+      );
+      final assignment = await instRepo.upsertTeacherAssignment(
+        institutionId: inst.id,
+        teacherId: teacher.id,
+        subjectId: math.id,
+        academicUnitId: classUnit.id,
+        academicYearId: year.id,
+        termId: term.id,
+      );
+      expect(assignment.subjectId, math.id);
+
+      // Announcement
+      await instRepo.publishAnnouncement(
+        institutionId: inst.id,
+        audience: 'students_guardians',
+        title: 'جدول الاختبارات النهائية',
+        body: 'تبدأ الاختبارات يوم الأحد القادم.',
+      );
+
+      // Verify Authenticated Guardian Multi-Student Portal via BackendGateway (MockClient)
+      final mockClient = MockClient((http.Request req) async {
+        expect(req.headers['Authorization'], 'Bearer valid-guardian-jwt');
+        if (req.url.path.endsWith('/student_guardians')) {
+          return http.Response(
+            jsonEncode([
+              {
+                'student_id': stu1.id,
+                'relationship_type': 'father',
+                'can_view_results': true,
+                'can_view_schedule': true,
+                'can_receive_announcements': true,
+                'students': {
+                  'id': stu1.id,
+                  'academic_number': stu1.academicNumber,
+                  'seating_number': stu1.seatingNumber,
+                  'full_name': stu1.fullName,
+                  'class_section': stu1.classSection,
+                  'enrollment_status': 'active',
+                },
+              },
+              {
+                'student_id': stu2.id,
+                'relationship_type': 'father',
+                'can_view_results': true,
+                'can_view_schedule': true,
+                'can_receive_announcements': true,
+                'students': {
+                  'id': stu2.id,
+                  'academic_number': stu2.academicNumber,
+                  'seating_number': stu2.seatingNumber,
+                  'full_name': stu2.fullName,
+                  'class_section': stu2.classSection,
+                  'enrollment_status': 'active',
+                },
+              },
+            ]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
           );
+        }
+        if (req.url.path.endsWith('/student_exam_results')) {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'res-1',
+                'exam_id': 'ex-1',
+                'scoring_policy_used': 'HIGHEST_APPROVED',
+                'approved_attempts_count': 1,
+                'official_score': 94.0,
+                'official_total_marks': 100.0,
+                'official_percentage': 94.0,
+                'used_percentage_normalization': false,
+                'exams': {
+                  'title': 'الاختبار النصفي',
+                  'subject_name': 'الرياضيات',
+                  'exam_date': '2026-12-16',
+                },
+              },
+            ]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('[]', 200);
+      });
 
-      await subRepo.saveGradingResult(
-        institutionId: inst.id,
-        examId: exam.id,
-        studentId: learnerA.id,
-        gradingResult: makeGrade(10.0, 1, 0),
-      );
-      await subRepo.saveGradingResult(
-        institutionId: inst.id,
-        examId: exam.id,
-        studentId: learnerB.id,
-        gradingResult: makeGrade(0.0, 0, 1),
-      );
-
-      final mockClient = MockClient((_) async => http.Response('offline', 503));
-      final portal = LearnerPortalService(
+      final portalService = StudentGuardianPortalService(
         db: db,
-        gateway: SupabaseRestGateway(
+        backend: SupabaseBackendAdapter(
           httpClient: mockClient,
           baseUrl: 'https://test.supabase.co',
           publishableKey: 'sb_publishable_test',
-        ),
+        ).asBackendGateway(),
       );
 
-      // Wrong phone tail MUST be rejected
-      await expectLater(
-        () => portal.fetchLearnerResults(
-          institutionCode: 'portal2026',
-          academicNumber: '440101',
-          guardianPhone: '0000',
-          preferCloud: false,
-        ),
-        throwsException,
+      final guardianSession = AuthSession(
+        userId: 'guard-uid-1',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: guardian.fullName,
+        email: guardian.email!,
+        role: AppRole.guardian.wireValue,
+        accessToken: 'valid-guardian-jwt',
+        isOfflineMode: false,
       );
 
-      // Correct phone tail returns ONLY learnerA's result (never learnerB's)
-      final snap = await portal.fetchLearnerResults(
-        institutionCode: 'portal2026',
-        academicNumber: '440101',
-        guardianPhone: '9876',
-        preferCloud: false,
+      final snap = await portalService.loadPortalSnapshot(
+        session: guardianSession,
+        selectedStudentId: stu2.id,
       );
-      expect(snap.learnerName, 'عبدالله السبيعي');
-      expect(snap.results.length, 1);
-      expect(snap.results.single.finalScore, 10.0);
-      expect(snap.results.single.percentage, 100.0);
+      expect(snap.isGuardianView, isTrue);
+      expect(snap.linkedStudents.length, 2);
+      expect(snap.selectedStudent?.studentId, stu2.id);
+      expect(snap.publishedResults.single.officialScore, 94.0);
     });
 
-    test('renders Admin uploaded Institution Logo cleanly inside A4 OMR Bubble Sheet PDF', () async {
-      // Create a genuine 16x16 PNG logo in memory
+    test('imports Question Bank CSV and embeds IBM Plex Sans Arabic + Logo in PDF', () async {
       final logoImg = img.Image(width: 16, height: 16);
-      img.fill(logoImg, color: img.ColorRgb8(27, 54, 93));
+      img.fill(logoImg, color: img.ColorRgb8(16, 40, 63));
       final logoBytes = Uint8List.fromList(img.encodePng(logoImg));
 
       final inst = await studentRepo.upsertInstitution(
         code: 'branded',
-        name: 'مركز الإبداع التدريبي',
+        name: 'مركز الإبداع',
         institutionType: 'TRAINING_CENTER',
         logoBase64: base64Encode(logoBytes),
       );
-      expect(inst.logoBytes, isNotNull);
+
+      final drafts = DriftQuestionBankRepository.parseQuestionsCsv(
+        DriftQuestionBankRepository.buildQuestionsCsvTemplate(),
+      );
+      expect(await qBankRepo.importQuestionsBatch(institutionId: inst.id, drafts: drafts), 3);
 
       final pdfGen = OfflinePdfSheetGenerator(fontLoader: _loadDiskFonts);
       final pdfBytes = await pdfGen.generateBubbleSheetsPdf(

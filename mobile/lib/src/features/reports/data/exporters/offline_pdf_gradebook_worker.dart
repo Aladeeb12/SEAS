@@ -98,9 +98,9 @@ Future<Uint8List> buildGradebookPdfInIsolate({
         ),
         pw.SizedBox(height: 16),
 
-        // Learner Gradebook Table
+        // Student Gradebook Table
         pw.Text(
-          'أولاً: كشف درجات المتعلّمين',
+          'أولاً: كشف درجات الطلاب',
           textDirection: pw.TextDirection.rtl,
           style: pw.TextStyle(font: boldFont, fontSize: 12, color: _navy),
         ),

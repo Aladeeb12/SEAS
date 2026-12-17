@@ -4,14 +4,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/config/app_platform.dart';
+import '../../../../core/config/institution_category.dart';
+import '../../../../core/l10n/app_preferences_providers.dart';
+import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
-import '../../../../database/repository_providers.dart';
+import '../../../../core/widgets/seas_brand_logo.dart';
 import '../../../../sync/presentation/sync_providers.dart';
-import '../../../academic/domain/entities/student_entity.dart';
-import '../../domain/entities/user_account_entity.dart';
 
-/// Unified Multi-Role Login Screen connecting Institution Admins, Instructors/Graders,
-/// and Read-Only Learners/Guardians across Schools, Institutes, Universities & Training Centers.
+/// Unified Commercial Sign-In Screen for **SEAS OMR**.
+///
+/// - Primary mode: Authenticated **Supabase Auth** Cloud Sign-In for ALL 6 roles
+///   (`platform_admin`, `institution_admin`, `teacher`, `exam_officer`, `student`, `guardian`).
+/// - Secondary mode: Bounded Offline Local Unlock (PBKDF2-HMAC-SHA256) or explicit
+///   first-time offline workspace setup with user-defined strong credentials (ZERO hardcoded `admin/1234`).
 class UnifiedLoginScreen extends ConsumerStatefulWidget {
   const UnifiedLoginScreen({super.key});
 
@@ -20,88 +25,49 @@ class UnifiedLoginScreen extends ConsumerStatefulWidget {
 }
 
 class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
-  int _portalMode = 0; // 0: Staff (Admin / Instructor / Grader), 1: Learner / Guardian Read-Only
-  bool _cloudStaffMode = false;
+  int _authMode = 0; // 0: Cloud SaaS Sign-In (Primary), 1: Local Cached Offline Unlock
 
-  // Staff controllers
-  final TextEditingController _staffUserCtrl = TextEditingController(text: 'admin');
-  final TextEditingController _staffPinCtrl = TextEditingController(text: '1234');
   final TextEditingController _cloudEmailCtrl = TextEditingController();
   final TextEditingController _cloudPassCtrl = TextEditingController();
 
-  // Learner / Guardian read-only controllers
-  final TextEditingController _instCodeCtrl = TextEditingController(text: 'seas2026');
-  final TextEditingController _learnerIdCtrl = TextEditingController();
-  final TextEditingController _phoneCtrl = TextEditingController();
+  final TextEditingController _localUserCtrl = TextEditingController();
+  final TextEditingController _localPinCtrl = TextEditingController();
 
   bool _submitting = false;
+  bool _obscurePass = true;
   String? _errorMsg;
-  InstitutionEntity? _primaryInstitution;
-  List<UserAccountEntity> _localAccounts = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_loadLocalBootstrap());
-  }
-
-  Future<void> _loadLocalBootstrap() async {
-    try {
-      final studentRepo = ref.read(studentRepositoryProvider);
-      final userRepo = ref.read(userManagementRepositoryProvider);
-      final inst = await ref.read(supabaseAuthServiceProvider).ensureLocalWorkspaceBootstrapped(
-            studentRepo: studentRepo,
-            userRepo: userRepo,
-          );
-      final accounts = await userRepo.listActiveAccounts(inst.id);
-      if (!mounted) return;
-      setState(() {
-        _primaryInstitution = inst;
-        _localAccounts = accounts;
-        _instCodeCtrl.text = inst.code;
-      });
-    } catch (_) {
-      // Keep default form values if local DB is still warming up
-    }
-  }
 
   @override
   void dispose() {
-    _staffUserCtrl.dispose();
-    _staffPinCtrl.dispose();
     _cloudEmailCtrl.dispose();
     _cloudPassCtrl.dispose();
-    _instCodeCtrl.dispose();
-    _learnerIdCtrl.dispose();
-    _phoneCtrl.dispose();
+    _localUserCtrl.dispose();
+    _localPinCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _submitStaffLogin() async {
+  Future<void> _submitCloudSignIn() async {
+    final s = SeasStrings.of(context);
+    if (_cloudEmailCtrl.text.trim().isEmpty || _cloudPassCtrl.text.isEmpty) {
+      setState(() {
+        _errorMsg = s.t(
+          'يرجى إدخال البريد الإلكتروني وكلمة المرور.',
+          'Please enter your official email and password.',
+        );
+      });
+      return;
+    }
+
     setState(() {
       _submitting = true;
       _errorMsg = null;
     });
 
     try {
-      if (_cloudStaffMode) {
-        if (_cloudEmailCtrl.text.trim().isEmpty || _cloudPassCtrl.text.isEmpty) {
-          throw Exception('يرجى إدخال البريد الإلكتروني وكلمة المرور للحساب السحابي.');
-        }
-        await ref.read(authSessionProvider.notifier).signInWithCloud(
-              email: _cloudEmailCtrl.text.trim(),
-              password: _cloudPassCtrl.text,
-            );
-      } else {
-        if (_staffUserCtrl.text.trim().isEmpty) {
-          throw Exception('يرجى إدخال اسم المستخدم أو البريد الإلكتروني.');
-        }
-        await ref.read(authSessionProvider.notifier).signInLocal(
-              emailOrUsername: _staffUserCtrl.text.trim(),
-              pinOrPassword: _staffPinCtrl.text,
-            );
-      }
-
+      await ref.read(authSessionProvider.notifier).signInWithCloud(
+            email: _cloudEmailCtrl.text.trim(),
+            password: _cloudPassCtrl.text,
+          );
       if (!mounted) return;
       final authState = ref.read(authSessionProvider);
       if (authState.hasError) {
@@ -116,18 +82,33 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     }
   }
 
-  Future<void> _submitLearnerPortalLogin() async {
+  Future<void> _submitLocalUnlock() async {
+    final s = SeasStrings.of(context);
+    if (_localUserCtrl.text.trim().isEmpty || _localPinCtrl.text.isEmpty) {
+      setState(() {
+        _errorMsg = s.t(
+          'يرجى إدخال اسم المستخدم ورمز الدخول المحلي.',
+          'Please enter your cached username and local PIN.',
+        );
+      });
+      return;
+    }
+
     setState(() {
       _submitting = true;
       _errorMsg = null;
     });
 
     try {
-      await ref.read(authSessionProvider.notifier).signInLearnerPortal(
-            institutionCode: _instCodeCtrl.text.trim(),
-            academicNumber: _learnerIdCtrl.text.trim(),
-            guardianPhone: _phoneCtrl.text.trim(),
+      await ref.read(authSessionProvider.notifier).signInLocal(
+            emailOrUsername: _localUserCtrl.text.trim(),
+            pinOrPassword: _localPinCtrl.text,
           );
+      if (!mounted) return;
+      final authState = ref.read(authSessionProvider);
+      if (authState.hasError) {
+        setState(() => _errorMsg = authState.error.toString().replaceFirst('Exception: ', ''));
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
@@ -137,101 +118,228 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     }
   }
 
+  Future<void> _openInitialOfflineProvisionDialog() async {
+    final s = SeasStrings.of(context);
+    final instNameCtrl = TextEditingController();
+    final instCodeCtrl = TextEditingController();
+    final adminNameCtrl = TextEditingController();
+    final adminEmailCtrl = TextEditingController();
+    final pinCtrl = TextEditingController();
+    var category = InstitutionCategory.school;
+    String? dialogError;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(s.t('تهيئة بيئة عمل محلية جديدة (مدير المؤسسة)',
+              'Initialize Local Evaluation Workspace')),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: instNameCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.t('اسم المؤسسة التعليمية', 'Institution Name'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: instCodeCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.t('رمز المؤسسة الفريد (مثال: school2026)', 'Institution Code'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<InstitutionCategory>(
+                    value: category,
+                    decoration: InputDecoration(
+                      labelText: s.t('نوع المؤسسة', 'Institution Type'),
+                    ),
+                    items: [
+                      for (final cat in InstitutionCategory.values)
+                        DropdownMenuItem<InstitutionCategory>(
+                          value: cat,
+                          child: Text(s.isArabic ? cat.labelAr : cat.labelEn),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => category = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: adminNameCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.t('اسم مدير المؤسسة', 'Administrator Full Name'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: adminEmailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: InputDecoration(
+                      labelText: s.t('البريد الإلكتروني لمدير المؤسسة', 'Administrator Email'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: pinCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: s.t(
+                        'رمز دخول محلي قوي (6 أحرف أو أرقام على الأقل)',
+                        'Strong Local PIN (min 6 characters)',
+                      ),
+                    ),
+                  ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      dialogError!,
+                      style: const TextStyle(color: SeasTheme.dangerRed, fontSize: 12),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (instNameCtrl.text.trim().isEmpty ||
+                    instCodeCtrl.text.trim().isEmpty ||
+                    adminNameCtrl.text.trim().isEmpty ||
+                    adminEmailCtrl.text.trim().isEmpty ||
+                    pinCtrl.text.trim().length < 6) {
+                  setDialogState(() {
+                    dialogError = s.t(
+                      'يرجى تعبئة جميع الحقول وإدخال رمز لا يقل عن 6 أحرف/أرقام.',
+                      'All fields are required and PIN must be at least 6 characters.',
+                    );
+                  });
+                  return;
+                }
+                await ref.read(authSessionProvider.notifier).provisionInitialLocalAdmin(
+                      institutionName: instNameCtrl.text.trim(),
+                      institutionCode: instCodeCtrl.text.trim(),
+                      institutionType: category.wireValue,
+                      adminFullName: adminNameCtrl.text.trim(),
+                      adminEmail: adminEmailCtrl.text.trim(),
+                      strongPin: pinCtrl.text.trim(),
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: Text(s.t('إنشاء والدخول', 'Create & Sign In')),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    instNameCtrl.dispose();
+    instCodeCtrl.dispose();
+    adminNameCtrl.dispose();
+    adminEmailCtrl.dispose();
+    pinCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final logoBytes = _primaryInstitution?.logoBytes;
+    final s = SeasStrings.of(context);
+    final tokens = SeasTheme.tokensOf(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: SeasTheme.surfaceLight,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        foregroundColor: tokens.textPrimary,
+        elevation: 0,
+        actions: [
+          TextButton.icon(
+            onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
+            icon: const Icon(Icons.translate, size: 18),
+            label: Text(s.switchLanguage),
+          ),
+          IconButton(
+            tooltip: s.toggleTheme,
+            icon: Icon(isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
+            onPressed: () => unawaited(ref.read(appThemeModeProvider.notifier).toggleThemeMode()),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+            constraints: const BoxConstraints(maxWidth: 500),
             child: Card(
-              elevation: 2,
               child: Padding(
-                padding: const EdgeInsets.all(24),
+                padding: const EdgeInsets.all(26),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Institution / System Brand Header
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (logoBytes != null)
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: Image.memory(logoBytes, width: 58, height: 58, fit: BoxFit.contain),
-                          )
-                        else
-                          Container(
-                            width: 58,
-                            height: 58,
-                            decoration: BoxDecoration(
-                              color: SeasTheme.navyPrimary,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: const Icon(Icons.fact_check_rounded, color: Colors.white, size: 32),
-                          ),
-                      ],
+                    Center(
+                      child: SeasBrandLockup(
+                        variant: isDark ? SeasLogoVariant.onDark : SeasLogoVariant.onLight,
+                        showTagline: true,
+                        isArabic: s.isArabic,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      _primaryInstitution?.name ?? 'نظام SEAS OMR الذكي',
+                      '${s.loginSubtitle} (${AppPlatform.platformCode.toUpperCase()})',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: SeasTheme.navyPrimary,
-                      ),
+                      style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'منصة أتمتة وتصحيح الاختبارات للمدارس والمعاهد والجامعات ومراكز التدريب (${AppPlatform.platformCode.toUpperCase()})',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 12.5, color: Colors.black54),
-                    ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 20),
 
-                    // Portal Selector (Staff vs Learner/Guardian Read-Only)
                     SegmentedButton<int>(
-                      segments: const [
+                      segments: [
                         ButtonSegment<int>(
                           value: 0,
-                          icon: Icon(Icons.admin_panel_settings_outlined),
-                          label: Text('الإدارة والكادر التعليمي'),
+                          icon: const Icon(Icons.cloud_done_outlined),
+                          label: Text(s.t('دخول سحابي موحّد', 'Cloud Sign In')),
                         ),
                         ButtonSegment<int>(
                           value: 1,
-                          icon: Icon(Icons.visibility_outlined),
-                          label: Text('المتعلّم / ولي الأمر'),
+                          icon: const Icon(Icons.offline_bolt_outlined),
+                          label: Text(s.t('جلسة محلية (أوفلاين)', 'Offline Unlock')),
                         ),
                       ],
-                      selected: <int>{_portalMode},
-                      onSelectionChanged: (s) => setState(() {
-                        _portalMode = s.first;
+                      selected: <int>{_authMode},
+                      onSelectionChanged: (sel) => setState(() {
+                        _authMode = sel.first;
                         _errorMsg = null;
                       }),
                     ),
                     const SizedBox(height: 18),
 
-                    if (_portalMode == 0) _buildStaffForm() else _buildLearnerPortalForm(),
+                    if (_authMode == 0) _buildCloudForm(s, tokens) else _buildOfflineForm(s, tokens),
 
                     if (_errorMsg != null) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.all(11),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFFEE2E2),
+                          color: tokens.danger.withAlpha(24),
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: SeasTheme.dangerRed),
+                          border: Border.all(color: tokens.danger),
                         ),
                         child: Text(
                           _errorMsg!,
-                          style: const TextStyle(
-                            color: SeasTheme.dangerRed,
+                          style: TextStyle(
+                            color: tokens.danger,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -248,173 +356,90 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     );
   }
 
-  Widget _buildStaffForm() {
-    final staffAccounts = _localAccounts.where((a) => a.role.isStaff).toList();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            ChoiceChip(
-              label: const Text('دخول محلي أوفلاين'),
-              selected: !_cloudStaffMode,
-              onSelected: (_) => setState(() {
-                _cloudStaffMode = false;
-                _errorMsg = null;
-              }),
-            ),
-            const SizedBox(width: 8),
-            ChoiceChip(
-              label: const Text('دخول سحابي (Supabase)'),
-              selected: _cloudStaffMode,
-              onSelected: (_) => setState(() {
-                _cloudStaffMode = true;
-                _errorMsg = null;
-              }),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        if (!_cloudStaffMode) ...[
-          if (staffAccounts.isNotEmpty) ...[
-            const Text(
-              'الحسابات المسجّلة في المؤسسة (اختر حساباً للدخول السريع):',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black54),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final acc in staffAccounts)
-                  ActionChip(
-                    avatar: Icon(
-                      acc.role.wireValue == 'admin' ? Icons.shield_outlined : Icons.person_outline,
-                      size: 16,
-                    ),
-                    label: Text('${acc.fullName} (${acc.role.labelAr.split(' ').first})'),
-                    onPressed: () {
-                      setState(() {
-                        _staffUserCtrl.text = acc.emailOrUsername;
-                        if (acc.emailOrUsername == 'admin') {
-                          _staffPinCtrl.text = '1234';
-                        } else {
-                          _staffPinCtrl.clear();
-                        }
-                      });
-                    },
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-          ],
-          TextField(
-            controller: _staffUserCtrl,
-            decoration: const InputDecoration(
-              labelText: 'اسم المستخدم أو البريد الإلكتروني',
-              prefixIcon: Icon(Icons.person_outline),
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _staffPinCtrl,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'رمز الدخول / كلمة المرور المحلية',
-              helperText: 'الحساب الافتراضي لأول تشغيل: admin / الرمز 1234 (يمكنك تغييره من الإدارة)',
-              prefixIcon: Icon(Icons.lock_outline),
-            ),
-            onSubmitted: (_) => unawaited(_submitStaffLogin()),
-          ),
-        ] else ...[
-          TextField(
-            controller: _cloudEmailCtrl,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(
-              labelText: 'البريد الإلكتروني (حساب Supabase)',
-              prefixIcon: Icon(Icons.email_outlined),
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _cloudPassCtrl,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'كلمة المرور السحابية',
-              prefixIcon: Icon(Icons.vpn_key_outlined),
-            ),
-            onSubmitted: (_) => unawaited(_submitStaffLogin()),
-          ),
-        ],
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_submitStaffLogin()),
-          icon: Icon(_cloudStaffMode ? Icons.cloud_done_outlined : Icons.login),
-          label: Text(
-            _submitting
-                ? 'جاري التحقق من الصلاحيات...'
-                : (_cloudStaffMode ? 'تسجيل الدخول السحابي' : 'تسجيل الدخول إلى النظام'),
-          ),
-          style: FilledButton.styleFrom(
-            backgroundColor: SeasTheme.navyPrimary,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildLearnerPortalForm() {
+  Widget _buildCloudForm(SeasStrings s, SeasTokens tokens) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: const Color(0xFFE0F2FE),
+            color: tokens.subtleSurface,
             borderRadius: BorderRadius.circular(10),
           ),
-          child: const Text(
-            'بوابة عرض النتائج فقط (Read-Only): تتيح للمتعلّم أو ولي الأمر الاطلاع على درجات الاختبارات المنشورة دون أي صلاحية للتعديل أو الوصول لبيانات الآخرين.',
-            style: TextStyle(fontSize: 12, color: SeasTheme.navyPrimary, fontWeight: FontWeight.w600),
+          child: Text(
+            s.t(
+              'تسجيل دخول موثّق عبر Supabase Auth لجميع الأدوار: مدير المنصة، مدير المؤسسة، المعلم، مسؤول الاختبارات، الطالب، وولي الأمر.',
+              'Authenticated Supabase Auth sign-in for all 6 roles: Platform Admin, Institution Admin, Teacher, Exam Officer, Student, and Guardian.',
+            ),
+            style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _cloudEmailCtrl,
+          keyboardType: TextInputType.emailAddress,
+          decoration: InputDecoration(
+            labelText: s.emailLabel,
+            prefixIcon: const Icon(Icons.email_outlined),
           ),
         ),
         const SizedBox(height: 12),
         TextField(
-          controller: _instCodeCtrl,
-          decoration: const InputDecoration(
-            labelText: 'رمز المؤسسة التعليمية / التدريبية',
-            prefixIcon: Icon(Icons.business_outlined),
+          controller: _cloudPassCtrl,
+          obscureText: _obscurePass,
+          decoration: InputDecoration(
+            labelText: s.passwordLabel,
+            prefixIcon: const Icon(Icons.lock_outline),
+            suffixIcon: IconButton(
+              icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              onPressed: () => setState(() => _obscurePass = !_obscurePass),
+            ),
+          ),
+          onSubmitted: (_) => unawaited(_submitCloudSignIn()),
+        ),
+        const SizedBox(height: 18),
+        FilledButton.icon(
+          onPressed: _submitting ? null : () => unawaited(_submitCloudSignIn()),
+          icon: const Icon(Icons.verified_user_outlined),
+          label: Text(_submitting ? s.t('جاري التحقق...', 'Verifying...') : s.signInCloud),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOfflineForm(SeasStrings s, SeasTokens tokens) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _localUserCtrl,
+          decoration: InputDecoration(
+            labelText: s.t('البريد الإلكتروني / اسم المستخدم المحفوظ', 'Cached Email / Username'),
+            prefixIcon: const Icon(Icons.person_outline),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         TextField(
-          controller: _learnerIdCtrl,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'الرقم التعريفي / الأكاديمي',
-            prefixIcon: Icon(Icons.badge_outlined),
+          controller: _localPinCtrl,
+          obscureText: _obscurePass,
+          decoration: InputDecoration(
+            labelText: s.t('رمز الدخول المحلي (PBKDF2)', 'Local PIN'),
+            prefixIcon: const Icon(Icons.pin_outlined),
           ),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _phoneCtrl,
-          keyboardType: TextInputType.phone,
-          decoration: const InputDecoration(
-            labelText: 'رقم الجوال المسجل أو آخر 4 أرقام للتحقق (إن وُجد)',
-            prefixIcon: Icon(Icons.phone_outlined),
-          ),
-          onSubmitted: (_) => unawaited(_submitLearnerPortalLogin()),
+          onSubmitted: (_) => unawaited(_submitLocalUnlock()),
         ),
         const SizedBox(height: 16),
         FilledButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_submitLearnerPortalLogin()),
-          icon: const Icon(Icons.school_outlined),
-          label: Text(_submitting ? 'جاري جلب النتائج...' : 'عرض نتائج الاختبارات'),
-          style: FilledButton.styleFrom(
-            backgroundColor: SeasTheme.tealSecondary,
-            padding: const EdgeInsets.symmetric(vertical: 14),
+          onPressed: _submitting ? null : () => unawaited(_submitLocalUnlock()),
+          icon: const Icon(Icons.lock_open_outlined),
+          label: Text(_submitting ? s.t('جاري التحقق...', 'Verifying...') : s.signInOfflinePin),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: _submitting ? null : () => unawaited(_openInitialOfflineProvisionDialog()),
+          icon: const Icon(Icons.add_business_outlined),
+          label: Text(
+            s.t('تهيئة مؤسسة محلية جديدة لأول مرة', 'Provision New Local Institution'),
           ),
         ),
       ],

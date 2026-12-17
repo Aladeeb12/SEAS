@@ -1,7 +1,7 @@
 name: seas_mobile
-description: "SEAS - Smart Exam Automation System (Cross-Platform Offline-First Flutter OMR App)"
+description: "SEAS OMR — Smart Examination & Assessment System (Cross-Platform Windows & Android Cloud-First SaaS)"
 publish_to: "none"
-version: 3.0.0+1
+version: 4.0.0+1
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -17,25 +17,29 @@ dependencies:
   uuid: ^4.5.1
   crypto: ^3.0.6
 
-  # Local Offline-First Relational Database (Single Source of Truth on Mobile + Windows + Linux)
+  # OS-Encrypted Credential & Token Storage (Windows DPAPI / Android Keystore — S1 Remediation)
+  flutter_secure_storage: ^9.2.4
+
+  # Bounded Local Persistence (Drift SQLite — Windows & Android Unified)
   drift: ^2.28.0
   drift_flutter: ^0.2.8
   sqlite3_flutter_libs: ^0.5.32
 
-  # Offline A4 OMR Bubble Sheet PDF Generation & Printing (Mobile + Windows + Linux)
+  # Offline PDF Generation & Printing (Windows & Android)
   pdf: ^3.11.3
   printing: ^5.14.2
 
-  # Cross-Platform Image Processing & File Picking (Mobile + Windows + Linux)
+  # Cross-Platform Image Processing, File Picking & Connectivity
   image: ^4.3.0
   file_picker: ^8.3.6
   path: ^1.9.0
   connectivity_plus: ^6.1.1
 
-  # Mobile Live Camera QR & Legacy v2.0 Companion Compatibility (Guarded at runtime for Mobile only)
+  # Mobile Camera Capture & HTTP Transport
   mobile_scanner: ^6.0.2
-  sqflite: ^2.4.1
   http: ^1.2.2
+
+  # Non-sensitive UI Preferences ONLY (Locale ar/en, ThemeMode light/dark — NEVER tokens/passwords)
   shared_preferences: ^2.3.4
 
 dev_dependencies:
@@ -49,9 +53,21 @@ flutter:
   uses-material-design: true
   assets:
     - assets/fonts/
+    - assets/branding/
   fonts:
-    - family: SeasArabic
+    - family: IBMPlexSansArabic
       fonts:
-        - asset: assets/fonts/SeasArabic-Regular.ttf
-        - asset: assets/fonts/SeasArabic-Bold.ttf
+        - asset: assets/fonts/IBMPlexSansArabic-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexSansArabic-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexSansArabic-Bold.ttf
+          weight: 700
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-Regular.ttf
           weight: 700

@@ -17,8 +17,8 @@ class EmbeddedArabicFonts {
     required this.boldTtf,
   });
 
-  static const String regularAssetPath = 'assets/fonts/SeasArabic-Regular.ttf';
-  static const String boldAssetPath = 'assets/fonts/SeasArabic-Bold.ttf';
+  static const String regularAssetPath = 'assets/fonts/IBMPlexSansArabic-Regular.ttf';
+  static const String boldAssetPath = 'assets/fonts/IBMPlexSansArabic-Bold.ttf';
 
   static Future<EmbeddedArabicFonts> loadFromAssets() async {
     final regularData = await rootBundle.load(regularAssetPath);

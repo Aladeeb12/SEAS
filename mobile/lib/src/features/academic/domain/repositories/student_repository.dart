@@ -1,8 +1,8 @@
 import '../entities/student_entity.dart';
 
-/// Pure domain contract for Offline-First Institution & Learner persistence.
+/// Pure domain contract for Institution & Student persistence.
 abstract interface class StudentRepository {
-  /// Ensures or updates an institution profile including branding, logo, and portal settings.
+  /// Ensures or updates an institution profile including branding, logo, colors, and portal settings.
   Future<InstitutionEntity> upsertInstitution({
     String? id,
     required String code,
@@ -11,6 +11,10 @@ abstract interface class StudentRepository {
     String? academicYear,
     String? logoBase64,
     bool clearLogo = false,
+    String? primaryColor,
+    String? secondaryColor,
+    String? accentColor,
+    String? defaultLocale,
     String? contactPhone,
     String? contactEmail,
     String? address,
@@ -20,32 +24,45 @@ abstract interface class StudentRepository {
   /// Reactive stream of the active institution profile & branding.
   Stream<InstitutionEntity?> watchInstitution(String institutionId);
 
-  /// Finds an institution by its public code (used by Learner/Guardian offline portal login).
+  /// Finds an institution by its unique code.
   Future<InstitutionEntity?> findInstitutionByCode(String code);
 
-  /// Returns all local institutions for quick offline portal/login selection.
+  /// Returns all local institutions.
   Future<List<InstitutionEntity>> listInstitutions();
 
-  /// Reactive stream of active (non-deleted) learners in an institution.
-  Stream<List<StudentEntity>> watchStudents(String institutionId);
+  /// Reactive stream of non-deleted students in an institution (optionally including archived).
+  Stream<List<StudentEntity>> watchStudents(
+    String institutionId, {
+    bool includeArchived = true,
+  });
 
-  /// Fast local lookup by shaded/QR academic number during offline grading.
+  /// Fast local lookup by academic number.
   Future<StudentEntity?> findByAcademicNumber({
     required String institutionId,
     required String academicNumber,
   });
 
-  /// Atomically saves a learner locally and enqueues an outbox change for Supabase sync.
+  /// Atomically saves a student (with seating number, enrollment status & QR ID) and enqueues sync.
   Future<StudentEntity> upsertStudent({
     String? id,
     required String institutionId,
     String? academicUnitId,
+    String? userId,
     required String academicNumber,
+    String? seatingNumber,
     required String fullName,
     String? classSection,
     String? guardianPhone,
+    String enrollmentStatus = 'active',
+    String? qrIdentityCode,
   });
 
-  /// Soft-deletes a learner (`deleted_at = UTC now`) so deletions propagate cleanly across devices.
+  /// Archives or restores a student without destroying historical exam records.
+  Future<void> setStudentEnrollmentStatus({
+    required String studentId,
+    required String enrollmentStatus,
+  });
+
+  /// Soft-deletes a student (`deleted_at = UTC now`) so deletions propagate cleanly across devices.
   Future<void> softDeleteStudent(String studentId);
 }

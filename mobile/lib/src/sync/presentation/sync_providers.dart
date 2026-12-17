@@ -5,18 +5,20 @@ import '../../database/database_providers.dart';
 import '../../database/repository_providers.dart';
 import '../../features/auth/data/supabase_auth_service.dart';
 import '../../features/auth/domain/entities/auth_session.dart';
-import '../../features/portal/data/learner_portal_service.dart';
-import '../../features/portal/domain/entities/learner_portal_models.dart';
+import '../../features/portal/data/student_guardian_portal_service.dart';
 import '../data/supabase_rest_gateway.dart';
 import '../data/sync_coordinator.dart';
 import '../domain/sync_models.dart';
 
 final supabaseAuthServiceProvider = Provider<SupabaseAuthService>((ref) {
-  return SupabaseAuthService();
+  return SupabaseAuthService(
+    backend: ref.watch(backendGatewayProvider),
+    tokenStore: ref.watch(secureTokenStoreProvider),
+  );
 });
 
 final supabaseRestGatewayProvider = Provider<SupabaseRestGateway>((ref) {
-  return SupabaseRestGateway();
+  return SupabaseRestGateway(backend: ref.watch(backendGatewayProvider));
 });
 
 final syncCoordinatorProvider = Provider<SyncCoordinator>((ref) {
@@ -26,24 +28,35 @@ final syncCoordinatorProvider = Provider<SyncCoordinator>((ref) {
   );
 });
 
-final learnerPortalServiceProvider = Provider<LearnerPortalService>((ref) {
-  return LearnerPortalService(
+final studentGuardianPortalServiceProvider = Provider<StudentGuardianPortalService>((ref) {
+  return StudentGuardianPortalService(
     db: ref.watch(appDatabaseProvider),
-    gateway: ref.watch(supabaseRestGatewayProvider),
+    backend: ref.watch(backendGatewayProvider),
   );
 });
 
-/// Holds the active Read-Only Learner/Guardian Portal snapshot when logged into the Portal.
-final activeLearnerPortalSnapshotProvider = StateProvider<LearnerPortalSnapshot?>((ref) => null);
-
-/// Manages the active Authenticated Session (`null` displays the Unified Multi-Role Login Screen).
+/// Manages the active Authenticated Session (`null` displays [UnifiedLoginScreen]).
 class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
   @override
   Future<AuthSession?> build() async {
     final auth = ref.watch(supabaseAuthServiceProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
-    final userRepo = ref.watch(userManagementRepositoryProvider);
-    return auth.loadSavedSession(studentRepo: studentRepo, userRepo: userRepo);
+    return auth.loadSavedSession(studentRepo: studentRepo);
+  }
+
+  Future<void> signInWithCloud({required String email, required String password}) async {
+    final current = state.valueOrNull;
+    state = const AsyncLoading();
+    state = await AsyncValue.guard(() async {
+      final auth = ref.read(supabaseAuthServiceProvider);
+      final studentRepo = ref.read(studentRepositoryProvider);
+      return auth.signInWithCloud(
+        email: email,
+        password: password,
+        studentRepo: studentRepo,
+        fallbackLocalSession: current,
+      );
+    });
   }
 
   Future<void> signInLocal({
@@ -64,37 +77,30 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     });
   }
 
-  Future<void> signInWithCloud({required String email, required String password}) async {
-    final current = state.valueOrNull;
+  Future<void> provisionInitialLocalAdmin({
+    required String institutionName,
+    required String institutionCode,
+    required String institutionType,
+    required String adminFullName,
+    required String adminEmail,
+    required String strongPin,
+  }) async {
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
       final auth = ref.read(supabaseAuthServiceProvider);
       final studentRepo = ref.read(studentRepositoryProvider);
-      return auth.signInWithCloud(
-        email: email,
-        password: password,
+      final userRepo = ref.read(userManagementRepositoryProvider);
+      return auth.provisionInitialLocalAdmin(
+        institutionName: institutionName,
+        institutionCode: institutionCode,
+        institutionType: institutionType,
+        adminFullName: adminFullName,
+        adminEmail: adminEmail,
+        strongPin: strongPin,
         studentRepo: studentRepo,
-        fallbackLocalSession: current,
+        userRepo: userRepo,
       );
     });
-  }
-
-  Future<LearnerPortalSnapshot> signInLearnerPortal({
-    required String institutionCode,
-    required String academicNumber,
-    String? guardianPhone,
-  }) async {
-    final portalService = ref.read(learnerPortalServiceProvider);
-    final snapshot = await portalService.fetchLearnerResults(
-      institutionCode: institutionCode,
-      academicNumber: academicNumber,
-      guardianPhone: guardianPhone,
-    );
-    ref.read(activeLearnerPortalSnapshotProvider.notifier).state = snapshot;
-    final auth = ref.read(supabaseAuthServiceProvider);
-    final session = await auth.createLearnerPortalSession(snapshot);
-    state = AsyncData(session);
-    return snapshot;
   }
 
   Future<void> updateSessionInstitutionMetadata({
@@ -122,8 +128,8 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
   }
 
   Future<void> signOutCompletely() async {
-    await ref.read(supabaseAuthServiceProvider).clearSession();
-    ref.read(activeLearnerPortalSnapshotProvider.notifier).state = null;
+    final current = state.valueOrNull;
+    await ref.read(supabaseAuthServiceProvider).clearSession(accessToken: current?.accessToken);
     state = const AsyncData(null);
   }
 }
@@ -132,7 +138,7 @@ final authSessionProvider = AsyncNotifierProvider<AuthSessionNotifier, AuthSessi
   AuthSessionNotifier.new,
 );
 
-/// Manages on-demand and connectivity-triggered synchronization with Supabase.
+/// Manages on-demand and connectivity-triggered synchronization with Cloud SaaS.
 class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncRunReport?>> {
   final Ref _ref;
 
@@ -149,14 +155,14 @@ class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncRunReport?>> {
         conflictsResolvedCount: 0,
         failedCount: 0,
         completedAtUtc: DateTime.now().toUtc(),
-        errorMessage: 'لا يوجد اتصال بالإنترنت حالياً — تم الاحتفاظ بجميع التغييرات محلياً بأمان.',
+        errorMessage: 'لا يوجد اتصال بالإنترنت حالياً — تم الاحتفاظ بالعمليات محلياً بأمان.',
       );
       state = AsyncData(offlineReport);
       return offlineReport;
     }
 
     final session = await _ref.read(authSessionProvider.future);
-    if (session == null || session.isReadOnlyPortal) {
+    if (session == null || session.isStudentOrGuardian) {
       final noSessionReport = SyncRunReport(
         pushedOutboxCount: 0,
         uploadedMediaCount: 0,
@@ -164,7 +170,7 @@ class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncRunReport?>> {
         conflictsResolvedCount: 0,
         failedCount: 0,
         completedAtUtc: DateTime.now().toUtc(),
-        errorMessage: 'المزامنة السحابية متاحة فقط لحسابات الإدارة والكادر التعليمي.',
+        errorMessage: 'المزامنة متاحة فقط لحسابات الإدارة والكادر التعليمي.',
       );
       state = AsyncData(noSessionReport);
       return noSessionReport;

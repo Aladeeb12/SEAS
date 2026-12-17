@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/config/app_platform.dart';
-import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -24,14 +23,12 @@ class GradingHubScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String userId;
   final bool canManualOverride;
-  final InstitutionTerminology terminology;
 
   const GradingHubScreen({
     super.key,
     required this.institutionId,
     required this.userId,
     this.canManualOverride = true,
-    this.terminology = const InstitutionTerminology(InstitutionCategory.school),
   });
 
   @override

@@ -3,15 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../../screens/login_screen.dart';
-import '../../../../core/config/app_platform.dart';
-import '../../../../core/config/institution_terminology.dart';
+import '../../../../core/l10n/app_preferences_providers.dart';
+import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/widgets/seas_brand_logo.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
+import '../../../academic/presentation/screens/academic_structure_screen.dart';
 import '../../../academic/presentation/screens/students_screen.dart';
+import '../../../academic/presentation/screens/teachers_and_assignments_screen.dart';
+import '../../../admin/presentation/screens/announcements_and_audit_screen.dart';
 import '../../../admin/presentation/screens/institution_settings_screen.dart';
 import '../../../admin/presentation/screens/users_and_permissions_screen.dart';
 import '../../../auth/domain/entities/auth_session.dart';
@@ -19,31 +22,34 @@ import '../../../auth/presentation/screens/unified_login_screen.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
 import '../../../omr_grading/presentation/screens/sheet_studio_and_omr_lab_screen.dart';
-import '../../../portal/presentation/screens/learner_guardian_portal_screen.dart';
+import '../../../portal/presentation/screens/student_guardian_portal_screen.dart';
 import '../../../question_bank/presentation/screens/question_bank_screen.dart';
 import '../../../reports/presentation/screens/reports_screen.dart';
 import 'dashboard_and_sync_tab.dart';
 
-/// Root Auth & Role Router:
-/// - Unauthenticated -> UnifiedLoginScreen (Staff & Learner/Guardian portals)
-/// - Learner / Guardian -> Strict Read-Only LearnerGuardianPortalScreen
-/// - Admin / Instructor / Grader -> Granular RBAC-guarded SeasAppShell
+/// Root Auth & Role Router for **SEAS OMR**:
+/// - Unauthenticated -> [UnifiedLoginScreen]
+/// - `student` / `guardian` -> Unified [StudentGuardianPortalScreen]
+/// - `platform_admin` / `institution_admin` / `teacher` / `exam_officer` -> [SeasAppShell]
 class SeasAuthGate extends ConsumerWidget {
   const SeasAuthGate({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sessionAsync = ref.watch(authSessionProvider);
+    final s = SeasStrings.of(context);
 
     return sessionAsync.when(
-      loading: () => const Scaffold(
+      loading: () => Scaffold(
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CircularProgressIndicator(color: SeasTheme.navyPrimary),
-              SizedBox(height: 12),
-              Text('جاري تهيئة نظام SEAS OMR...'),
+              const SeasBrandMark(size: 56),
+              const SizedBox(height: 14),
+              const CircularProgressIndicator(color: SeasTheme.tealSecondary),
+              const SizedBox(height: 12),
+              Text(s.initializingSystem),
             ],
           ),
         ),
@@ -53,8 +59,8 @@ class SeasAuthGate extends ConsumerWidget {
         if (session == null) {
           return const UnifiedLoginScreen();
         }
-        if (session.isReadOnlyPortal) {
-          return LearnerGuardianPortalScreen(session: session);
+        if (session.isStudentOrGuardian) {
+          return StudentGuardianPortalScreen(session: session);
         }
         return SeasAppShell(session: session);
       },
@@ -78,7 +84,7 @@ class _NavItem {
   });
 }
 
-/// Unified Adaptive Cross-Platform RTL Shell enforcing Granular Admin RBAC Permissions.
+/// Adaptive Commercial Shell for Windows Desktop & Android Mobile with 6-Role RBAC Navigation.
 class SeasAppShell extends ConsumerStatefulWidget {
   final AuthSession session;
 
@@ -92,13 +98,15 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
   String _activeTabKey = 'dashboard';
 
   Future<void> _handleSyncBadgeTap(AuthSession session) async {
+    final s = SeasStrings.of(context);
     if (!session.hasCloudToken) {
       setState(() => _activeTabKey = 'dashboard');
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'التطبيق يعمل أوفلاين — اربط حساب Supabase من لوحة الرئيسية لرفع التغييرات للسحابة.',
-          ),
+        SnackBar(
+          content: Text(s.t(
+            'التطبيق يعمل حالياً في الوضع المحلي المؤقت — سجّل الدخول السحابي للمزامنة مع Supabase.',
+            'Currently in local cached mode — sign in via Cloud to sync with Supabase.',
+          )),
         ),
       );
       return;
@@ -111,6 +119,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
 
   @override
   Widget build(BuildContext context) {
+    final s = SeasStrings.of(context);
+    final tokens = SeasTheme.tokensOf(context);
     final session = widget.session;
     final pendingCount = ref.watch(pendingSyncCountProvider).valueOrNull ?? 0;
     final studentRepo = ref.watch(studentRepositoryProvider);
@@ -120,51 +130,60 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
       builder: (context, instSnap) {
         final inst = instSnap.data;
         final instName = inst?.name ?? session.institutionName;
-        final instType = inst?.institutionType ?? session.institutionType;
         final logoBytes = inst?.logoBytes;
-        final terms = InstitutionTerminology.fromWire(instType);
         final p = session.permissions;
 
         final navItems = <_NavItem>[
           _NavItem(
             keyId: 'dashboard',
-            label: 'الرئيسية',
+            label: s.navDashboard,
             icon: Icons.dashboard_outlined,
             selectedIcon: Icons.dashboard,
             builder: () => DashboardAndSyncTab(
               session: session,
               institution: inst,
-              terminology: terms,
               onNavigateKey: (key) => setState(() => _activeTabKey = key),
             ),
           ),
-          if (p.manageLearners)
+          if (p.manageAcademicStructure || p.manageInstitution)
             _NavItem(
-              keyId: 'learners',
-              label: terms.learnerPluralAr,
+              keyId: 'structure',
+              label: s.navStructure,
+              icon: Icons.account_tree_outlined,
+              selectedIcon: Icons.account_tree,
+              builder: () => AcademicStructureScreen(institutionId: session.institutionId),
+            ),
+          if (p.manageStudents)
+            _NavItem(
+              keyId: 'students',
+              label: s.navStudents,
               icon: Icons.groups_outlined,
               selectedIcon: Icons.groups,
-              builder: () => StudentsScreen(
-                institutionId: session.institutionId,
-                terminology: terms,
-              ),
+              builder: () => StudentsScreen(institutionId: session.institutionId),
+            ),
+          if (p.manageTeachers || p.manageInstitution)
+            _NavItem(
+              keyId: 'teachers',
+              label: s.navTeachers,
+              icon: Icons.assignment_ind_outlined,
+              selectedIcon: Icons.assignment_ind,
+              builder: () => TeachersAndAssignmentsScreen(institutionId: session.institutionId),
             ),
           if (p.manageQuestionBank)
             _NavItem(
               keyId: 'qbank',
-              label: 'بنك الأسئلة',
+              label: s.navQuestionBank,
               icon: Icons.quiz_outlined,
               selectedIcon: Icons.quiz,
               builder: () => QuestionBankScreen(
                 institutionId: session.institutionId,
                 userId: session.userId,
-                terminology: terms,
               ),
             ),
           if (p.manageExams)
             _NavItem(
               keyId: 'exams',
-              label: 'الاختبارات',
+              label: s.navExams,
               icon: Icons.assignment_outlined,
               selectedIcon: Icons.assignment,
               builder: () => ExamsScreen(
@@ -172,26 +191,24 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionName: instName,
                 institutionLogoBytes: logoBytes,
                 userId: session.userId,
-                terminology: terms,
               ),
             ),
-          if (p.gradeSheets)
+          if (p.omrScan || p.omrReview || p.essayGrade)
             _NavItem(
               keyId: 'grading',
-              label: 'التصحيح',
+              label: s.navGrading,
               icon: Icons.document_scanner_outlined,
               selectedIcon: Icons.document_scanner,
               builder: () => GradingHubScreen(
                 institutionId: session.institutionId,
                 userId: session.userId,
-                canManualOverride: p.manualOverride,
-                terminology: terms,
+                canManualOverride: p.omrReview,
               ),
             ),
           if (p.viewReports)
             _NavItem(
               keyId: 'reports',
-              label: 'التقارير',
+              label: s.navReports,
               icon: Icons.analytics_outlined,
               selectedIcon: Icons.analytics,
               builder: () => ReportsScreen(
@@ -199,13 +216,12 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionName: instName,
                 institutionLogoBytes: logoBytes,
                 canExportReports: p.exportReports,
-                terminology: terms,
               ),
             ),
           if (p.manageInstitution)
             _NavItem(
               keyId: 'users',
-              label: 'الصلاحيات',
+              label: s.navUsers,
               icon: Icons.manage_accounts_outlined,
               selectedIcon: Icons.manage_accounts,
               builder: () => UsersAndPermissionsScreen(
@@ -215,13 +231,22 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
             ),
           if (p.manageInstitution)
             _NavItem(
+              keyId: 'announcements',
+              label: s.navAnnouncements,
+              icon: Icons.campaign_outlined,
+              selectedIcon: Icons.campaign,
+              builder: () => AnnouncementsAndAuditScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+              ),
+            ),
+          if (p.manageInstitution)
+            _NavItem(
               keyId: 'settings',
-              label: 'المؤسسة',
+              label: s.navSettings,
               icon: Icons.business_outlined,
               selectedIcon: Icons.business,
-              builder: () => InstitutionSettingsScreen(
-                institutionId: session.institutionId,
-              ),
+              builder: () => InstitutionSettingsScreen(institutionId: session.institutionId),
             ),
         ];
 
@@ -232,8 +257,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
         return LayoutBuilder(
           builder: (context, constraints) {
             final isDesktopLayout = constraints.maxWidth >= 900;
-            final isExtendedRail = constraints.maxWidth >= 1180;
-            // On narrow mobile screens, keep top 5 primary items in NavigationBar and extra admin items in Drawer
+            final isExtendedRail = constraints.maxWidth >= 1200;
             final bottomItems = navItems.length <= 5 ? navItems : navItems.take(5).toList();
             final drawerItems = navItems.length > 5 ? navItems : const <_NavItem>[];
             final bottomSelectedIdx = bottomItems.indexWhere((i) => i.keyId == activeItem.keyId);
@@ -248,6 +272,9 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                         child: Image.memory(logoBytes, width: 28, height: 28, fit: BoxFit.contain),
                       ),
                       const SizedBox(width: 8),
+                    ] else ...[
+                      const SeasBrandMark(size: 28, variant: SeasLogoVariant.onDark),
+                      const SizedBox(width: 8),
                     ],
                     Expanded(
                       child: Text(
@@ -259,9 +286,20 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 ),
                 actions: [
                   IconButton(
+                    tooltip: s.switchLanguage,
+                    onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
+                    icon: const Icon(Icons.translate),
+                  ),
+                  IconButton(
+                    tooltip: s.toggleTheme,
+                    onPressed: () =>
+                        unawaited(ref.read(appThemeModeProvider.notifier).toggleThemeMode()),
+                    icon: const Icon(Icons.brightness_6_outlined),
+                  ),
+                  IconButton(
                     tooltip: pendingCount > 0
-                        ? 'مزامنة السحابة ($pendingCount تغييرات معلقة)'
-                        : 'جميع البيانات متزامنة',
+                        ? s.t('مزامنة السحابة ($pendingCount معلقة)', 'Cloud Sync ($pendingCount pending)')
+                        : s.t('جميع البيانات متزامنة', 'All synced'),
                     onPressed: () => unawaited(_handleSyncBadgeTap(session)),
                     icon: Badge(
                       isLabelVisible: pendingCount > 0,
@@ -269,9 +307,9 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                       child: Icon(session.hasCloudToken ? Icons.cloud_sync : Icons.sync),
                     ),
                   ),
-                  if (p.gradeSheets || p.manageExams)
+                  if (p.omrScan || p.manageExams)
                     IconButton(
-                      tooltip: 'استوديو ورقة الإجابة ومختبر OMR',
+                      tooltip: s.t('مختبر OMR (قيد المعايرة الفيزيائية)', 'OMR Lab'),
                       onPressed: () {
                         unawaited(
                           Navigator.of(context).push<void>(
@@ -283,20 +321,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                       },
                       icon: const Icon(Icons.science_outlined),
                     ),
-                  if (AppPlatform.supportsLiveCameraScanner && p.gradeSheets)
-                    IconButton(
-                      tooltip: 'ماسح الكاميرا الحي (جوال)',
-                      onPressed: () {
-                        unawaited(
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.qr_code_scanner),
-                    ),
                   IconButton(
-                    tooltip: 'تبديل الحساب / تسجيل الخروج',
+                    tooltip: s.signOut,
                     onPressed: () =>
                         unawaited(ref.read(authSessionProvider.notifier).signOutCompletely()),
                     icon: const Icon(Icons.logout),
@@ -310,22 +336,28 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                         padding: EdgeInsets.zero,
                         children: [
                           DrawerHeader(
-                            decoration: const BoxDecoration(color: SeasTheme.navyPrimary),
+                            decoration: BoxDecoration(gradient: tokens.heroGradient),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [
+                                SeasBrandLockup(
+                                  variant: SeasLogoVariant.onDark,
+                                  compact: true,
+                                  isArabic: s.isArabic,
+                                ),
+                                const SizedBox(height: 10),
                                 Text(
                                   instName,
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontSize: 16,
+                                    fontSize: 15,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 2),
                                 Text(
-                                  '${session.fullName} • ${session.appRole.labelAr}',
+                                  '${session.fullName} • ${s.isArabic ? session.appRole.labelAr : session.appRole.labelEn}',
                                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                                 ),
                               ],
@@ -357,11 +389,10 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                                 extended: isExtendedRail,
                                 onDestinationSelected: (i) =>
                                     setState(() => _activeTabKey = navItems[i].keyId),
-                                backgroundColor: Colors.white,
-                                selectedIconTheme:
-                                    const IconThemeData(color: SeasTheme.navyPrimary),
-                                selectedLabelTextStyle: const TextStyle(
-                                  color: SeasTheme.navyPrimary,
+                                backgroundColor: tokens.cardSurface,
+                                selectedIconTheme: IconThemeData(color: tokens.tealAccent),
+                                selectedLabelTextStyle: TextStyle(
+                                  color: tokens.textPrimary,
                                   fontWeight: FontWeight.bold,
                                 ),
                                 destinations: [

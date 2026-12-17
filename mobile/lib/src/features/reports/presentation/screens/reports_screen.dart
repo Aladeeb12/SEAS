@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
-import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -22,7 +21,6 @@ class ReportsScreen extends ConsumerStatefulWidget {
   final String institutionName;
   final Uint8List? institutionLogoBytes;
   final bool canExportReports;
-  final InstitutionTerminology terminology;
 
   const ReportsScreen({
     super.key,
@@ -30,7 +28,6 @@ class ReportsScreen extends ConsumerStatefulWidget {
     required this.institutionName,
     this.institutionLogoBytes,
     this.canExportReports = true,
-    this.terminology = const InstitutionTerminology(InstitutionCategory.school),
   });
 
   @override
@@ -345,7 +342,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'كشف درجات ${widget.terminology.learnerPluralAr} (${report.gradeRows.length})',
+              'كشف درجات الطلاب (${report.gradeRows.length})',
               style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 15,

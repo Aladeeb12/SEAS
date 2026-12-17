@@ -2,9 +2,31 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-/// Parsed metadata extracted from a signed SEAS QR code payload.
+/// Rev 5 Zero-Plaintext QR Token Hashing helper (`S5` remediation).
+///
+/// Server mints 128-bit CSPRNG opaque tokens and persists ONLY their SHA-256
+/// digest (`token_hash`) in `public.assignment_tokens`. Clients hash scanned
+/// QR values locally for offline bundle matching and transmit ONLY the hash.
+final class QrTokenHasher {
+  const QrTokenHasher._();
+
+  /// Computes lowercase 64-char SHA-256 hex digest of an opaque attempt token.
+  static String hashOpaqueToken(String rawToken) {
+    return sha256.convert(utf8.encode(rawToken.trim())).toString();
+  }
+
+  /// Derives a non-usable administrative hint (e.g. `S4-7K..9M`) for logs & UI.
+  static String nonUsableHint(String rawToken) {
+    final clean = rawToken.trim();
+    if (clean.length <= 6) return 'S4-****';
+    return 'S4-${clean.substring(0, 2)}..${clean.substring(clean.length - 2)}';
+  }
+}
+
+/// Parsed metadata extracted from a legacy SEAS QR payload (kept strictly for
+/// Phase 1–3 compatibility until Phase 5 physical templates replace legacy QR).
 class ParsedQrPayload {
-  final String formatVersion; // SEAS3 | SEAS2 | SEAS1
+  final String formatVersion;
   final String? institutionCode;
   final String examShortId;
   final String versionCode;
@@ -23,21 +45,16 @@ class ParsedQrPayload {
   });
 }
 
-/// Offline HMAC-SHA256 QR payload generator & verifier.
-/// Compatible with SEAS v3.0 (`SEAS3|...`) and legacy v2/v1 sheets (`SEAS2|...`, `SEAS1|...`).
+/// Legacy compatibility QR formatter/parser (no embedded production secret).
+/// New enterprise sheets issued in Phase 5 use server-minted opaque tokens + [QrTokenHasher].
 final class QrPayloadSigner {
   const QrPayloadSigner._();
-
-  static const String defaultSalt = String.fromEnvironment(
-    'OMR_HMAC_PUBLIC_SALT',
-    defaultValue: 'SEAS_SHEET_V3',
-  );
 
   static String signV3({
     required String examId,
     required String versionCode,
     required String studentCode,
-    String secret = defaultSalt,
+    String secret = 'TEST_ONLY_NON_SECRET_COMPAT',
   }) {
     final examShort = _compactId(examId);
     final cleanVer = versionCode.trim().toUpperCase();
@@ -51,7 +68,8 @@ final class QrPayloadSigner {
     final parts = rawPayload.trim().split('|');
     if (parts.length == 5 && parts[0] == 'SEAS3') {
       final body = parts.sublist(0, 4).join('|');
-      final verified = secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 8), parts[4]);
+      final verified =
+          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 8), parts[4]);
       return ParsedQrPayload(
         formatVersion: 'SEAS3',
         institutionCode: null,
@@ -65,7 +83,8 @@ final class QrPayloadSigner {
 
     if (parts.length == 6 && parts[0] == 'SEAS2') {
       final body = parts.sublist(0, 5).join('|');
-      final verified = secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[5]);
+      final verified =
+          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[5]);
       return ParsedQrPayload(
         formatVersion: 'SEAS2',
         institutionCode: parts[1],
@@ -79,7 +98,8 @@ final class QrPayloadSigner {
 
     if (parts.length == 5 && parts[0] == 'SEAS1') {
       final body = parts.sublist(0, 4).join('|');
-      final verified = secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[4]);
+      final verified =
+          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[4]);
       return ParsedQrPayload(
         formatVersion: 'SEAS1',
         institutionCode: null,

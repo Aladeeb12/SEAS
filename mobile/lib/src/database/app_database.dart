@@ -5,23 +5,32 @@ import 'package:drift_flutter/drift_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import 'tables/core_tables.dart';
+import 'tables/institutional_tables.dart';
 import 'tables/sync_tables.dart';
 
 part 'app_database.g.dart';
 
-/// Unified Cross-Platform Offline-First SQLite Database (Single Source of Truth).
+/// Unified Cross-Platform Local Persistence (Drift SQLite — Windows & Android).
 ///
-/// Runs identically on Android, iOS, Windows, and Linux via `drift_flutter` + `sqlite3_flutter_libs`,
-/// and supports zero-disk `NativeDatabase.memory()` execution inside unit tests.
+/// Mirrors the verified **SEAS OMR Phase 2 Rev 5** Cloud SaaS schema for bounded
+/// offline workflows, instant reactive streams, and idempotent outbox sync.
 @DriftDatabase(
   tables: [
     Institutions,
     AppUsers,
+    AcademicYears,
+    AcademicTerms,
     AcademicUnits,
+    Subjects,
     Students,
+    Guardians,
+    StudentGuardians,
+    TeacherAssignments,
     QuestionBankItems,
     Exams,
     Submissions,
+    Announcements,
+    LocalAuditLogs,
     SyncOutboxEntries,
     MediaUploadQueue,
     SyncCursors,
@@ -34,14 +43,14 @@ class AppDatabase extends _$AppDatabase {
   /// Production constructor using cross-platform persistent SQLite storage.
   AppDatabase() : super(_openPersistentConnection());
 
-  /// Deterministic constructor for in-memory unit tests (`NativeDatabase.memory()`).
+  /// Deterministic constructor for in-memory unit & widget tests (`NativeDatabase.memory()`).
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   static QueryExecutor _openPersistentConnection() {
-    return driftDatabase(name: 'seas_omr_offline_v3');
+    return driftDatabase(name: 'seas_omr_enterprise_v4');
   }
 
   @override
@@ -61,11 +70,38 @@ class AppDatabase extends _$AppDatabase {
           await m.addColumn(appUsers, appUsers.linkedStudentId);
           await m.addColumn(appUsers, appUsers.localPinHash);
           await m.createTable(questionBankItems);
-          await _createPerformanceIndexes();
         }
+        if (from < 3) {
+          await m.addColumn(institutions, institutions.primaryColor);
+          await m.addColumn(institutions, institutions.secondaryColor);
+          await m.addColumn(institutions, institutions.accentColor);
+          await m.addColumn(institutions, institutions.defaultLocale);
+          await m.addColumn(institutions, institutions.subscriptionStatus);
+
+          await m.addColumn(appUsers, appUsers.phone);
+          await m.addColumn(appUsers, appUsers.preferredLocale);
+
+          await m.addColumn(academicUnits, academicUnits.academicYearId);
+          await m.addColumn(academicUnits, academicUnits.code);
+          await m.addColumn(academicUnits, academicUnits.displayOrder);
+
+          await m.addColumn(students, students.userId);
+          await m.addColumn(students, students.seatingNumber);
+          await m.addColumn(students, students.enrollmentStatus);
+          await m.addColumn(students, students.qrIdentityCode);
+
+          await m.createTable(academicYears);
+          await m.createTable(academicTerms);
+          await m.createTable(subjects);
+          await m.createTable(guardians);
+          await m.createTable(studentGuardians);
+          await m.createTable(teacherAssignments);
+          await m.createTable(announcements);
+          await m.createTable(localAuditLogs);
+        }
+        await _createPerformanceIndexes();
       },
       beforeOpen: (OpeningDetails details) async {
-        // Enforce relational foreign keys and WAL concurrency on every connection open.
         await customStatement('PRAGMA foreign_keys = ON');
         await customStatement('PRAGMA journal_mode = WAL');
       },
@@ -74,7 +110,28 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> _createPerformanceIndexes() async {
     await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_years_inst ON academic_years(institution_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_terms_year ON terms(institution_id, academic_year_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_units_parent ON academic_units(institution_id, parent_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_subjects_inst ON subjects(institution_id)',
+    );
+    await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_students_inst_updated ON students(institution_id, updated_at)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_guardians_inst ON guardians(institution_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_sg_guardian ON student_guardians(institution_id, guardian_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_ta_teacher ON teacher_assignments(institution_id, teacher_id)',
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_exams_inst_updated ON exams(institution_id, updated_at)',
@@ -84,6 +141,12 @@ class AppDatabase extends _$AppDatabase {
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_submissions_exam ON submissions(exam_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_announcements_inst ON announcements(institution_id, published_at)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_audit_inst ON audit_logs(institution_id, created_at)',
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_outbox_entity ON sync_outbox(entity_type, entity_id)',
@@ -132,7 +195,34 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  /// Watches the total count of unsynced changes waiting in `sync_outbox` (for UI Pending Sync Badge).
+  /// Records a local immutable audit trail entry mirroring `public.audit_logs`.
+  Future<void> appendAuditLog({
+    String? institutionId,
+    String? actorUserId,
+    required String actorRole,
+    required String action,
+    required String entityType,
+    String? entityId,
+    String? reason,
+    Map<String, dynamic> metadata = const <String, dynamic>{},
+  }) async {
+    await into(localAuditLogs).insert(
+      LocalAuditLogsCompanion.insert(
+        id: _uuid.v4(),
+        institutionId: Value(institutionId),
+        actorUserId: Value(actorUserId),
+        actorRole: actorRole,
+        action: action,
+        entityType: entityType,
+        entityId: Value(entityId),
+        reason: Value(reason),
+        metadataJson: Value(jsonEncode(metadata)),
+        createdAt: DateTime.now().toUtc(),
+      ),
+    );
+  }
+
+  /// Watches the total count of unsynced changes waiting in `sync_outbox`.
   Stream<int> watchPendingOutboxCount() {
     final countExp = syncOutboxEntries.id.count();
     final query = selectOnly(syncOutboxEntries)..addColumns([countExp]);

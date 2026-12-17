@@ -1,16 +1,19 @@
 import 'rbac_permissions.dart';
 
-/// Pure domain entity representing the active authenticated user session
-/// (Institution Admin, Instructor/Teacher, Grader, or Read-Only Learner/Guardian).
+/// Pure domain entity representing the active authenticated **SEAS OMR** session.
+///
+/// Supports all 6 commercial roles (`platform_admin`, `institution_admin`,
+/// `teacher`, `exam_officer`, `student`, `guardian`).
+/// Tokens are persisted EXCLUSIVELY in OS Secure Storage (`S1` remediation).
 class AuthSession {
   final String userId;
   final String institutionId;
   final String institutionCode;
   final String institutionName;
-  final String institutionType; // SCHOOL | INSTITUTE | UNIVERSITY | ACADEMY | TRAINING_CENTER
+  final String institutionType;
   final String fullName;
   final String email;
-  final String role; // admin | teacher | grader | student | guardian
+  final String role;
   final UserPermissions permissions;
   final String? linkedStudentId;
   final String? linkedAcademicNumber;
@@ -34,14 +37,16 @@ class AuthSession {
     this.accessToken,
     this.refreshToken,
     this.expiresAtUtc,
-    this.isOfflineMode = true,
+    this.isOfflineMode = false,
   }) : permissions = permissions ?? UserPermissions.defaultsForRole(AppRole.fromWire(role));
 
   AppRole get appRole => AppRole.fromWire(role);
 
-  bool get isReadOnlyPortal => appRole.isReadOnlyPortal;
+  bool get isStudentOrGuardian => appRole.isStudentOrGuardian;
 
-  bool get isAdmin => appRole == AppRole.admin;
+  bool get isPlatformAdmin => appRole.isPlatformAdmin;
+
+  bool get isAdmin => appRole.isAdmin;
 
   bool get hasCloudToken =>
       !isOfflineMode && accessToken != null && accessToken!.trim().isNotEmpty;
@@ -51,7 +56,7 @@ class AuthSession {
     return DateTime.now().toUtc().isAfter(expiresAtUtc!.subtract(const Duration(minutes: 1)));
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson() => <String, dynamic>{
         'user_id': userId,
         'institution_id': institutionId,
         'institution_code': institutionCode,
@@ -70,7 +75,7 @@ class AuthSession {
       };
 
   factory AuthSession.fromJson(Map<String, dynamic> json) {
-    final roleStr = (json['role'] as String?) ?? 'teacher';
+    final roleStr = (json['role'] as String?) ?? AppRole.teacher.wireValue;
     final parsedRole = AppRole.fromWire(roleStr);
     final rawPerms = json['permissions'];
     final perms = rawPerms is Map<String, dynamic>
@@ -79,13 +84,13 @@ class AuthSession {
 
     return AuthSession(
       userId: json['user_id'] as String,
-      institutionId: json['institution_id'] as String,
-      institutionCode: (json['institution_code'] as String?) ?? 'seas_inst',
-      institutionName: (json['institution_name'] as String?) ?? 'المؤسسة التعليمية',
+      institutionId: (json['institution_id'] as String?) ?? '',
+      institutionCode: (json['institution_code'] as String?) ?? 'seas',
+      institutionName: (json['institution_name'] as String?) ?? 'SEAS OMR',
       institutionType: (json['institution_type'] as String?) ?? 'SCHOOL',
-      fullName: (json['full_name'] as String?) ?? 'المستخدم',
+      fullName: (json['full_name'] as String?) ?? '',
       email: (json['email'] as String?) ?? '',
-      role: roleStr,
+      role: parsedRole.wireValue,
       permissions: perms,
       linkedStudentId: json['linked_student_id'] as String?,
       linkedAcademicNumber: json['linked_academic_number'] as String?,
@@ -94,7 +99,7 @@ class AuthSession {
       expiresAtUtc: json['expires_at_utc'] != null
           ? DateTime.tryParse(json['expires_at_utc'] as String)?.toUtc()
           : null,
-      isOfflineMode: (json['is_offline_mode'] as bool?) ?? true,
+      isOfflineMode: (json['is_offline_mode'] as bool?) ?? false,
     );
   }
 

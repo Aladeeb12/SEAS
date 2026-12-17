@@ -1,61 +1,44 @@
-import 'dart:convert';
-
-import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../../core/security/password_kdf.dart';
 import '../../../../database/app_database.dart';
 import '../../../../database/tables/core_tables.dart';
 import '../../domain/entities/rbac_permissions.dart';
 import '../../domain/entities/user_account_entity.dart';
 import '../../domain/repositories/user_management_repository.dart';
 
-/// Offline-First Drift implementation of [UserManagementRepository].
+/// Drift implementation of [UserManagementRepository] with PBKDF2-HMAC-SHA256
+/// local PIN hashing (`S3` remediation) and append-only audit logging (`S7`).
 class DriftUserManagementRepository implements UserManagementRepository {
   final AppDatabase _db;
   static const Uuid _uuid = Uuid();
 
   const DriftUserManagementRepository(this._db);
 
-  static String hashPin(String rawPin) {
-    final normalized = rawPin.trim();
-    return sha256.convert(utf8.encode('SEAS_PIN_V3::$normalized')).toString();
-  }
+  /// Derives a salted PBKDF2-HMAC-SHA256 hash (`S3` fix — replaces legacy unsalted SHA-256).
+  static String hashPin(String rawPin) => PasswordKdf.hashSecret(rawPin);
 
-  @override
-  Future<UserAccountEntity> ensureDefaultAdminAccount({
-    required String institutionId,
-    String adminName = 'مسؤول النظام',
-    String adminUsername = 'admin',
-    String defaultPin = '1234',
-  }) async {
-    final existingAdmins = await (_db.select(_db.appUsers)
-          ..where(
-            (t) =>
-                t.institutionId.equals(institutionId) &
-                t.role.equals(AppRole.admin.wireValue) &
-                t.deletedAt.isNull(),
-          ))
-        .get();
-    if (existingAdmins.isNotEmpty) {
-      return _mapRow(existingAdmins.first);
-    }
-
-    return upsertUser(
-      institutionId: institutionId,
-      fullName: adminName,
-      emailOrUsername: adminUsername,
-      role: AppRole.admin,
-      permissions: UserPermissions.fullAdmin,
-      newLocalPin: defaultPin,
-      isActive: true,
-    );
-  }
+  static bool verifyPin(String rawPin, String storedHash) =>
+      PasswordKdf.verifySecret(rawPin, storedHash);
 
   @override
   Stream<List<UserAccountEntity>> watchUsers(String institutionId) {
     final query = _db.select(_db.appUsers)
       ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull())
+      ..orderBy([(t) => OrderingTerm.asc(t.fullName)]);
+    return query.watch().map((rows) => rows.map(_mapRow).toList());
+  }
+
+  @override
+  Stream<List<UserAccountEntity>> watchTeachers(String institutionId) {
+    final query = _db.select(_db.appUsers)
+      ..where(
+        (t) =>
+            t.institutionId.equals(institutionId) &
+            t.role.equals(AppRole.teacher.wireValue) &
+            t.deletedAt.isNull(),
+      )
       ..orderBy([(t) => OrderingTerm.asc(t.fullName)]);
     return query.watch().map((rows) => rows.map(_mapRow).toList());
   }
@@ -80,17 +63,23 @@ class DriftUserManagementRepository implements UserManagementRepository {
     required String institutionId,
     required String fullName,
     required String emailOrUsername,
+    String? phone,
+    String preferredLocale = 'ar',
     required AppRole role,
     UserPermissions? permissions,
     String? linkedStudentId,
     String? newLocalPin,
     bool isActive = true,
+    String? actorUserId,
+    String actorRole = 'institution_admin',
   }) async {
     final now = DateTime.now().toUtc();
     final cleanLogin = emailOrUsername.trim().toLowerCase();
-    final effectivePerms = role.isReadOnlyPortal
+    final effectivePerms = role.isStudentOrGuardian
         ? UserPermissions.readOnlyPortal
-        : (permissions ?? UserPermissions.defaultsForRole(role));
+        : (role.isAdmin
+            ? UserPermissions.fullAdmin
+            : (permissions ?? UserPermissions.defaultsForRole(role)));
 
     return _db.transaction(() async {
       AppUserRow? existing;
@@ -117,6 +106,8 @@ class DriftUserManagementRepository implements UserManagementRepository {
               institutionId: institutionId,
               fullName: fullName.trim(),
               emailOrUsername: cleanLogin,
+              phone: Value(phone ?? existing?.phone),
+              preferredLocale: Value(preferredLocale),
               role: Value(role.wireValue),
               permissionsJson: Value(effectivePerms.toJsonString()),
               linkedStudentId: Value(linkedStudentId ?? existing?.linkedStudentId),
@@ -129,11 +120,27 @@ class DriftUserManagementRepository implements UserManagementRepository {
             ),
           );
 
-      final entity = UserAccountEntity(
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        action: existing == null ? 'user_created' : 'user_updated',
+        entityType: 'users',
+        entityId: userId,
+        metadata: <String, dynamic>{
+          'email_or_username': cleanLogin,
+          'role': role.wireValue,
+          'is_active': isActive,
+        },
+      );
+
+      return UserAccountEntity(
         id: userId,
         institutionId: institutionId,
         fullName: fullName.trim(),
         emailOrUsername: cleanLogin,
+        phone: phone ?? existing?.phone,
+        preferredLocale: preferredLocale,
         role: role,
         permissions: effectivePerms,
         linkedStudentId: linkedStudentId ?? existing?.linkedStudentId,
@@ -143,8 +150,6 @@ class DriftUserManagementRepository implements UserManagementRepository {
         updatedAtUtc: now,
         syncStatus: SyncStateValues.pending,
       );
-
-      return entity;
     });
   }
 
@@ -152,6 +157,8 @@ class DriftUserManagementRepository implements UserManagementRepository {
   Future<UserAccountEntity> updateUserPermissions({
     required String userId,
     required UserPermissions permissions,
+    String? actorUserId,
+    String actorRole = 'institution_admin',
   }) async {
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
@@ -161,7 +168,9 @@ class DriftUserManagementRepository implements UserManagementRepository {
         throw StateError('حساب المستخدم غير موجود: $userId');
       }
       final role = AppRole.fromWire(row.role);
-      final enforcedPerms = role.isReadOnlyPortal ? UserPermissions.readOnlyPortal : permissions;
+      final enforcedPerms = role.isStudentOrGuardian
+          ? UserPermissions.readOnlyPortal
+          : (role.isAdmin ? UserPermissions.fullAdmin : permissions);
 
       await (_db.update(_db.appUsers)..where((t) => t.id.equals(userId))).write(
         AppUsersCompanion(
@@ -171,11 +180,23 @@ class DriftUserManagementRepository implements UserManagementRepository {
         ),
       );
 
-      final entity = UserAccountEntity(
+      await _db.appendAuditLog(
+        institutionId: row.institutionId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        action: 'user_permissions_updated',
+        entityType: 'users',
+        entityId: userId,
+        metadata: enforcedPerms.toJson(),
+      );
+
+      return UserAccountEntity(
         id: row.id,
         institutionId: row.institutionId,
         fullName: row.fullName,
         emailOrUsername: row.emailOrUsername,
+        phone: row.phone,
+        preferredLocale: row.preferredLocale,
         role: role,
         permissions: enforcedPerms,
         linkedStudentId: row.linkedStudentId,
@@ -185,8 +206,6 @@ class DriftUserManagementRepository implements UserManagementRepository {
         updatedAtUtc: now,
         syncStatus: SyncStateValues.pending,
       );
-
-      return entity;
     });
   }
 
@@ -194,6 +213,8 @@ class DriftUserManagementRepository implements UserManagementRepository {
   Future<void> setUserActive({
     required String userId,
     required bool isActive,
+    String? actorUserId,
+    String actorRole = 'institution_admin',
   }) async {
     final now = DateTime.now().toUtc();
     await _db.transaction<void>(() async {
@@ -207,6 +228,15 @@ class DriftUserManagementRepository implements UserManagementRepository {
           updatedAt: Value(now),
           syncStatus: const Value(SyncStateValues.pending),
         ),
+      );
+
+      await _db.appendAuditLog(
+        institutionId: row.institutionId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        action: isActive ? 'user_activated' : 'user_suspended',
+        entityType: 'users',
+        entityId: userId,
       );
     });
   }
@@ -227,10 +257,12 @@ class DriftUserManagementRepository implements UserManagementRepository {
         .getSingleOrNull();
     if (row == null) return null;
 
-    if (row.localPinHash != null && row.localPinHash!.isNotEmpty) {
-      if (hashPin(pinOrPassword) != row.localPinHash) {
-        return null;
-      }
+    final stored = row.localPinHash;
+    if (stored == null || stored.isEmpty) {
+      return null;
+    }
+    if (!verifyPin(pinOrPassword, stored)) {
+      return null;
     }
     return _mapRow(row);
   }
@@ -242,6 +274,8 @@ class DriftUserManagementRepository implements UserManagementRepository {
       institutionId: row.institutionId,
       fullName: row.fullName,
       emailOrUsername: row.emailOrUsername,
+      phone: row.phone,
+      preferredLocale: row.preferredLocale,
       role: role,
       permissions: UserPermissions.fromJsonString(row.permissionsJson, role: role),
       linkedStudentId: row.linkedStudentId,

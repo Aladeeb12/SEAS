@@ -1,8 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// Pure domain entity representing any Educational or Training Institution
-/// (School, Institute, University/College, Academy, or Training Center).
+/// Pure domain entity representing an Educational Institution (`public.institutions`).
 class InstitutionEntity {
   final String id;
   final String code;
@@ -10,6 +9,11 @@ class InstitutionEntity {
   final String institutionType; // SCHOOL | INSTITUTE | UNIVERSITY | ACADEMY | TRAINING_CENTER
   final String? academicYear;
   final String? logoBase64;
+  final String primaryColor;
+  final String secondaryColor;
+  final String accentColor;
+  final String defaultLocale; // ar | en
+  final String subscriptionStatus; // trial | active | grace_period | suspended | expired
   final String? contactPhone;
   final String? contactEmail;
   final String? address;
@@ -25,6 +29,11 @@ class InstitutionEntity {
     this.institutionType = 'SCHOOL',
     this.academicYear,
     this.logoBase64,
+    this.primaryColor = '#10283F',
+    this.secondaryColor = '#1C4963',
+    this.accentColor = '#20B89A',
+    this.defaultLocale = 'ar',
+    this.subscriptionStatus = 'active',
     this.contactPhone,
     this.contactEmail,
     this.address,
@@ -43,13 +52,18 @@ class InstitutionEntity {
     }
   }
 
-  Map<String, dynamic> toSupabaseJson() => {
+  Map<String, dynamic> toSupabaseJson() => <String, dynamic>{
         'id': id,
         'code': code,
         'name': name,
         'institution_type': institutionType,
         'academic_year': academicYear,
         'logo_base64': logoBase64,
+        'primary_color': primaryColor,
+        'secondary_color': secondaryColor,
+        'accent_color': accentColor,
+        'default_locale': defaultLocale,
+        'subscription_status': subscriptionStatus,
         'contact_phone': contactPhone,
         'contact_email': contactEmail,
         'address': address,
@@ -60,15 +74,19 @@ class InstitutionEntity {
       };
 }
 
-/// Pure domain entity representing a Learner / Student / Trainee enrolled in an Institution.
+/// Pure domain entity representing a Student enrolled in an Institution (`public.students`).
 class StudentEntity {
   final String id;
   final String institutionId;
   final String? academicUnitId;
+  final String? userId;
   final String academicNumber;
+  final String? seatingNumber;
   final String fullName;
   final String? classSection;
   final String? guardianPhone;
+  final String enrollmentStatus; // active | archived | transferred | graduated
+  final String? qrIdentityCode;
   final DateTime createdAtUtc;
   final DateTime updatedAtUtc;
   final DateTime? deletedAtUtc;
@@ -78,24 +96,34 @@ class StudentEntity {
     required this.id,
     required this.institutionId,
     this.academicUnitId,
+    this.userId,
     required this.academicNumber,
+    this.seatingNumber,
     required this.fullName,
     this.classSection,
     this.guardianPhone,
+    this.enrollmentStatus = 'active',
+    this.qrIdentityCode,
     required this.createdAtUtc,
     required this.updatedAtUtc,
     this.deletedAtUtc,
     this.syncStatus = 'pending',
   });
 
-  Map<String, dynamic> toSupabaseJson() => {
+  bool get isArchived => enrollmentStatus == 'archived';
+
+  Map<String, dynamic> toSupabaseJson() => <String, dynamic>{
         'id': id,
         'institution_id': institutionId,
         'academic_unit_id': academicUnitId,
+        'user_id': userId,
         'academic_number': academicNumber,
+        'seating_number': seatingNumber,
         'full_name': fullName,
         'class_section': classSection,
         'guardian_phone': guardianPhone,
+        'enrollment_status': enrollmentStatus,
+        'qr_identity_code': qrIdentityCode,
         'created_at': createdAtUtc.toUtc().toIso8601String(),
         'updated_at': updatedAtUtc.toUtc().toIso8601String(),
         'deleted_at': deletedAtUtc?.toUtc().toIso8601String(),

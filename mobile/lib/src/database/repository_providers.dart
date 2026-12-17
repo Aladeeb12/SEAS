@@ -1,6 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/backend/backend_gateway.dart';
+import '../core/security/secure_token_store.dart';
+import '../features/academic/data/repositories/drift_institutional_repository.dart';
 import '../features/academic/data/repositories/drift_student_repository.dart';
+import '../features/academic/domain/repositories/institutional_repository.dart';
 import '../features/academic/domain/repositories/student_repository.dart';
 import '../features/auth/data/repositories/drift_user_management_repository.dart';
 import '../features/auth/domain/repositories/user_management_repository.dart';
@@ -10,11 +14,26 @@ import '../features/omr_grading/data/repositories/drift_submission_repository.da
 import '../features/omr_grading/domain/repositories/submission_repository.dart';
 import '../features/question_bank/data/repositories/drift_question_bank_repository.dart';
 import '../features/question_bank/domain/repositories/question_bank_repository.dart';
+import '../infrastructure/backends/supabase/supabase_backend_adapter.dart';
 import 'database_providers.dart';
 
-/// Dependency Injection providers for Offline-First Drift Repositories.
+/// Provider-Independent Backend Abstraction (`v1.0` wired to Supabase Cloud SaaS).
+final backendGatewayProvider = Provider<BackendGateway>((ref) {
+  return SupabaseBackendAdapter().asBackendGateway();
+});
+
+/// OS-Encrypted Token & Session Store (`S1` Remediation — overridable in tests).
+final secureTokenStoreProvider = Provider<SecureTokenStore>((ref) {
+  return const OsSecureTokenStore();
+});
+
+/// Dependency Injection providers for Drift Repositories.
 final studentRepositoryProvider = Provider<StudentRepository>((ref) {
   return DriftStudentRepository(ref.watch(appDatabaseProvider));
+});
+
+final institutionalRepositoryProvider = Provider<InstitutionalRepository>((ref) {
+  return DriftInstitutionalRepository(ref.watch(appDatabaseProvider));
 });
 
 final userManagementRepositoryProvider = Provider<UserManagementRepository>((ref) {

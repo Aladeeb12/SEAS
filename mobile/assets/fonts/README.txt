@@ -1,7 +1,5 @@
-Arabic TTF fonts bundled offline for Flutter RTL UI & Dart PDF OMR Sheet Generation.
-- SeasArabic-Regular.ttf
-- SeasArabic-Bold.ttf
+SEAS OMR Commercial Typography Bundle (Offline-Embedded — SIL Open Font License 1.1)
+- Arabic:  IBMPlexSansArabic-Regular.ttf (400), IBMPlexSansArabic-Medium.ttf (500), IBMPlexSansArabic-Bold.ttf (700)
+- English & Numerals: Inter-Regular.ttf (Variable Weight)
 
-Note for public open-source distribution:
-You may replace these two files with Google Fonts Cairo-Regular.ttf and Cairo-Bold.ttf
-(SIL Open Font License 1.1) using the same filenames without changing any Dart code.
+Used consistently across Windows & Android Flutter interfaces and PDF exam/report exports.

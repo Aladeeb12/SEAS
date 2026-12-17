@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
-import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/qr_payload_signer.dart';
 import '../../../../database/repository_providers.dart';
@@ -19,7 +18,6 @@ class ExamsScreen extends ConsumerStatefulWidget {
   final String institutionName;
   final Uint8List? institutionLogoBytes;
   final String userId;
-  final InstitutionTerminology terminology;
 
   const ExamsScreen({
     super.key,
@@ -27,7 +25,6 @@ class ExamsScreen extends ConsumerStatefulWidget {
     required this.institutionName,
     this.institutionLogoBytes,
     required this.userId,
-    this.terminology = const InstitutionTerminology(InstitutionCategory.school),
   });
 
   @override
@@ -74,7 +71,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: subjectCtrl,
-                    decoration: InputDecoration(labelText: widget.terminology.subjectLabelAr),
+                    decoration: const InputDecoration(labelText: 'المادة الدراسية'),
                   ),
                   if (bankItems.isNotEmpty) ...[
                     const SizedBox(height: 10),
@@ -114,7 +111,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                     segments: [
                       ButtonSegment<SheetIdentityMode>(
                         value: SheetIdentityMode.studentIdBubbleGrid,
-                        label: Text('شبكة ${widget.terminology.idNumberLabelAr}'),
+                        label: Text('شبكة الرقم الأكاديمي'),
                         icon: const Icon(Icons.grid_on),
                       ),
                       const ButtonSegment<SheetIdentityMode>(

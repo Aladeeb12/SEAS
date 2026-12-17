@@ -13,8 +13,8 @@ import 'package:seas_mobile/src/features/sheet_generator/data/services/offline_p
 import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
 
 Future<EmbeddedArabicFonts> _loadDiskFonts() async {
-  final reg = await File('assets/fonts/SeasArabic-Regular.ttf').readAsBytes();
-  final bold = await File('assets/fonts/SeasArabic-Bold.ttf').readAsBytes();
+  final reg = await File('assets/fonts/IBMPlexSansArabic-Regular.ttf').readAsBytes();
+  final bold = await File('assets/fonts/IBMPlexSansArabic-Bold.ttf').readAsBytes();
   return EmbeddedArabicFonts(regularTtf: reg, boldTtf: bold);
 }
 

@@ -6,7 +6,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/config/institution_terminology.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
@@ -17,13 +16,11 @@ import '../../domain/entities/question_item_entity.dart';
 class QuestionBankScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String userId;
-  final InstitutionTerminology terminology;
 
   const QuestionBankScreen({
     super.key,
     required this.institutionId,
     required this.userId,
-    required this.terminology,
   });
 
   @override
@@ -78,7 +75,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                 children: [
                   TextField(
                     controller: subjectCtrl,
-                    decoration: InputDecoration(labelText: widget.terminology.subjectLabelAr),
+                    decoration: const InputDecoration(labelText: 'المادة الدراسية'),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -335,7 +332,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
               TextField(
                 controller: _searchCtrl,
                 decoration: InputDecoration(
-                  hintText: 'ابحث في نص السؤال أو ${widget.terminology.subjectLabelAr}...',
+                  hintText: 'ابحث في نص السؤال أو المادة الدراسية...',
                   prefixIcon: const Icon(Icons.search),
                 ),
                 onChanged: (v) => setState(() => _query = v.trim()),

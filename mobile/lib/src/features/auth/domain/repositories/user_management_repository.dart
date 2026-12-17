@@ -1,48 +1,51 @@
 import '../entities/rbac_permissions.dart';
 import '../entities/user_account_entity.dart';
 
-/// Pure domain contract for Admin User Management, Granular RBAC Permissions & Offline Local Login.
+/// Pure domain contract for Admin User Management, 6-Role RBAC, and Local PBKDF2 PIN Unlock.
 abstract interface class UserManagementRepository {
-  /// Ensures a default Admin account exists locally on first run so the Admin can immediately log in offline.
-  Future<UserAccountEntity> ensureDefaultAdminAccount({
-    required String institutionId,
-    String adminName = 'مسؤول النظام',
-    String adminUsername = 'admin',
-    String defaultPin = '1234',
-  });
-
   /// Watches all active/inactive user accounts inside an institution.
   Stream<List<UserAccountEntity>> watchUsers(String institutionId);
 
-  /// Lists active staff accounts for the Offline Login screen selector.
+  /// Watches teachers within an institution (for Teacher Assignments & Exam management).
+  Stream<List<UserAccountEntity>> watchTeachers(String institutionId);
+
+  /// Lists active staff accounts for cached offline unlock selection.
   Future<List<UserAccountEntity>> listActiveAccounts(String institutionId);
 
-  /// Creates or updates a user account along with their role, granular permissions, and optional local PIN.
+  /// Creates or updates a user account along with role, granular permissions, and optional PBKDF2 PIN.
   Future<UserAccountEntity> upsertUser({
     String? id,
     required String institutionId,
     required String fullName,
     required String emailOrUsername,
+    String? phone,
+    String preferredLocale = 'ar',
     required AppRole role,
     UserPermissions? permissions,
     String? linkedStudentId,
     String? newLocalPin,
     bool isActive = true,
+    String? actorUserId,
+    String actorRole = 'institution_admin',
   });
 
-  /// Updates only the granular permission flags of an existing user (Admin action).
+  /// Updates only the granular permission flags of an existing user (Admin action + Audit Log).
   Future<UserAccountEntity> updateUserPermissions({
     required String userId,
     required UserPermissions permissions,
+    String? actorUserId,
+    String actorRole = 'institution_admin',
   });
 
-  /// Enables or disables a user account (Admin action).
+  /// Enables or disables a user account (Admin action + Audit Log).
   Future<void> setUserActive({
     required String userId,
     required bool isActive,
+    String? actorUserId,
+    String actorRole = 'institution_admin',
   });
 
-  /// Authenticates a local offline account using username/email and PIN/password.
+  /// Authenticates a local cached account using PBKDF2-HMAC-SHA256 verification.
   Future<UserAccountEntity?> authenticateLocal({
     required String emailOrUsername,
     required String pinOrPassword,
