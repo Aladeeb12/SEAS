@@ -108,13 +108,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                   const Text('نمط ورقة الإجابة:', style: TextStyle(fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
                   SegmentedButton<SheetIdentityMode>(
-                    segments: [
+                    segments: const [
                       ButtonSegment<SheetIdentityMode>(
                         value: SheetIdentityMode.studentIdBubbleGrid,
                         label: Text('شبكة الرقم الأكاديمي'),
-                        icon: const Icon(Icons.grid_on),
+                        icon: Icon(Icons.grid_on),
                       ),
-                      const ButtonSegment<SheetIdentityMode>(
+                      ButtonSegment<SheetIdentityMode>(
                         value: SheetIdentityMode.qrCode,
                         label: Text('رمز QR مخصص'),
                         icon: Icon(Icons.qr_code_2),

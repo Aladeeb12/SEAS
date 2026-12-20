@@ -331,9 +331,9 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
               const SizedBox(height: 10),
               TextField(
                 controller: _searchCtrl,
-                decoration: InputDecoration(
+                decoration: const InputDecoration(
                   hintText: 'ابحث في نص السؤال أو المادة الدراسية...',
-                  prefixIcon: const Icon(Icons.search),
+                  prefixIcon: Icon(Icons.search),
                 ),
                 onChanged: (v) => setState(() => _query = v.trim()),
               ),
@@ -359,18 +359,18 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
               const SizedBox(height: 10),
               Expanded(
                 child: filtered.isEmpty
-                    ? Center(
+                    ? const Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.quiz_outlined, size: 56, color: SeasTheme.tealSecondary),
-                            const SizedBox(height: 10),
-                            const Text(
+                            Icon(Icons.quiz_outlined, size: 56, color: SeasTheme.tealSecondary),
+                            SizedBox(height: 10),
+                            Text(
                               'بنك الأسئلة فارغ حالياً',
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                             ),
-                            const SizedBox(height: 6),
-                            const Text(
+                            SizedBox(height: 6),
+                            Text(
                               'أضف أسئلتك يدوياً أو ارفعها آلياً من ملف CSV لتوليد الاختبارات ومفاتيح الإجابة بضغطة زر.',
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Colors.black54),

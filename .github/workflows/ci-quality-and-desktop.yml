@@ -34,11 +34,30 @@ jobs:
         run: |
           flutter pub get
           dart run build_runner build --delete-conflicting-outputs
-          dart analyze
+          set +e
+          dart analyze | tee analyze_output.txt
+          ANALYZE_EC=${PIPESTATUS[0]}
+          set -e
+          if [ "$ANALYZE_EC" -ne 0 ]; then
+            grep -E '^[[:space:]]*(error|warning|info)[[:space:]]+-' analyze_output.txt | head -n 50 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$ANALYZE_EC"
+          fi
 
       - name: Run Unit, Drift, Branding, RBAC & OMR Tests
         working-directory: mobile
-        run: flutter test --reporter expanded
+        run: |
+          set +e
+          flutter test --reporter expanded | tee test_output.txt
+          TEST_EC=${PIPESTATUS[0]}
+          set -e
+          if [ "$TEST_EC" -ne 0 ]; then
+            grep -E '(\[E\]|Expected:|Actual:|Exception|Error:|Failed|Some tests failed)' test_output.txt | head -n 50 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$TEST_EC"
+          fi
 
   build-windows-desktop:
     name: Build SEAS OMR Windows Desktop (.exe)
