@@ -1,4 +1,5 @@
 /// Pure domain entities for Phase 3 Core Institutional Management (aligned 1:1 with Rev 5).
+library;
 
 class AcademicYearEntity {
   final String id;

@@ -13,8 +13,10 @@ class AppLocaleNotifier extends StateNotifier<Locale> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final code = prefs.getString(_key);
-      if (code == 'en' || code == 'ar') {
-        state = Locale(code);
+      if (code == 'en') {
+        state = const Locale('en');
+      } else if (code == 'ar') {
+        state = const Locale('ar');
       }
     } catch (_) {
       // Keep default Arabic RTL locale in tests or restricted environments.
