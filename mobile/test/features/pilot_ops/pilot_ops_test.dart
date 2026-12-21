@@ -1,0 +1,251 @@
+import 'package:drift/drift.dart' show DatabaseConnection;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:seas_mobile/src/database/app_database.dart';
+import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
+import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/rbac_permissions.dart';
+import 'package:seas_mobile/src/features/pilot_ops/data/repositories/drift_pilot_operations_repository.dart';
+
+void main() {
+  late AppDatabase db;
+  late DriftStudentRepository studentRepo;
+  late DriftInstitutionalRepository instRepo;
+  late DriftPilotOperationsRepository pilotRepo;
+
+  setUp(() {
+    db = AppDatabase.forTesting(
+      DatabaseConnection(
+        NativeDatabase.memory(),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    studentRepo = DriftStudentRepository(db);
+    instRepo = DriftInstitutionalRepository(db);
+    pilotRepo = DriftPilotOperationsRepository(db);
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  group('Rapid School Pilot — Multi-Role RBAC & School Operations Tests', () {
+    test('Multi-role RbacEvaluator enforces deny > allow and isolates Accountant from grades', () {
+      final acctPerms = RbacEvaluator.computeEffectivePermissions(activeRoles: const ['accountant']);
+      expect(acctPerms.contains('fees.manage'), isTrue);
+      expect(acctPerms.contains('fees.payments.record'), isTrue);
+      expect(acctPerms.contains('results.approve'), isFalse);
+      expect(acctPerms.contains('results.access_policy.manage'), isFalse);
+
+      final multiWithDeny = RbacEvaluator.computeEffectivePermissions(
+        activeRoles: const ['teacher', 'omr_operator'],
+        allowOverrides: const ['reports.export'],
+        denyOverrides: const ['omr.scan'],
+      );
+      expect(multiWithDeny.contains('reports.export'), isTrue);
+      expect(multiWithDeny.contains('omr.scan'), isFalse);
+      expect(multiWithDeny.contains('homework.manage'), isTrue);
+    });
+
+    test('Linked Accounts auto-matches existing guardian by normalized phone without duplicates', () async {
+      final inst = await studentRepo.upsertInstitution(code: 'sch1', name: 'Pilot School');
+      final s1 = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: '2026001',
+        fullName: 'Student One',
+      );
+      final s2 = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: '2026002',
+        fullName: 'Student Two',
+      );
+
+      final link1 = await pilotRepo.findOrCreateGuardianAndLink(
+        institutionId: inst.id,
+        studentId: s1.id,
+        guardianFullName: 'Parent Ali',
+        guardianPhone: '+967 777 123 456',
+      );
+      expect(link1.reused, isFalse);
+
+      final link2 = await pilotRepo.findOrCreateGuardianAndLink(
+        institutionId: inst.id,
+        studentId: s2.id,
+        guardianFullName: 'Parent Ali Duplicate',
+        guardianPhone: '+967777123456',
+      );
+      expect(link2.reused, isTrue);
+      expect(link2.guardianId, equals(link1.guardianId));
+    });
+
+    test('Timetable conflict guard, Attendance post-approval notification, and Homework NULL-before-grading', () async {
+      final inst = await studentRepo.upsertInstitution(code: 'sch2', name: 'Pilot School 2');
+      final year = await instRepo.upsertAcademicYear(
+        institutionId: inst.id,
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
+      );
+      final c1 = await instRepo.upsertAcademicUnit(institutionId: inst.id, name: 'Grade 9A', unitLevel: 'class');
+      final c2 = await instRepo.upsertAcademicUnit(institutionId: inst.id, name: 'Grade 9B', unitLevel: 'class');
+      final subj = await instRepo.upsertSubject(institutionId: inst.id, code: 'MATH', name: 'Math');
+
+      await pilotRepo.upsertTimetableSlot(
+        institutionId: inst.id,
+        academicYearId: year.id,
+        academicUnitId: c1.id,
+        subjectId: subj.id,
+        teacherId: 'teacher-1',
+        dayOfWeek: 0,
+        periodNumber: 1,
+        startTime: '08:00',
+        endTime: '08:45',
+      );
+
+      // Same teacher in different class at same day/period MUST throw!
+      await expectLater(
+        () => pilotRepo.upsertTimetableSlot(
+          institutionId: inst.id,
+          academicYearId: year.id,
+          academicUnitId: c2.id,
+          subjectId: subj.id,
+          teacherId: 'teacher-1',
+          dayOfWeek: 0,
+          periodNumber: 1,
+          startTime: '08:00',
+          endTime: '08:45',
+        ),
+        throwsStateError,
+      );
+
+      // Attendance: zero notifications before approval, deduplicated notifications after approval
+      final stu = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicUnitId: c1.id,
+        academicNumber: '1001',
+        fullName: 'Ahmed',
+      );
+      final sess = await pilotRepo.createOrOpenAttendanceSession(
+        institutionId: inst.id,
+        academicYearId: year.id,
+        academicUnitId: c1.id,
+        attendanceMode: 'daily',
+        attendanceDateIso: '2026-10-15',
+        recordedBy: 'teacher-1',
+      );
+      await pilotRepo.recordAttendanceStatus(
+        institutionId: inst.id,
+        sessionId: sess.id,
+        attendanceMode: 'daily',
+        studentId: stu.id,
+        academicUnitId: c1.id,
+        attendanceDateIso: '2026-10-15',
+        status: 'absent',
+        recordedBy: 'teacher-1',
+      );
+      final beforeCount = await pilotRepo.watchNotifications(inst.id, 'teacher-1').first;
+      expect(beforeCount, isEmpty);
+
+      final sent = await pilotRepo.approveAttendanceSessionAndNotify(
+        sessionId: sess.id,
+        approvedBy: 'teacher-1',
+      );
+      expect(sent, equals(1));
+
+      // Homework: NEVER auto-assign 0 before explicit grading
+      final hw = await pilotRepo.createHomeworkAssignment(
+        institutionId: inst.id,
+        academicYearId: year.id,
+        academicUnitId: c1.id,
+        subjectId: subj.id,
+        teacherId: 'teacher-1',
+        title: 'Paper Exercise 1',
+        homeworkType: 'paper',
+        maxScore: 10.0,
+      );
+      final sub = await pilotRepo.submitHomework(
+        institutionId: inst.id,
+        homeworkId: hw.id,
+        studentId: stu.id,
+        completionStatus: 'completed_in_class',
+      );
+      expect(sub.awardedScore, isNull);
+      expect(sub.gradingStatus, equals('pending_review'));
+    });
+
+    test('Tuition Fees Maker-Checker & Optional Result Access Hold Policy (Scenario 7 & 8)', () async {
+      final inst = await studentRepo.upsertInstitution(code: 'sch3', name: 'Pilot School 3');
+      final year = await instRepo.upsertAcademicYear(
+        institutionId: inst.id,
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
+      );
+      final stu = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: '3001',
+        fullName: 'Sara',
+      );
+
+      final acct = await pilotRepo.upsertStudentFeeAccount(
+        institutionId: inst.id,
+        studentId: stu.id,
+        academicYearId: year.id,
+        addChargeAmount: 100000,
+        addDiscountAmount: 10000,
+        actorUserId: 'acct-1',
+      );
+      expect(acct.balanceDue, equals(90000));
+
+      await pilotRepo.saveResultAccessPolicy(
+        institutionId: inst.id,
+        policyMode: 'custom_threshold',
+        minArrearsAmount: 50000,
+        bannerMessageAr: 'تنبيه',
+        bannerMessageEn: 'Notice',
+        isActive: true,
+        actorUserId: 'admin-1',
+      );
+      expect(
+        await pilotRepo.isStudentResultHeld(institutionId: inst.id, examId: 'ex-1', studentId: stu.id),
+        isTrue,
+      );
+
+      final pay = await pilotRepo.recordTuitionPayment(
+        institutionId: inst.id,
+        accountId: acct.id,
+        studentId: stu.id,
+        amount: 50000,
+        paymentMethod: 'cash',
+        recordedBy: 'acct-1',
+      );
+
+      // Maker-Checker blocks self-verification by non-owner recorder
+      await expectLater(
+        () => pilotRepo.verifyTuitionPayment(
+          paymentId: pay.id,
+          verifierUserId: 'acct-1',
+          isInstitutionOwner: false,
+          approve: true,
+        ),
+        throwsStateError,
+      );
+
+      // Distinct approver verifies -> balance drops to 40,000 (< 50,000 threshold -> hold lifted!)
+      final verified = await pilotRepo.verifyTuitionPayment(
+        paymentId: pay.id,
+        verifierUserId: 'admin-1',
+        isInstitutionOwner: false,
+        approve: true,
+      );
+      expect(verified.paymentStatus, equals('verified'));
+      expect(verified.receiptNumber, startsWith('RCP-'));
+      expect(
+        await pilotRepo.isStudentResultHeld(institutionId: inst.id, examId: 'ex-1', studentId: stu.id),
+        isFalse,
+      );
+    });
+  });
+}

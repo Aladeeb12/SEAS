@@ -1,47 +1,71 @@
 import 'dart:convert';
 
-/// Exact 6 Commercial RBAC Roles aligned 1:1 with Supabase `public.users.role` (Phase 2 Rev 5).
-///
-/// 1. `platform_admin` — System Administrator / Platform Owner (Multi-Tenant SaaS)
-/// 2. `institution_admin` — Institution Director / Administrator
-/// 3. `teacher` — Subject & Class Teacher (scoped via `teacher_assignments`)
-/// 4. `exam_officer` — Examiner / Examination Officer (separated OMR scan/review permissions)
-/// 5. `student` — Student (Unified Student & Guardian read-only experience)
-/// 6. `guardian` — Guardian (Unified Student & Guardian multi-student experience)
+/// Canonical 15 Commercial RBAC Roles aligned 1:1 with Stage A + Pilot SQL (`public.roles`):
+/// - 4 Platform Roles: `platform_super_admin`, `platform_ops_admin`, `billing_manager`, `support_agent`
+/// - 11 Institution Roles:
+///   - Tier 1 Admin (2): `institution_owner`, `institution_admin`
+///   - Tier 2 Staff (7): `academic_manager`, `exam_manager`, `results_approver`,
+///     `answer_reviewer`, `accountant`, `omr_operator`, `teacher`
+///   - Tier 3 Portal (2): `guardian`, `student`
 enum AppRole {
-  platformAdmin('platform_admin', 'مدير المنصة', 'Platform Administrator'),
-  institutionAdmin('institution_admin', 'مدير المؤسسة', 'Institution Administrator'),
-  teacher('teacher', 'المعلّم', 'Teacher'),
-  examOfficer('exam_officer', 'مسؤول الاختبارات / المصحّح', 'Examination Officer'),
-  student('student', 'الطالب', 'Student'),
-  guardian('guardian', 'ولي الأمر', 'Guardian');
+  // 4 Platform Central Roles
+  platformSuperAdmin('platform_super_admin', 'المشرف الأعلى للمنصة', 'Platform Super Admin', 'platform'),
+  platformOpsAdmin('platform_ops_admin', 'مدير عمليات المنصة', 'Platform Ops Admin', 'platform'),
+  billingManager('billing_manager', 'مدير الاشتراكات والفوترة', 'Billing Manager', 'platform'),
+  supportAgent('support_agent', 'مسؤول الدعم الفني', 'Support Agent', 'platform'),
+
+  // 11 Institution Roles
+  institutionOwner('institution_owner', 'مالك المؤسسة', 'Institution Owner', 'institution'),
+  institutionAdmin('institution_admin', 'مدير المؤسسة', 'Institution Admin', 'institution'),
+  academicManager('academic_manager', 'المدير الأكاديمي', 'Academic Manager', 'institution'),
+  examManager('exam_manager', 'مدير الاختبارات', 'Exam Manager', 'institution'),
+  resultsApprover('results_approver', 'معتمد النتائج', 'Results Approver', 'institution'),
+  answerReviewer('answer_reviewer', 'مراجع الإجابات', 'Answer Reviewer', 'institution'),
+  accountant('accountant', 'محاسب المدرسة', 'School Accountant', 'institution'),
+  omrOperator('omr_operator', 'مشغّل التصحيح البصري', 'OMR Operator', 'institution'),
+  teacher('teacher', 'المعلّم', 'Teacher', 'institution'),
+  guardian('guardian', 'ولي الأمر', 'Guardian', 'institution'),
+  student('student', 'الطالب', 'Student', 'institution');
+
+  /// Backward-compatible aliases for Phase 3 callers & tests.
+  static const AppRole platformAdmin = AppRole.platformSuperAdmin;
+  static const AppRole examOfficer = AppRole.omrOperator;
 
   final String wireValue;
   final String labelAr;
   final String labelEn;
+  final String scope;
 
-  const AppRole(this.wireValue, this.labelAr, this.labelEn);
+  const AppRole(this.wireValue, this.labelAr, this.labelEn, this.scope);
 
-  bool get isPlatformAdmin => this == AppRole.platformAdmin;
-  bool get isInstitutionAdmin => this == AppRole.institutionAdmin;
+  bool get isPlatformRole => scope == 'platform';
+  bool get isPlatformAdmin => this == AppRole.platformSuperAdmin;
+  bool get isInstitutionAdmin =>
+      this == AppRole.institutionOwner || this == AppRole.institutionAdmin;
   bool get isAdmin => isPlatformAdmin || isInstitutionAdmin;
+  bool get isAccountant => this == AppRole.accountant;
   bool get isStudentOrGuardian => this == AppRole.student || this == AppRole.guardian;
-  bool get isStaff => !isStudentOrGuardian;
+  bool get isStaff => !isStudentOrGuardian && !isPlatformRole;
 
   /// Institutional roles manageable by an Institution Administrator.
   static const List<AppRole> institutionManageableRoles = <AppRole>[
     AppRole.institutionAdmin,
+    AppRole.academicManager,
+    AppRole.examManager,
+    AppRole.resultsApprover,
+    AppRole.answerReviewer,
+    AppRole.omrOperator,
     AppRole.teacher,
-    AppRole.examOfficer,
+    AppRole.accountant,
     AppRole.student,
     AppRole.guardian,
   ];
 
   static AppRole fromWire(String? raw) {
     final normalized = (raw ?? '').trim().toLowerCase();
-    // Backward-compatible mapping for pre-Rev5 local cache values if any exist
     if (normalized == 'admin') return AppRole.institutionAdmin;
-    if (normalized == 'grader') return AppRole.examOfficer;
+    if (normalized == 'platform_admin') return AppRole.platformSuperAdmin;
+    if (normalized == 'grader' || normalized == 'exam_officer') return AppRole.omrOperator;
     for (final role in values) {
       if (role.wireValue == normalized) return role;
     }
@@ -49,11 +73,78 @@ enum AppRole {
   }
 }
 
-/// Granular per-user permissions enforcing strict separation between:
-/// - Institutional structure & student/guardian management
-/// - Question bank & exam creation
-/// - OMR scanning (`omr.scan`), manual review (`omr.review`), and essay grading (`essay.grade`)
-/// - Result approval (`results.approve`) and publishing (`results.publish`)
+/// Multi-Role Permission Evaluator matching Stage A + Pilot SQL:
+/// `deny` overrides ALWAYS win over `allow` and role grants.
+final class RbacEvaluator {
+  const RbacEvaluator._();
+
+  static const Map<String, Set<String>> defaultRolePermissionCodes = <String, Set<String>>{
+    'institution_owner': <String>{
+      'institution.settings.manage', 'institution.users.manage', 'institution.roles.manage',
+      'institution.audit.read', 'academic.structure.manage', 'students.manage', 'teachers.manage',
+      'question_bank.manage', 'exams.unified.manage', 'exams.individual.manage',
+      'omr.scan', 'omr.review', 'essay.grade', 'results.approve', 'results.publish',
+      'reports.view', 'reports.export',
+      'timetable.manage', 'attendance.record', 'attendance.approve',
+      'homework.manage', 'homework.grade', 'homework.approve',
+      'notes.manage', 'notes.view_sensitive', 'announcements.manage', 'notifications.manage',
+      'fees.manage', 'fees.payments.record', 'fees.payments.approve',
+      'results.access_policy.manage', 'integrations.whatsapp.manage',
+    },
+    'institution_admin': <String>{
+      'institution.settings.manage', 'institution.users.manage', 'institution.roles.manage',
+      'institution.audit.read', 'academic.structure.manage', 'students.manage', 'teachers.manage',
+      'question_bank.manage', 'exams.unified.manage', 'exams.individual.manage',
+      'omr.scan', 'omr.review', 'essay.grade', 'results.approve', 'results.publish',
+      'reports.view', 'reports.export',
+      'timetable.manage', 'attendance.record', 'attendance.approve',
+      'homework.manage', 'homework.grade', 'homework.approve',
+      'notes.manage', 'notes.view_sensitive', 'announcements.manage', 'notifications.manage',
+      'fees.manage', 'fees.payments.record', 'fees.payments.approve',
+      'results.access_policy.manage', 'integrations.whatsapp.manage',
+    },
+    'academic_manager': <String>{
+      'academic.structure.manage', 'students.manage', 'teachers.manage', 'reports.view',
+      'timetable.manage', 'attendance.record', 'attendance.approve', 'homework.manage',
+      'notes.manage', 'notes.view_sensitive', 'announcements.manage', 'notifications.manage',
+    },
+    'exam_manager': <String>{
+      'question_bank.manage', 'exams.unified.manage', 'exams.individual.manage',
+      'reports.view', 'reports.export', 'timetable.manage', 'announcements.manage',
+    },
+    'teacher': <String>{
+      'question_bank.manage', 'exams.individual.manage', 'omr.scan', 'omr.review',
+      'essay.grade', 'reports.view', 'attendance.record', 'attendance.approve',
+      'homework.manage', 'homework.grade', 'homework.approve', 'notes.manage',
+    },
+    'omr_operator': <String>{'omr.scan', 'reports.view'},
+    'answer_reviewer': <String>{'omr.review', 'reports.view'},
+    'results_approver': <String>{'results.approve', 'results.publish', 'reports.view', 'reports.export'},
+    // School Accountant: strictly Tuition Fees + Reports ONLY (ZERO academic grades or result hold!)
+    'accountant': <String>{
+      'fees.manage', 'fees.payments.record', 'fees.payments.approve', 'reports.view', 'reports.export',
+    },
+    'student': <String>{},
+    'guardian': <String>{},
+  };
+
+  /// Computes effective permission codes from active roles + explicit overrides (`deny` beats `allow`).
+  static Set<String> computeEffectivePermissions({
+    required Iterable<String> activeRoles,
+    Iterable<String> allowOverrides = const <String>[],
+    Iterable<String> denyOverrides = const <String>[],
+  }) {
+    final result = <String>{};
+    for (final role in activeRoles) {
+      result.addAll(defaultRolePermissionCodes[role] ?? const <String>{});
+    }
+    result.addAll(allowOverrides);
+    result.removeAll(denyOverrides);
+    return result;
+  }
+}
+
+/// Granular per-user permissions supporting both Stage A RBAC and Pilot School Operations.
 class UserPermissions {
   final bool manageAcademicStructure;
   final bool manageStudents;
@@ -68,6 +159,22 @@ class UserPermissions {
   final bool viewReports;
   final bool exportReports;
   final bool manageInstitution;
+  // Pilot Operational & Financial Permissions
+  final bool manageTimetable;
+  final bool recordAttendance;
+  final bool approveAttendance;
+  final bool manageHomework;
+  final bool gradeHomework;
+  final bool approveHomework;
+  final bool manageNotes;
+  final bool viewSensitiveNotes;
+  final bool manageAnnouncements;
+  final bool manageNotifications;
+  final bool manageFees;
+  final bool recordFeePayments;
+  final bool approveFeePayments;
+  final bool manageResultAccessPolicy;
+  final bool manageWhatsapp;
 
   const UserPermissions({
     required this.manageAcademicStructure,
@@ -83,6 +190,21 @@ class UserPermissions {
     required this.viewReports,
     required this.exportReports,
     required this.manageInstitution,
+    this.manageTimetable = false,
+    this.recordAttendance = false,
+    this.approveAttendance = false,
+    this.manageHomework = false,
+    this.gradeHomework = false,
+    this.approveHomework = false,
+    this.manageNotes = false,
+    this.viewSensitiveNotes = false,
+    this.manageAnnouncements = false,
+    this.manageNotifications = false,
+    this.manageFees = false,
+    this.recordFeePayments = false,
+    this.approveFeePayments = false,
+    this.manageResultAccessPolicy = false,
+    this.manageWhatsapp = false,
   });
 
   /// Strict zero-write permissions enforced on Student & Guardian accounts.
@@ -116,42 +238,63 @@ class UserPermissions {
     viewReports: true,
     exportReports: true,
     manageInstitution: true,
+    manageTimetable: true,
+    recordAttendance: true,
+    approveAttendance: true,
+    manageHomework: true,
+    gradeHomework: true,
+    approveHomework: true,
+    manageNotes: true,
+    viewSensitiveNotes: true,
+    manageAnnouncements: true,
+    manageNotifications: true,
+    manageFees: true,
+    recordFeePayments: true,
+    approveFeePayments: true,
+    manageResultAccessPolicy: true,
+    manageWhatsapp: true,
   );
 
-  static UserPermissions defaultsForRole(AppRole role) => switch (role) {
-        AppRole.platformAdmin || AppRole.institutionAdmin => fullAdmin,
-        AppRole.teacher => const UserPermissions(
-            manageAcademicStructure: false,
-            manageStudents: false,
-            manageTeachers: false,
-            manageQuestionBank: true,
-            manageExams: true,
-            omrScan: true,
-            omrReview: true,
-            essayGrade: true,
-            resultsApprove: false,
-            resultsPublish: false,
-            viewReports: true,
-            exportReports: true,
-            manageInstitution: false,
-          ),
-        AppRole.examOfficer => const UserPermissions(
-            manageAcademicStructure: false,
-            manageStudents: false,
-            manageTeachers: false,
-            manageQuestionBank: false,
-            manageExams: false,
-            omrScan: true,
-            omrReview: true,
-            essayGrade: false,
-            resultsApprove: false,
-            resultsPublish: false,
-            viewReports: true,
-            exportReports: false,
-            manageInstitution: false,
-          ),
-        AppRole.student || AppRole.guardian => readOnlyPortal,
-      };
+  factory UserPermissions.fromEffectiveCodes(Set<String> codes) {
+    bool has(String c) => codes.contains(c);
+    return UserPermissions(
+      manageAcademicStructure: has('academic.structure.manage'),
+      manageStudents: has('students.manage'),
+      manageTeachers: has('teachers.manage'),
+      manageQuestionBank: has('question_bank.manage'),
+      manageExams: has('exams.unified.manage') || has('exams.individual.manage'),
+      omrScan: has('omr.scan'),
+      omrReview: has('omr.review'),
+      essayGrade: has('essay.grade'),
+      resultsApprove: has('results.approve'),
+      resultsPublish: has('results.publish'),
+      viewReports: has('reports.view'),
+      exportReports: has('reports.export'),
+      manageInstitution: has('institution.settings.manage') || has('institution.users.manage'),
+      manageTimetable: has('timetable.manage'),
+      recordAttendance: has('attendance.record'),
+      approveAttendance: has('attendance.approve'),
+      manageHomework: has('homework.manage'),
+      gradeHomework: has('homework.grade'),
+      approveHomework: has('homework.approve'),
+      manageNotes: has('notes.manage'),
+      viewSensitiveNotes: has('notes.view_sensitive'),
+      manageAnnouncements: has('announcements.manage') || has('institution.settings.manage'),
+      manageNotifications: has('notifications.manage'),
+      manageFees: has('fees.manage'),
+      recordFeePayments: has('fees.payments.record'),
+      approveFeePayments: has('fees.payments.approve'),
+      manageResultAccessPolicy: has('results.access_policy.manage'),
+      manageWhatsapp: has('integrations.whatsapp.manage'),
+    );
+  }
+
+  static UserPermissions defaultsForRole(AppRole role) {
+    if (role.isStudentOrGuardian) return readOnlyPortal;
+    if (role.isAdmin) return fullAdmin;
+    final codes = RbacEvaluator.defaultRolePermissionCodes[role.wireValue] ?? const <String>{};
+    return UserPermissions.fromEffectiveCodes(codes);
+  }
 
   factory UserPermissions.fromJsonMap(Map<String, dynamic> map, {required AppRole role}) {
     if (role.isStudentOrGuardian) return readOnlyPortal;
@@ -177,6 +320,21 @@ class UserPermissions {
       viewReports: flag('view_reports', defaults.viewReports),
       exportReports: flag('export_reports', defaults.exportReports),
       manageInstitution: flag('manage_institution', defaults.manageInstitution),
+      manageTimetable: flag('timetable.manage', defaults.manageTimetable),
+      recordAttendance: flag('attendance.record', defaults.recordAttendance),
+      approveAttendance: flag('attendance.approve', defaults.approveAttendance),
+      manageHomework: flag('homework.manage', defaults.manageHomework),
+      gradeHomework: flag('homework.grade', defaults.gradeHomework),
+      approveHomework: flag('homework.approve', defaults.approveHomework),
+      manageNotes: flag('notes.manage', defaults.manageNotes),
+      viewSensitiveNotes: flag('notes.view_sensitive', defaults.viewSensitiveNotes),
+      manageAnnouncements: flag('announcements.manage', defaults.manageAnnouncements),
+      manageNotifications: flag('notifications.manage', defaults.manageNotifications),
+      manageFees: flag('fees.manage', defaults.manageFees),
+      recordFeePayments: flag('fees.payments.record', defaults.recordFeePayments),
+      approveFeePayments: flag('fees.payments.approve', defaults.approveFeePayments),
+      manageResultAccessPolicy: flag('results.access_policy.manage', defaults.manageResultAccessPolicy),
+      manageWhatsapp: flag('integrations.whatsapp.manage', defaults.manageWhatsapp),
     );
   }
 
@@ -206,6 +364,21 @@ class UserPermissions {
         'view_reports': viewReports,
         'export_reports': exportReports,
         'manage_institution': manageInstitution,
+        'timetable.manage': manageTimetable,
+        'attendance.record': recordAttendance,
+        'attendance.approve': approveAttendance,
+        'homework.manage': manageHomework,
+        'homework.grade': gradeHomework,
+        'homework.approve': approveHomework,
+        'notes.manage': manageNotes,
+        'notes.view_sensitive': viewSensitiveNotes,
+        'announcements.manage': manageAnnouncements,
+        'notifications.manage': manageNotifications,
+        'fees.manage': manageFees,
+        'fees.payments.record': recordFeePayments,
+        'fees.payments.approve': approveFeePayments,
+        'results.access_policy.manage': manageResultAccessPolicy,
+        'integrations.whatsapp.manage': manageWhatsapp,
       };
 
   String toJsonString() => jsonEncode(toJson());
@@ -224,6 +397,21 @@ class UserPermissions {
     bool? viewReports,
     bool? exportReports,
     bool? manageInstitution,
+    bool? manageTimetable,
+    bool? recordAttendance,
+    bool? approveAttendance,
+    bool? manageHomework,
+    bool? gradeHomework,
+    bool? approveHomework,
+    bool? manageNotes,
+    bool? viewSensitiveNotes,
+    bool? manageAnnouncements,
+    bool? manageNotifications,
+    bool? manageFees,
+    bool? recordFeePayments,
+    bool? approveFeePayments,
+    bool? manageResultAccessPolicy,
+    bool? manageWhatsapp,
   }) {
     return UserPermissions(
       manageAcademicStructure: manageAcademicStructure ?? this.manageAcademicStructure,
@@ -239,6 +427,21 @@ class UserPermissions {
       viewReports: viewReports ?? this.viewReports,
       exportReports: exportReports ?? this.exportReports,
       manageInstitution: manageInstitution ?? this.manageInstitution,
+      manageTimetable: manageTimetable ?? this.manageTimetable,
+      recordAttendance: recordAttendance ?? this.recordAttendance,
+      approveAttendance: approveAttendance ?? this.approveAttendance,
+      manageHomework: manageHomework ?? this.manageHomework,
+      gradeHomework: gradeHomework ?? this.gradeHomework,
+      approveHomework: approveHomework ?? this.approveHomework,
+      manageNotes: manageNotes ?? this.manageNotes,
+      viewSensitiveNotes: viewSensitiveNotes ?? this.viewSensitiveNotes,
+      manageAnnouncements: manageAnnouncements ?? this.manageAnnouncements,
+      manageNotifications: manageNotifications ?? this.manageNotifications,
+      manageFees: manageFees ?? this.manageFees,
+      recordFeePayments: recordFeePayments ?? this.recordFeePayments,
+      approveFeePayments: approveFeePayments ?? this.approveFeePayments,
+      manageResultAccessPolicy: manageResultAccessPolicy ?? this.manageResultAccessPolicy,
+      manageWhatsapp: manageWhatsapp ?? this.manageWhatsapp,
     );
   }
 }

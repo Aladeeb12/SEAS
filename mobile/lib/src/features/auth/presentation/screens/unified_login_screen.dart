@@ -11,12 +11,15 @@ import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 
-/// Unified Commercial Sign-In Screen for **SEAS OMR**.
+/// Unified Commercial Sign-In Screen for **SEAS OMR** (Stage A + Rapid Pilot).
 ///
-/// - Primary mode: Authenticated **Supabase Auth** Cloud Sign-In for ALL 6 roles
-///   (`platform_admin`, `institution_admin`, `teacher`, `exam_officer`, `student`, `guardian`).
-/// - Secondary mode: Bounded Offline Local Unlock (PBKDF2-HMAC-SHA256) or explicit
-///   first-time offline workspace setup with user-defined strong credentials (ZERO hardcoded `admin/1234`).
+/// Features:
+/// - Cloud SaaS Sign-In for all 15 roles (Platform + Institution + Accountant + Student/Guardian)
+/// - Persistent error banner on auth failure (`RC-2` fixed — screen never unmounts on error)
+/// - Remember Me secure token storage toggle (`RC-5`)
+/// - Forgot Password recovery dialog (`POST /auth/v1/recover`)
+/// - Student & Guardian First-Login Activation flow (Institution Code + Academic/Seating No + Activation Code)
+/// - Bounded Offline Local Unlock (PBKDF2-HMAC-SHA256)
 class UnifiedLoginScreen extends ConsumerStatefulWidget {
   const UnifiedLoginScreen({super.key});
 
@@ -25,7 +28,7 @@ class UnifiedLoginScreen extends ConsumerStatefulWidget {
 }
 
 class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
-  int _authMode = 0; // 0: Cloud SaaS Sign-In (Primary), 1: Local Cached Offline Unlock
+  int _authMode = 0; // 0: Cloud Sign-In, 1: Offline Local Unlock
 
   final TextEditingController _cloudEmailCtrl = TextEditingController();
   final TextEditingController _cloudPassCtrl = TextEditingController();
@@ -35,7 +38,9 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
 
   bool _submitting = false;
   bool _obscurePass = true;
+  bool _rememberMe = true;
   String? _errorMsg;
+  String? _infoMsg;
 
   @override
   void dispose() {
@@ -54,6 +59,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           'يرجى إدخال البريد الإلكتروني وكلمة المرور.',
           'Please enter your official email and password.',
         );
+        _infoMsg = null;
       });
       return;
     }
@@ -61,18 +67,15 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     setState(() {
       _submitting = true;
       _errorMsg = null;
+      _infoMsg = null;
     });
 
     try {
       await ref.read(authSessionProvider.notifier).signInWithCloud(
             email: _cloudEmailCtrl.text.trim(),
             password: _cloudPassCtrl.text,
+            rememberMe: _rememberMe,
           );
-      if (!mounted) return;
-      final authState = ref.read(authSessionProvider);
-      if (authState.hasError) {
-        setState(() => _errorMsg = authState.error.toString().replaceFirst('Exception: ', ''));
-      }
     } catch (e) {
       if (mounted) {
         setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
@@ -90,6 +93,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           'يرجى إدخال اسم المستخدم ورمز الدخول المحلي.',
           'Please enter your cached username and local PIN.',
         );
+        _infoMsg = null;
       });
       return;
     }
@@ -97,18 +101,15 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     setState(() {
       _submitting = true;
       _errorMsg = null;
+      _infoMsg = null;
     });
 
     try {
       await ref.read(authSessionProvider.notifier).signInLocal(
             emailOrUsername: _localUserCtrl.text.trim(),
             pinOrPassword: _localPinCtrl.text,
+            rememberMe: _rememberMe,
           );
-      if (!mounted) return;
-      final authState = ref.read(authSessionProvider);
-      if (authState.hasError) {
-        setState(() => _errorMsg = authState.error.toString().replaceFirst('Exception: ', ''));
-      }
     } catch (e) {
       if (mounted) {
         setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
@@ -116,6 +117,190 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  Future<void> _openForgotPasswordDialog() async {
+    final s = SeasStrings.of(context);
+    final emailCtrl = TextEditingController(text: _cloudEmailCtrl.text.trim());
+    String? err;
+    var busy = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('استعادة كلمة المرور', 'Reset Password')),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  s.t(
+                    'أدخل بريدك الإلكتروني المسجّل وسيتم إرسال رابط إعادة تعيين كلمة المرور عبر سحابة SEAS OMR.',
+                    'Enter your registered email to receive a password reset link.',
+                  ),
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: InputDecoration(labelText: s.emailLabel),
+                ),
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(err!, style: const TextStyle(color: SeasTheme.dangerRed, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setDlg(() {
+                        busy = true;
+                        err = null;
+                      });
+                      try {
+                        await ref
+                            .read(authSessionProvider.notifier)
+                            .sendPasswordResetEmail(email: emailCtrl.text.trim());
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) {
+                          setState(() {
+                            _infoMsg = s.t(
+                              'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني ✓',
+                              'Password reset email sent ✓',
+                            );
+                          });
+                        }
+                      } catch (e) {
+                        setDlg(() {
+                          busy = false;
+                          err = e.toString().replaceFirst('Exception: ', '');
+                        });
+                      }
+                    },
+              child: Text(busy ? '...' : s.t('إرسال الرابط', 'Send Reset Link')),
+            ),
+          ],
+        ),
+      ),
+    );
+    emailCtrl.dispose();
+  }
+
+  Future<void> _openPortalActivationDialog() async {
+    final s = SeasStrings.of(context);
+    final instCodeCtrl = TextEditingController();
+    final acadNumCtrl = TextEditingController();
+    final actCodeCtrl = TextEditingController();
+    final newPassCtrl = TextEditingController();
+    String? err;
+    var busy = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('تفعيل حساب الطالب أو ولي الأمر لأول مرة', 'Activate Student / Guardian Account')),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.t(
+                      'أدخل رمز المؤسسة والرقم الأكاديمي (أو رقم الجلوس) مع رمز التفعيل المؤقت الصادر من المدرسة لتعيين كلمة مرورك الشخصية.',
+                      'Enter your institution code, academic/seating number, and one-time activation code to set your personal password.',
+                    ),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: instCodeCtrl,
+                    decoration: InputDecoration(labelText: s.t('رمز المؤسسة *', 'Institution Code *')),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: acadNumCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.t('الرقم الأكاديمي أو رقم الجلوس *', 'Academic / Seating Number *'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: actCodeCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.t('رمز التفعيل المؤقت من المدرسة *', 'One-Time Activation Code *'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: newPassCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: s.t('كلمة المرور الشخصية الجديدة (8 أحرف+) *', 'New Personal Password (8+ chars) *'),
+                    ),
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: 8),
+                    Text(err!, style: const TextStyle(color: SeasTheme.dangerRed, fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setDlg(() {
+                        busy = true;
+                        err = null;
+                      });
+                      try {
+                        await ref.read(authSessionProvider.notifier).activatePortalAccount(
+                              institutionCode: instCodeCtrl.text.trim(),
+                              academicOrSeatingNumber: acadNumCtrl.text.trim(),
+                              activationCode: actCodeCtrl.text.trim(),
+                              newPassword: newPassCtrl.text,
+                            );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (mounted) {
+                          setState(() {
+                            _infoMsg = s.t(
+                              'تم تفعيل الحساب وتعيين كلمة المرور بنجاح — يمكنك تسجيل الدخول الآن ✓',
+                              'Account activated successfully — you may now sign in ✓',
+                            );
+                          });
+                        }
+                      } catch (e) {
+                        setDlg(() {
+                          busy = false;
+                          err = e.toString().replaceFirst('Exception: ', '');
+                        });
+                      }
+                    },
+              child: Text(busy ? '...' : s.t('تفعيل الحساب', 'Activate Account')),
+            ),
+          ],
+        ),
+      ),
+    );
+    instCodeCtrl.dispose();
+    acadNumCtrl.dispose();
+    actCodeCtrl.dispose();
+    newPassCtrl.dispose();
   }
 
   Future<void> _openInitialOfflineProvisionDialog() async {
@@ -281,7 +466,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 500),
+            constraints: const BoxConstraints(maxWidth: 520),
             child: Card(
               child: Padding(
                 padding: const EdgeInsets.all(26),
@@ -302,8 +487,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                     ),
-                    const SizedBox(height: 20),
-
+                    const SizedBox(height: 18),
                     SegmentedButton<int>(
                       segments: [
                         ButtonSegment<int>(
@@ -321,14 +505,28 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       onSelectionChanged: (sel) => setState(() {
                         _authMode = sel.first;
                         _errorMsg = null;
+                        _infoMsg = null;
                       }),
                     ),
-                    const SizedBox(height: 18),
-
+                    const SizedBox(height: 16),
                     if (_authMode == 0) _buildCloudForm(s, tokens) else _buildOfflineForm(s, tokens),
-
+                    if (_infoMsg != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: tokens.success.withAlpha(24),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: tokens.success),
+                        ),
+                        child: Text(
+                          _infoMsg!,
+                          style: TextStyle(color: tokens.success, fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
                     if (_errorMsg != null) ...[
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.all(11),
                         decoration: BoxDecoration(
@@ -368,8 +566,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           ),
           child: Text(
             s.t(
-              'تسجيل دخول موثّق عبر Supabase Auth لجميع الأدوار: مدير المنصة، مدير المؤسسة، المعلم، مسؤول الاختبارات، الطالب، وولي الأمر.',
-              'Authenticated Supabase Auth sign-in for all 6 roles: Platform Admin, Institution Admin, Teacher, Exam Officer, Student, and Guardian.',
+              'تسجيل دخول موثّق عبر Supabase Auth لجميع الأدوار: الإدارة، المعلمين، المحاسب، المصححين، الطالب، وولي الأمر.',
+              'Authenticated Supabase Auth sign-in for Administration, Teachers, Accountant, Examiners, Students & Guardians.',
             ),
             style: TextStyle(fontSize: 12, color: tokens.textSecondary),
           ),
@@ -397,11 +595,38 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           ),
           onSubmitted: (_) => unawaited(_submitCloudSignIn()),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(s.t('تذكّر جلستي على هذا الجهاز', 'Remember Me'), style: const TextStyle(fontSize: 12.5)),
+                value: _rememberMe,
+                onChanged: (v) => setState(() => _rememberMe = v ?? true),
+              ),
+            ),
+            TextButton(
+              onPressed: _submitting ? null : () => unawaited(_openForgotPasswordDialog()),
+              child: Text(s.t('نسيت كلمة المرور؟', 'Forgot Password?'), style: const TextStyle(fontSize: 12.5)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
         FilledButton.icon(
           onPressed: _submitting ? null : () => unawaited(_submitCloudSignIn()),
           icon: const Icon(Icons.verified_user_outlined),
           label: Text(_submitting ? s.t('جاري التحقق...', 'Verifying...') : s.signInCloud),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: _submitting ? null : () => unawaited(_openPortalActivationDialog()),
+          icon: const Icon(Icons.key_outlined),
+          label: Text(
+            s.t('تفعيل حساب الطالب / ولي الأمر برمز التفعيل', 'Activate Student / Guardian Account'),
+          ),
         ),
       ],
     );

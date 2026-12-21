@@ -32,7 +32,17 @@ abstract interface class AuthGateway {
 
   Future<void> signOut({required String accessToken});
 
+  Future<void> sendPasswordResetEmail({
+    required String email,
+    String? redirectTo,
+  });
+
   Future<Map<String, dynamic>?> fetchUserProfile({
+    required String userId,
+    required String accessToken,
+  });
+
+  Future<Map<String, dynamic>> fetchUserRbac({
     required String userId,
     required String accessToken,
   });

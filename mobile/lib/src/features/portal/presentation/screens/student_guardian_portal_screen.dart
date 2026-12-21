@@ -7,8 +7,10 @@ import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
+import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 import '../../../auth/domain/entities/auth_session.dart';
+import '../../../pilot_ops/domain/entities/pilot_entities.dart';
 import '../../domain/entities/student_guardian_portal_models.dart';
 
 /// Unified, Authenticated, Mobile-First **Student & Guardian** Experience.
@@ -128,8 +130,9 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
                   const SizedBox(height: 14),
                   if (_tabIndex == 0) _buildResultsTab(s, tokens, snap, activeStudent),
                   if (_tabIndex == 1) _buildScheduleTab(s, tokens, snap, activeStudent),
-                  if (_tabIndex == 2) _buildAnnouncementsTab(s, tokens, snap),
-                  if (_tabIndex == 3) _buildProfileTab(s, tokens, snap, activeStudent),
+                  if (_tabIndex == 2) _buildFollowUpTab(s, tokens, activeStudent),
+                  if (_tabIndex == 3) _buildAnnouncementsTab(s, tokens, snap),
+                  if (_tabIndex == 4) _buildProfileTab(s, tokens, snap, activeStudent),
                 ],
               ),
             ),
@@ -146,6 +149,11 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
             icon: const Icon(Icons.calendar_month_outlined),
             selectedIcon: const Icon(Icons.calendar_month),
             label: s.tabSchedules,
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.fact_check_outlined),
+            selectedIcon: const Icon(Icons.fact_check),
+            label: s.t('الحضور والواجبات', 'Follow-Up'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.campaign_outlined),
@@ -435,6 +443,179 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
               trailing: Chip(label: Text('#${item.attemptNumber}')),
             ),
           ),
+      ],
+    );
+  }
+
+  Widget _buildFollowUpTab(
+    SeasStrings s,
+    SeasTokens tokens,
+    PortalStudentProfile? student,
+  ) {
+    if (student == null) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Center(child: Text(s.t('لا يوجد طالب مرتبط بهذا الحساب بعد.', 'No linked student found.'))),
+        ),
+      );
+    }
+    final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
+    final isStudentRole = widget.session.appRole.wireValue == 'student';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. Approved Attendance
+        StreamBuilder<List<AttendanceEntryEntity>>(
+          stream: pilotRepo.watchStudentApprovedAttendance(widget.session.institutionId, student.studentId),
+          builder: (context, attSnap) {
+            final rows = attSnap.data ?? const <AttendanceEntryEntity>[];
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.t('سجل الحضور المعتمد (${rows.length})', 'Approved Attendance (${rows.length})'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                    const SizedBox(height: 8),
+                    if (rows.isEmpty)
+                      Text(s.t('لا توجد سجلات حضور معتمدة بعد.', 'No approved attendance records yet.'),
+                          style: TextStyle(color: tokens.textSecondary))
+                    else
+                      for (final r in rows.take(10))
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('${r.attendanceDateIso} (${r.attendanceMode})'),
+                          trailing: Chip(label: Text(r.status)),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        // 2. Homework Submissions (Never shows unapproved scores)
+        StreamBuilder<List<HomeworkSubmissionEntity>>(
+          stream: pilotRepo.watchStudentHomeworkSubmissions(widget.session.institutionId, student.studentId),
+          builder: (context, hwSnap) {
+            final subs = hwSnap.data ?? const <HomeworkSubmissionEntity>[];
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.t('الواجبات والتمارين (${subs.length})', 'Homework & Exercises (${subs.length})'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                    const SizedBox(height: 8),
+                    if (subs.isEmpty)
+                      Text(s.t('لا توجد واجبات مسجلة حالياً.', 'No homework submissions yet.'),
+                          style: TextStyle(color: tokens.textSecondary))
+                    else
+                      for (final sb in subs)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('${s.t("حالة التسليم", "Completion")}: ${sb.completionStatus}'),
+                          subtitle: Text(
+                            sb.isGradeApproved && sb.awardedScore != null
+                                ? '${s.t("الدرجة المعتمدة", "Approved Score")}: ${sb.awardedScore}'
+                                : s.t('قيد المراجعة والتقييم', 'Pending grading/approval'),
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        // 3. Permitted Notes (admin_only & staff_only strictly hidden!)
+        StreamBuilder<List<StudentNoteEntity>>(
+          stream: pilotRepo.watchStudentNotes(
+            widget.session.institutionId,
+            studentId: student.studentId,
+            guardianOrStudentOnly: true,
+            isStudentRole: isStudentRole,
+          ),
+          builder: (context, notesSnap) {
+            final notes = notesSnap.data ?? const <StudentNoteEntity>[];
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.t('الملاحظات التربوية المصرّح بها (${notes.length})', 'Permitted Notes (${notes.length})'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                    const SizedBox(height: 8),
+                    if (notes.isEmpty)
+                      Text(s.t('لا توجد ملاحظات منشورة حالياً.', 'No published notes yet.'),
+                          style: TextStyle(color: tokens.textSecondary))
+                    else
+                      for (final nt in notes)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(nt.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text(nt.body),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        // 4. User Notifications Inbox
+        StreamBuilder<List<AppNotificationEntity>>(
+          stream: pilotRepo.watchNotifications(widget.session.institutionId, widget.session.userId),
+          builder: (context, nSnap) {
+            final notifs = nSnap.data ?? const <AppNotificationEntity>[];
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.t('الإشعارات والتنبيهات (${notifs.length})', 'Notifications (${notifs.length})'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                    const SizedBox(height: 8),
+                    if (notifs.isEmpty)
+                      Text(s.t('لا توجد تنبيهات جديدة.', 'No notifications yet.'),
+                          style: TextStyle(color: tokens.textSecondary))
+                    else
+                      for (final n in notifs.take(10))
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text(n.body),
+                          trailing: n.isRead
+                              ? null
+                              : TextButton(
+                                  onPressed: () => unawaited(pilotRepo.markNotificationRead(n.id)),
+                                  child: Text(s.t('مقروء', 'Read')),
+                                ),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
       ],
     );
   }

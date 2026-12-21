@@ -35,55 +35,6 @@ class DashboardAndSyncTab extends ConsumerStatefulWidget {
 }
 
 class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
-  final TextEditingController _emailCtrl = TextEditingController();
-  final TextEditingController _passwordCtrl = TextEditingController();
-  bool _signingIn = false;
-  String? _authMessage;
-
-  @override
-  void dispose() {
-    _emailCtrl.dispose();
-    _passwordCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _signInCloud() async {
-    final s = SeasStrings.of(context);
-    if (_emailCtrl.text.trim().isEmpty || _passwordCtrl.text.isEmpty) {
-      setState(() {
-        _authMessage = s.t(
-          'يرجى إدخال البريد الإلكتروني وكلمة المرور لحساب Supabase.',
-          'Please enter your cloud email and password.',
-        );
-      });
-      return;
-    }
-    setState(() {
-      _signingIn = true;
-      _authMessage = null;
-    });
-
-    await ref.read(authSessionProvider.notifier).signInWithCloud(
-          email: _emailCtrl.text.trim(),
-          password: _passwordCtrl.text,
-        );
-
-    if (!mounted) return;
-    final authState = ref.read(authSessionProvider);
-    setState(() {
-      _signingIn = false;
-      if (authState.hasError) {
-        _authMessage = '${s.t("تعذر الاتصال بالسحابة", "Cloud connection failed")}: ${authState.error}';
-      } else {
-        _authMessage = s.t(
-          'تم ربط الحساب السحابي بنجاح — يمكنك المزامنة الآن مع SEAS OMR Cloud ✓',
-          'Cloud account connected — ready to synchronize ✓',
-        );
-        _passwordCtrl.clear();
-      }
-    });
-  }
-
   Future<void> _runSync() async {
     final report = await ref.read(syncControllerProvider.notifier).runSyncNow();
     if (mounted) {
@@ -294,6 +245,30 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                         icon: const Icon(Icons.manage_accounts_outlined),
                         label: Text(s.navUsers),
                       ),
+                    if (p.manageTimetable || p.manageInstitution)
+                      FilledButton.tonalIcon(
+                        onPressed: () => widget.onNavigateKey('timetable'),
+                        icon: const Icon(Icons.calendar_view_week_outlined),
+                        label: Text(s.t('الجدول الدراسي', 'Timetable')),
+                      ),
+                    if (p.recordAttendance || p.approveAttendance)
+                      FilledButton.tonalIcon(
+                        onPressed: () => widget.onNavigateKey('attendance'),
+                        icon: const Icon(Icons.fact_check_outlined),
+                        label: Text(s.t('الحضور والغياب', 'Attendance')),
+                      ),
+                    if (p.manageHomework || p.gradeHomework)
+                      FilledButton.tonalIcon(
+                        onPressed: () => widget.onNavigateKey('homework'),
+                        icon: const Icon(Icons.menu_book_outlined),
+                        label: Text(s.t('الواجبات والتمارين', 'Homework')),
+                      ),
+                    if (p.manageFees || p.recordFeePayments || p.manageResultAccessPolicy)
+                      FilledButton.tonalIcon(
+                        onPressed: () => widget.onNavigateKey('fees'),
+                        icon: const Icon(Icons.payments_outlined),
+                        label: Text(s.t('الرسوم الدراسية', 'Tuition Fees')),
+                      ),
                     if (p.manageInstitution)
                       FilledButton.tonalIcon(
                         onPressed: () => widget.onNavigateKey('announcements'),
@@ -357,33 +332,20 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                     ],
                   ),
                 ] else ...[
-                  TextField(
-                    controller: _emailCtrl,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: InputDecoration(
-                      labelText: s.emailLabel,
-                      prefixIcon: const Icon(Icons.email_outlined),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: tokens.subtleSurface,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      s.t(
+                        'الجلسة الحالية محلية مؤقتة — للربط والمزامنة السحابية الآمنة، سجّل الخروج ثم سجّل الدخول السحابي من شاشة الدخول الموحّدة.',
+                        'Currently running in local cached mode. Sign out and sign in via Cloud Auth to synchronize.',
+                      ),
+                      style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _passwordCtrl,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: s.passwordLabel,
-                      prefixIcon: const Icon(Icons.lock_outline),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: _signingIn ? null : () => unawaited(_signInCloud()),
-                    icon: const Icon(Icons.cloud_done_outlined),
-                    label: Text(_signingIn ? '...' : s.signInCloud),
-                  ),
-                ],
-                if (_authMessage != null) ...[
-                  const SizedBox(height: 10),
-                  Text(_authMessage!, style: const TextStyle(fontSize: 12.5)),
                 ],
                 if (syncState.valueOrNull != null) ...[
                   const SizedBox(height: 10),

@@ -22,6 +22,12 @@ import '../../../auth/presentation/screens/unified_login_screen.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
 import '../../../omr_grading/presentation/screens/sheet_studio_and_omr_lab_screen.dart';
+import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
+import '../../../pilot_ops/presentation/screens/homework_screen.dart';
+import '../../../pilot_ops/presentation/screens/notes_and_notifications_screen.dart';
+import '../../../pilot_ops/presentation/screens/timetable_screen.dart';
+import '../../../pilot_ops/presentation/screens/tuition_fees_and_policy_screen.dart';
+import '../../../pilot_ops/presentation/screens/whatsapp_settings_screen.dart';
 import '../../../portal/presentation/screens/student_guardian_portal_screen.dart';
 import '../../../question_bank/presentation/screens/question_bank_screen.dart';
 import '../../../reports/presentation/screens/reports_screen.dart';
@@ -169,6 +175,72 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               selectedIcon: Icons.assignment_ind,
               builder: () => TeachersAndAssignmentsScreen(institutionId: session.institutionId),
             ),
+          if (p.manageTimetable || p.manageInstitution || session.hasRole('teacher'))
+            _NavItem(
+              keyId: 'timetable',
+              label: s.t('الجدول الدراسي', 'Timetable'),
+              icon: Icons.calendar_view_week_outlined,
+              selectedIcon: Icons.calendar_view_week,
+              builder: () => TimetableScreen(
+                institutionId: session.institutionId,
+                canManage: p.manageTimetable || p.manageInstitution,
+                filterTeacherId: (!p.manageTimetable && session.hasRole('teacher')) ? session.userId : null,
+              ),
+            ),
+          if (p.recordAttendance || p.approveAttendance)
+            _NavItem(
+              keyId: 'attendance',
+              label: s.t('الحضور والغياب', 'Attendance'),
+              icon: Icons.fact_check_outlined,
+              selectedIcon: Icons.fact_check,
+              builder: () => AttendanceScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+                canApprove: p.approveAttendance,
+              ),
+            ),
+          if (p.manageHomework || p.gradeHomework)
+            _NavItem(
+              keyId: 'homework',
+              label: s.t('الواجبات والتمارين', 'Homework'),
+              icon: Icons.menu_book_outlined,
+              selectedIcon: Icons.menu_book,
+              builder: () => HomeworkScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+                canManage: p.manageHomework,
+                canGrade: p.gradeHomework || p.approveHomework,
+              ),
+            ),
+          if (p.manageFees || p.recordFeePayments || p.approveFeePayments || p.manageResultAccessPolicy)
+            _NavItem(
+              keyId: 'fees',
+              label: s.t('الرسوم الدراسية', 'Tuition Fees'),
+              icon: Icons.payments_outlined,
+              selectedIcon: Icons.payments,
+              builder: () => TuitionFeesAndPolicyScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+                isInstitutionOwner: session.hasRole('institution_owner'),
+                canManageFees: p.manageFees,
+                canRecordPayments: p.recordFeePayments,
+                canApprovePayments: p.approveFeePayments,
+                canManageResultPolicy: p.manageResultAccessPolicy,
+              ),
+            ),
+          if (p.manageNotes || p.manageNotifications || p.manageInstitution)
+            _NavItem(
+              keyId: 'notes_notifications',
+              label: s.t('الإشعارات والملاحظات', 'Alerts & Notes'),
+              icon: Icons.notifications_outlined,
+              selectedIcon: Icons.notifications,
+              builder: () => NotesAndNotificationsScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+                canManageNotes: p.manageNotes,
+                canViewSensitiveNotes: p.viewSensitiveNotes,
+              ),
+            ),
           if (p.manageQuestionBank)
             _NavItem(
               keyId: 'qbank',
@@ -240,6 +312,14 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 currentUserId: session.userId,
               ),
             ),
+          if (p.manageWhatsapp || p.manageInstitution)
+            _NavItem(
+              keyId: 'whatsapp',
+              label: s.t('تكامل واتساب', 'WhatsApp API'),
+              icon: Icons.chat_outlined,
+              selectedIcon: Icons.chat,
+              builder: () => WhatsappSettingsScreen(institutionId: session.institutionId),
+            ),
           if (p.manageInstitution)
             _NavItem(
               keyId: 'settings',
@@ -285,6 +365,23 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                   ],
                 ),
                 actions: [
+                  StreamBuilder<int>(
+                    stream: ref
+                        .watch(pilotOperationsRepositoryProvider)
+                        .watchUnreadNotificationsCount(session.institutionId, session.userId),
+                    builder: (context, notifSnap) {
+                      final unread = notifSnap.data ?? 0;
+                      return IconButton(
+                        tooltip: s.t('مركز الإشعارات', 'Notification Center'),
+                        onPressed: () => setState(() => _activeTabKey = 'notes_notifications'),
+                        icon: Badge(
+                          isLabelVisible: unread > 0,
+                          label: Text('$unread'),
+                          child: const Icon(Icons.notifications_outlined),
+                        ),
+                      );
+                    },
+                  ),
                   IconButton(
                     tooltip: s.switchLanguage,
                     onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),

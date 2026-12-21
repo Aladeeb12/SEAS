@@ -134,6 +134,28 @@ class SupabaseBackendAdapter
   }
 
   @override
+  Future<void> sendPasswordResetEmail({
+    required String email,
+    String? redirectTo,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/auth/v1/recover');
+    final payload = <String, dynamic>{
+      'email': email.trim(),
+      if (redirectTo != null && redirectTo.isNotEmpty) 'redirect_to': redirectTo,
+    };
+    final res = await _httpClient
+        .post(uri, headers: _headers(), body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final body = _decodeJsonMap(res.bodyBytes);
+      throw Exception(
+        (body['error_description'] ?? body['msg'] ?? body['message'] ?? 'تعذر إرسال رابط استعادة كلمة المرور')
+            .toString(),
+      );
+    }
+  }
+
+  @override
   Future<Map<String, dynamic>?> fetchUserProfile({
     required String userId,
     required String accessToken,
@@ -143,10 +165,37 @@ class SupabaseBackendAdapter
       accessToken: accessToken,
       filters: <String, String>{'id': 'eq.$userId'},
       select:
-          'id,institution_id,full_name,email_or_username,role,permissions,preferred_locale,is_active,institutions(id,code,name,institution_type,logo_base64,primary_color,secondary_color,accent_color,default_locale,subscription_status)',
+          'id,institution_id,user_scope,full_name,email_or_username,role,permissions,preferred_locale,is_active,must_change_password,institutions(id,code,name,institution_type,logo_base64,primary_color,secondary_color,accent_color,default_locale,subscription_status)',
       limit: 1,
     );
     return rows.isEmpty ? null : rows.first;
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchUserRbac({
+    required String userId,
+    required String accessToken,
+  }) async {
+    try {
+      final roleRows = await selectRows(
+        table: 'user_roles',
+        accessToken: accessToken,
+        filters: <String, String>{'user_id': 'eq.$userId', 'is_active': 'eq.true'},
+        select: 'role_code,role_scope,institution_id',
+      );
+      final overrideRows = await selectRows(
+        table: 'user_permission_overrides',
+        accessToken: accessToken,
+        filters: <String, String>{'user_id': 'eq.$userId'},
+        select: 'permission_code,effect,permission_scope,institution_id',
+      );
+      return <String, dynamic>{
+        'roles': roleRows,
+        'overrides': overrideRows,
+      };
+    } catch (_) {
+      return const <String, dynamic>{'roles': <dynamic>[], 'overrides': <dynamic>[]};
+    }
   }
 
   // --------------------------------------------------------------------------

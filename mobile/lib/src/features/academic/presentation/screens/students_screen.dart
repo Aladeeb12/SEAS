@@ -59,8 +59,13 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     final nameCtrl = TextEditingController(text: existing?.fullName ?? '');
     final sectionCtrl = TextEditingController(text: existing?.classSection ?? '');
     final phoneCtrl = TextEditingController(text: existing?.guardianPhone ?? '');
+    final guardianNameCtrl = TextEditingController();
+    final guardianEmailCtrl = TextEditingController();
+    var guardianRelation = 'father';
+    var autoLinkGuardian = existing == null;
     String? selectedUnitId = existing?.academicUnitId;
     var status = existing?.enrollmentStatus ?? 'active';
+    String? linkFeedback;
 
     final saved = await showDialog<bool>(
       context: context,
@@ -127,9 +132,59 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   const SizedBox(height: 10),
                   TextField(
                     controller: phoneCtrl,
-                    decoration: InputDecoration(labelText: s.t('رقم جوال ولي الأمر', 'Guardian Phone')),
+                    decoration: InputDecoration(
+                      labelText: s.t('رقم جوال ولي الأمر (يطابق تلقائياً دون تكرار)', 'Guardian Phone (auto-matches existing)'),
+                    ),
                     keyboardType: TextInputType.phone,
                   ),
+                  if (existing == null) ...[
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        s.t('ربط تلقائي بولي الأمر (Linked Account)', 'Auto-Link Guardian Account'),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        s.t('يبحث بالجوال/البريد لعدم تكرار ولي الأمر أو ينشئ حساباً مرتبطاً.',
+                            'Matches existing guardian by phone/email without duplication.'),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      value: autoLinkGuardian,
+                      onChanged: (v) => setDialogState(() => autoLinkGuardian = v),
+                    ),
+                    if (autoLinkGuardian) ...[
+                      TextField(
+                        controller: guardianNameCtrl,
+                        decoration: InputDecoration(
+                          labelText: s.t('اسم ولي الأمر (مطلوب عند الإنشاء لأول مرة)', 'Guardian Full Name'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: guardianEmailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: InputDecoration(
+                          labelText: s.t('بريد ولي الأمر الإلكتروني (اختياري)', 'Guardian Email (optional)'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        value: guardianRelation,
+                        decoration: InputDecoration(labelText: s.t('صلة القرابة', 'Relationship')),
+                        items: [
+                          DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'))),
+                          DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'))),
+                          DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'))),
+                          DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Legal Guardian'))),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setDialogState(() => guardianRelation = v);
+                        },
+                      ),
+                    ],
+                  ],
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
                     value: status,
@@ -153,7 +208,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
             FilledButton(
               onPressed: () async {
                 if (codeCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) return;
-                await ref.read(studentRepositoryProvider).upsertStudent(
+                final savedStudent = await ref.read(studentRepositoryProvider).upsertStudent(
                       id: existing?.id,
                       institutionId: widget.institutionId,
                       academicUnitId: selectedUnitId,
@@ -164,6 +219,27 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       guardianPhone: phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
                       enrollmentStatus: status,
                     );
+                if (existing == null &&
+                    autoLinkGuardian &&
+                    (phoneCtrl.text.trim().isNotEmpty ||
+                        guardianEmailCtrl.text.trim().isNotEmpty ||
+                        guardianNameCtrl.text.trim().isNotEmpty)) {
+                  final res = await ref.read(pilotOperationsRepositoryProvider).findOrCreateGuardianAndLink(
+                        institutionId: widget.institutionId,
+                        studentId: savedStudent.id,
+                        guardianFullName: guardianNameCtrl.text.trim().isEmpty
+                            ? 'ولي أمر ${nameCtrl.text.trim()}'
+                            : guardianNameCtrl.text.trim(),
+                        guardianPhone: phoneCtrl.text.trim(),
+                        guardianEmail: guardianEmailCtrl.text.trim(),
+                        relationshipType: guardianRelation,
+                      );
+                  linkFeedback = res.reused
+                      ? s.t('تم حفظ الطالب وربطه بولي الأمر المسجل مسبقاً دون تكرار ✓',
+                          'Student saved & auto-linked to existing guardian without duplicate ✓')
+                      : s.t('تم حفظ الطالب وإنشاء وربط ولي الأمر الجديد ✓',
+                          'Student saved & new guardian linked ✓');
+                }
                 if (ctx.mounted) Navigator.of(ctx).pop(true);
               },
               child: Text(s.save),
@@ -178,10 +254,16 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     nameCtrl.dispose();
     sectionCtrl.dispose();
     phoneCtrl.dispose();
+    guardianNameCtrl.dispose();
+    guardianEmailCtrl.dispose();
 
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(s.t('تم حفظ بيانات الطالب بنجاح ✓', 'Student record saved ✓'))),
+        SnackBar(
+          content: Text(
+            linkFeedback ?? s.t('تم حفظ بيانات الطالب بنجاح ✓', 'Student record saved ✓'),
+          ),
+        ),
       );
     }
   }

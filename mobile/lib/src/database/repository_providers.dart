@@ -12,6 +12,8 @@ import '../features/exams/data/repositories/drift_exam_repository.dart';
 import '../features/exams/domain/repositories/exam_repository.dart';
 import '../features/omr_grading/data/repositories/drift_submission_repository.dart';
 import '../features/omr_grading/domain/repositories/submission_repository.dart';
+import '../features/pilot_ops/data/repositories/drift_pilot_operations_repository.dart';
+import '../features/pilot_ops/domain/repositories/pilot_operations_repository.dart';
 import '../features/question_bank/data/repositories/drift_question_bank_repository.dart';
 import '../features/question_bank/domain/repositories/question_bank_repository.dart';
 import '../infrastructure/backends/supabase/supabase_backend_adapter.dart';
@@ -50,4 +52,8 @@ final examRepositoryProvider = Provider<ExamRepository>((ref) {
 
 final submissionRepositoryProvider = Provider<SubmissionRepository>((ref) {
   return DriftSubmissionRepository(ref.watch(appDatabaseProvider));
+});
+
+final pilotOperationsRepositoryProvider = Provider<PilotOperationsRepository>((ref) {
+  return DriftPilotOperationsRepository(ref.watch(appDatabaseProvider));
 });

@@ -102,7 +102,7 @@ void main() {
         userRepo: userRepo,
       );
 
-      expect(session.appRole, AppRole.institutionAdmin);
+      expect(session.appRole, AppRole.institutionOwner);
       expect(session.permissions.resultsPublish, isTrue);
 
       final restored = await authService.loadSavedSession(studentRepo: studentRepo);
@@ -113,16 +113,28 @@ void main() {
       expect(await authService.loadSavedSession(studentRepo: studentRepo), isNull);
     });
 
-    test('enforces exact 6 commercial roles, separated OMR/publish permissions, and immutable Student/Guardian read-only', () async {
-      expect(AppRole.values.length, 6);
-      expect(AppRole.fromWire('exam_officer'), AppRole.examOfficer);
+    test('enforces canonical 15 commercial roles, separated OMR/review/publish/finance permissions, and immutable Student/Guardian read-only', () async {
+      expect(AppRole.values.length, 15);
+      expect(AppRole.fromWire('exam_officer'), AppRole.omrOperator);
       expect(AppRole.fromWire('institution_admin'), AppRole.institutionAdmin);
+      expect(AppRole.fromWire('accountant'), AppRole.accountant);
 
-      final officerDefaults = UserPermissions.defaultsForRole(AppRole.examOfficer);
-      expect(officerDefaults.omrScan, isTrue);
-      expect(officerDefaults.omrReview, isTrue);
-      expect(officerDefaults.resultsApprove, isFalse);
-      expect(officerDefaults.resultsPublish, isFalse);
+      final operatorDefaults = UserPermissions.defaultsForRole(AppRole.omrOperator);
+      expect(operatorDefaults.omrScan, isTrue);
+      expect(operatorDefaults.omrReview, isFalse);
+      expect(operatorDefaults.resultsApprove, isFalse);
+      expect(operatorDefaults.resultsPublish, isFalse);
+
+      final reviewerDefaults = UserPermissions.defaultsForRole(AppRole.answerReviewer);
+      expect(reviewerDefaults.omrReview, isTrue);
+      expect(reviewerDefaults.omrScan, isFalse);
+      expect(reviewerDefaults.resultsPublish, isFalse);
+
+      final accountantDefaults = UserPermissions.defaultsForRole(AppRole.accountant);
+      expect(accountantDefaults.manageFees, isTrue);
+      expect(accountantDefaults.recordFeePayments, isTrue);
+      expect(accountantDefaults.resultsApprove, isFalse);
+      expect(accountantDefaults.manageResultAccessPolicy, isFalse);
 
       // Forged JSON permissions on Student or Guardian MUST still collapse to readOnlyPortal
       final forgedStudent = UserPermissions.fromJsonMap(

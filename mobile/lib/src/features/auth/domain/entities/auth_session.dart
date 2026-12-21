@@ -2,11 +2,12 @@ import 'rbac_permissions.dart';
 
 /// Pure domain entity representing the active authenticated **SEAS OMR** session.
 ///
-/// Supports all 6 commercial roles (`platform_admin`, `institution_admin`,
-/// `teacher`, `exam_officer`, `student`, `guardian`).
-/// Tokens are persisted EXCLUSIVELY in OS Secure Storage (`S1` remediation).
+/// Supports multi-role RBAC across all 15 commercial roles (`4 Platform` + `11 Institution`
+/// including `accountant`, `student`, `guardian`), Single-Tenant-Per-Account binding,
+/// Remember Me persistence policy, and forced password change state.
 class AuthSession {
   final String userId;
+  final String userScope; // 'platform' | 'institution'
   final String institutionId;
   final String institutionCode;
   final String institutionName;
@@ -14,6 +15,8 @@ class AuthSession {
   final String fullName;
   final String email;
   final String role;
+  final List<String> activeRoles;
+  final Set<String> effectivePermissions;
   final UserPermissions permissions;
   final String? linkedStudentId;
   final String? linkedAcademicNumber;
@@ -21,9 +24,12 @@ class AuthSession {
   final String? refreshToken;
   final DateTime? expiresAtUtc;
   final bool isOfflineMode;
+  final bool mustChangePassword;
+  final bool rememberMe;
 
   AuthSession({
     required this.userId,
+    this.userScope = 'institution',
     required this.institutionId,
     required this.institutionCode,
     required this.institutionName,
@@ -31,6 +37,8 @@ class AuthSession {
     required this.fullName,
     required this.email,
     required this.role,
+    List<String>? activeRoles,
+    Set<String>? effectivePermissions,
     UserPermissions? permissions,
     this.linkedStudentId,
     this.linkedAcademicNumber,
@@ -38,15 +46,36 @@ class AuthSession {
     this.refreshToken,
     this.expiresAtUtc,
     this.isOfflineMode = false,
-  }) : permissions = permissions ?? UserPermissions.defaultsForRole(AppRole.fromWire(role));
+    this.mustChangePassword = false,
+    this.rememberMe = true,
+  })  : activeRoles = activeRoles ?? <String>[role],
+        effectivePermissions = effectivePermissions ??
+            RbacEvaluator.computeEffectivePermissions(activeRoles: activeRoles ?? <String>[role]),
+        permissions = permissions ??
+            (effectivePermissions != null && effectivePermissions.isNotEmpty
+                ? UserPermissions.fromEffectiveCodes(effectivePermissions)
+                : UserPermissions.defaultsForRole(AppRole.fromWire(role)));
 
   AppRole get appRole => AppRole.fromWire(role);
 
-  bool get isStudentOrGuardian => appRole.isStudentOrGuardian;
+  bool get isPlatformScope => userScope == 'platform' || appRole.isPlatformRole;
 
-  bool get isPlatformAdmin => appRole.isPlatformAdmin;
+  bool get isStudentOrGuardian => appRole.isStudentOrGuardian && activeRoles.every(
+        (r) => r == 'student' || r == 'guardian',
+      );
 
-  bool get isAdmin => appRole.isAdmin;
+  bool get isPlatformAdmin =>
+      activeRoles.contains('platform_super_admin') || appRole.isPlatformAdmin;
+
+  bool get isAdmin =>
+      isPlatformAdmin ||
+      activeRoles.contains('institution_owner') ||
+      activeRoles.contains('institution_admin') ||
+      appRole.isAdmin;
+
+  bool hasRole(String roleCode) => activeRoles.contains(roleCode) || role == roleCode;
+
+  bool hasPermission(String permissionCode) => effectivePermissions.contains(permissionCode);
 
   bool get hasCloudToken =>
       !isOfflineMode && accessToken != null && accessToken!.trim().isNotEmpty;
@@ -58,6 +87,7 @@ class AuthSession {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'user_id': userId,
+        'user_scope': userScope,
         'institution_id': institutionId,
         'institution_code': institutionCode,
         'institution_name': institutionName,
@@ -65,6 +95,8 @@ class AuthSession {
         'full_name': fullName,
         'email': email,
         'role': role,
+        'active_roles': activeRoles,
+        'effective_permissions': effectivePermissions.toList(),
         'permissions': permissions.toJson(),
         'linked_student_id': linkedStudentId,
         'linked_academic_number': linkedAcademicNumber,
@@ -72,18 +104,30 @@ class AuthSession {
         'refresh_token': refreshToken,
         'expires_at_utc': expiresAtUtc?.toUtc().toIso8601String(),
         'is_offline_mode': isOfflineMode,
+        'must_change_password': mustChangePassword,
+        'remember_me': rememberMe,
       };
 
   factory AuthSession.fromJson(Map<String, dynamic> json) {
     final roleStr = (json['role'] as String?) ?? AppRole.teacher.wireValue;
     final parsedRole = AppRole.fromWire(roleStr);
+    final rawRoles = (json['active_roles'] as List<dynamic>?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        <String>[parsedRole.wireValue];
+    final rawEffective = (json['effective_permissions'] as List<dynamic>?)
+        ?.map((e) => e.toString())
+        .toSet();
     final rawPerms = json['permissions'];
     final perms = rawPerms is Map<String, dynamic>
         ? UserPermissions.fromJsonMap(rawPerms, role: parsedRole)
-        : UserPermissions.defaultsForRole(parsedRole);
+        : (rawEffective != null
+            ? UserPermissions.fromEffectiveCodes(rawEffective)
+            : UserPermissions.defaultsForRole(parsedRole));
 
     return AuthSession(
       userId: json['user_id'] as String,
+      userScope: (json['user_scope'] as String?) ?? parsedRole.scope,
       institutionId: (json['institution_id'] as String?) ?? '',
       institutionCode: (json['institution_code'] as String?) ?? 'seas',
       institutionName: (json['institution_name'] as String?) ?? 'SEAS OMR',
@@ -91,6 +135,8 @@ class AuthSession {
       fullName: (json['full_name'] as String?) ?? '',
       email: (json['email'] as String?) ?? '',
       role: parsedRole.wireValue,
+      activeRoles: rawRoles,
+      effectivePermissions: rawEffective,
       permissions: perms,
       linkedStudentId: json['linked_student_id'] as String?,
       linkedAcademicNumber: json['linked_academic_number'] as String?,
@@ -100,10 +146,13 @@ class AuthSession {
           ? DateTime.tryParse(json['expires_at_utc'] as String)?.toUtc()
           : null,
       isOfflineMode: (json['is_offline_mode'] as bool?) ?? false,
+      mustChangePassword: (json['must_change_password'] as bool?) ?? false,
+      rememberMe: (json['remember_me'] as bool?) ?? true,
     );
   }
 
   AuthSession copyWith({
+    String? userScope,
     String? accessToken,
     String? refreshToken,
     DateTime? expiresAtUtc,
@@ -114,20 +163,26 @@ class AuthSession {
     String? institutionType,
     String? fullName,
     String? role,
+    List<String>? activeRoles,
+    Set<String>? effectivePermissions,
     UserPermissions? permissions,
     String? linkedStudentId,
     String? linkedAcademicNumber,
+    bool? mustChangePassword,
+    bool? rememberMe,
   }) {
-    final nextRole = role ?? this.role;
     return AuthSession(
       userId: userId,
+      userScope: userScope ?? this.userScope,
       institutionId: institutionId ?? this.institutionId,
       institutionCode: institutionCode ?? this.institutionCode,
       institutionName: institutionName ?? this.institutionName,
       institutionType: institutionType ?? this.institutionType,
       fullName: fullName ?? this.fullName,
       email: email,
-      role: nextRole,
+      role: role ?? this.role,
+      activeRoles: activeRoles ?? this.activeRoles,
+      effectivePermissions: effectivePermissions ?? this.effectivePermissions,
       permissions: permissions ?? this.permissions,
       linkedStudentId: linkedStudentId ?? this.linkedStudentId,
       linkedAcademicNumber: linkedAcademicNumber ?? this.linkedAcademicNumber,
@@ -135,6 +190,8 @@ class AuthSession {
       refreshToken: refreshToken ?? this.refreshToken,
       expiresAtUtc: expiresAtUtc ?? this.expiresAtUtc,
       isOfflineMode: isOfflineMode ?? this.isOfflineMode,
+      mustChangePassword: mustChangePassword ?? this.mustChangePassword,
+      rememberMe: rememberMe ?? this.rememberMe,
     );
   }
 }

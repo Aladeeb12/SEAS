@@ -13,19 +13,18 @@ import '../domain/entities/rbac_permissions.dart';
 import '../domain/entities/user_account_entity.dart';
 import '../domain/repositories/user_management_repository.dart';
 
-/// Authenticated Session Manager implementing Phase 2 Rev 5 security invariants:
-/// - `S1`: Persists JWT tokens and session state ONLY inside [SecureTokenStore]
-///   (Windows DPAPI / Android Keystore), NEVER in `SharedPreferences`.
-/// - `S2`: Authenticates ALL 6 roles (including Students & Guardians) via [AuthGateway]
-///   (Supabase Auth JWT) — ZERO unauthenticated `anon` portal access.
-/// - `S3`: Eliminates hardcoded `admin/1234` credentials; local offline unlock uses
-///   salted PBKDF2-HMAC-SHA256 verification against explicitly provisioned local accounts.
+/// Authenticated Session Manager implementing Stage A + Pilot security invariants:
+/// - `RC-2`: Never unmounts login UI during submission errors.
+/// - `RC-3`: Strictly Fail-Closed when `public.users` profile is missing or inactive.
+/// - `RC-4`: Single-flight JWT refresh lock + automatic startup refresh.
+/// - `RC-5`: Remember Me persistence policy + Forgot Password + Portal Activation.
 class SupabaseAuthService {
   static const String _secureSessionKey = 'seas_omr_v4_secure_session';
   static const Uuid _uuid = Uuid();
 
   final BackendGateway _backend;
   final SecureTokenStore _tokenStore;
+  Future<AuthSession>? _activeRefreshFuture;
 
   SupabaseAuthService({
     BackendGateway? backend,
@@ -41,8 +40,8 @@ class SupabaseAuthService {
             ).asBackendGateway(),
         _tokenStore = tokenStore ?? const OsSecureTokenStore();
 
-  /// Restores a previously authenticated session from OS-encrypted [SecureTokenStore].
-  /// Returns `null` on fresh launch so [UnifiedLoginScreen] is displayed cleanly.
+  /// Restores a previously authenticated session from OS-encrypted [SecureTokenStore]
+  /// and transparently refreshes expired Cloud JWTs on startup (`RC-4` fix).
   Future<AuthSession?> loadSavedSession({
     required StudentRepository studentRepo,
   }) async {
@@ -50,7 +49,10 @@ class SupabaseAuthService {
     if (raw == null || raw.isEmpty) return null;
 
     try {
-      final session = AuthSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      var session = AuthSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      if (session.hasCloudToken && session.isTokenExpired) {
+        session = await refreshIfNeeded(session);
+      }
       if (!session.isStudentOrGuardian && session.institutionId.isNotEmpty) {
         final inst = await studentRepo.watchInstitution(session.institutionId).first;
         if (inst != null) {
@@ -68,6 +70,10 @@ class SupabaseAuthService {
   }
 
   Future<void> saveSession(AuthSession session) async {
+    if (!session.rememberMe) {
+      await _tokenStore.delete(_secureSessionKey);
+      return;
+    }
     await _tokenStore.write(_secureSessionKey, jsonEncode(session.toJson()));
   }
 
@@ -78,8 +84,35 @@ class SupabaseAuthService {
     await _tokenStore.delete(_secureSessionKey);
   }
 
-  /// Explicit initial offline workspace provisioning (requires user-chosen strong PIN >= 6 chars).
-  /// Replaces insecure hardcoded `admin/1234` auto-seeding (`S3` fix).
+  Future<void> sendPasswordResetEmail({required String email}) async {
+    if (email.trim().isEmpty || !email.contains('@')) {
+      throw Exception('يرجى إدخال بريد إلكتروني صحيح لاستعادة كلمة المرور.');
+    }
+    await _backend.auth.sendPasswordResetEmail(email: email.trim());
+  }
+
+  /// Activates a Student or Guardian account via the anti-enumeration Edge Function.
+  Future<Map<String, dynamic>> activatePortalAccount({
+    required String institutionCode,
+    required String academicOrSeatingNumber,
+    required String activationCode,
+    required String newPassword,
+  }) async {
+    if (newPassword.length < 8) {
+      throw Exception('يجب أن لا تقل كلمة المرور الجديدة عن 8 أحرف.');
+    }
+    return _backend.workflows.invokeWorkflow(
+      workflowName: 'portal-activate-account',
+      payload: <String, dynamic>{
+        'institution_code': institutionCode.trim().toLowerCase(),
+        'academic_or_seating_number': academicOrSeatingNumber.trim(),
+        'activation_code': activationCode.trim().toUpperCase(),
+        'new_password': newPassword,
+      },
+      accessToken: SupabaseEnvConfig.publishableKey,
+    );
+  }
+
   Future<AuthSession> provisionInitialLocalAdmin({
     required String institutionName,
     required String institutionCode,
@@ -106,7 +139,7 @@ class SupabaseAuthService {
       institutionId: inst.id,
       fullName: adminFullName.trim(),
       emailOrUsername: adminEmail.trim(),
-      role: AppRole.institutionAdmin,
+      role: AppRole.institutionOwner,
       permissions: UserPermissions.fullAdmin,
       newLocalPin: strongPin.trim(),
       isActive: true,
@@ -114,6 +147,7 @@ class SupabaseAuthService {
 
     final session = AuthSession(
       userId: user.id,
+      userScope: 'institution',
       institutionId: inst.id,
       institutionCode: inst.code,
       institutionName: inst.name,
@@ -121,19 +155,21 @@ class SupabaseAuthService {
       fullName: user.fullName,
       email: user.emailOrUsername,
       role: user.role.wireValue,
+      activeRoles: <String>[user.role.wireValue],
       permissions: user.permissions,
       isOfflineMode: true,
+      rememberMe: true,
     );
     await saveSession(session);
     return session;
   }
 
-  /// Unlocks a previously provisioned local offline account using PBKDF2-HMAC-SHA256.
   Future<AuthSession> signInLocalAccount({
     required String emailOrUsername,
     required String pinOrPassword,
     required StudentRepository studentRepo,
     required UserManagementRepository userRepo,
+    bool rememberMe = true,
   }) async {
     final UserAccountEntity? user = await userRepo.authenticateLocal(
       emailOrUsername: emailOrUsername,
@@ -146,6 +182,7 @@ class SupabaseAuthService {
     final inst = await studentRepo.watchInstitution(user.institutionId).first;
     final session = AuthSession(
       userId: user.id,
+      userScope: user.role.scope,
       institutionId: user.institutionId,
       institutionCode: inst?.code ?? 'seas',
       institutionName: inst?.name ?? 'SEAS OMR',
@@ -153,20 +190,22 @@ class SupabaseAuthService {
       fullName: user.fullName,
       email: user.emailOrUsername,
       role: user.role.wireValue,
+      activeRoles: <String>[user.role.wireValue],
       permissions: user.permissions,
       linkedStudentId: user.linkedStudentId,
       isOfflineMode: true,
+      rememberMe: rememberMe,
     );
     await saveSession(session);
     return session;
   }
 
-  /// Primary Cloud SaaS Sign-In for ALL 6 Roles (Platform Admin, Institution Admin,
-  /// Teacher, Exam Officer, Student, and Guardian) via [AuthGateway] (Supabase Auth JWT).
+  /// Primary Cloud SaaS Sign-In (Fail-Closed on missing profile + Multi-Role RBAC loading).
   Future<AuthSession> signInWithCloud({
     required String email,
     required String password,
     required StudentRepository studentRepo,
+    bool rememberMe = true,
     AuthSession? fallbackLocalSession,
   }) async {
     final tokens = await _backend.auth.signInWithEmailPassword(
@@ -179,40 +218,76 @@ class SupabaseAuthService {
       accessToken: tokens.accessToken,
     );
 
-    var instId = fallbackLocalSession?.institutionId ?? '';
-    var instName = fallbackLocalSession?.institutionName ?? 'SEAS OMR';
-    var instCode = fallbackLocalSession?.institutionCode ?? 'seas';
-    var instType = fallbackLocalSession?.institutionType ?? 'SCHOOL';
-    String? logoBase64;
-    var fullName = email.split('@').first;
-    var roleWire = AppRole.teacher.wireValue;
-    Map<String, dynamic> rawPerms = const <String, dynamic>{};
-
-    if (profile != null) {
-      if (profile['is_active'] == false) {
-        await _backend.auth.signOut(accessToken: tokens.accessToken);
-        throw Exception('هذا الحساب موقوف حالياً من قِبل إدارة المؤسسة.');
-      }
-      instId = (profile['institution_id'] as String?) ?? instId;
-      fullName = (profile['full_name'] as String?) ?? fullName;
-      roleWire = (profile['role'] as String?) ?? roleWire;
-      if (profile['permissions'] is Map<String, dynamic>) {
-        rawPerms = profile['permissions'] as Map<String, dynamic>;
-      }
-      final instMap = profile['institutions'] as Map<String, dynamic>?;
-      if (instMap != null) {
-        instCode = (instMap['code'] as String?) ?? instCode;
-        instName = (instMap['name'] as String?) ?? instName;
-        instType = (instMap['institution_type'] as String?) ?? instType;
-        logoBase64 = instMap['logo_base64'] as String?;
-      }
+    // RC-3 Fail-Closed Fix: NEVER synthesize a fallback teacher session if profile is missing!
+    if (profile == null) {
+      await _backend.auth.signOut(accessToken: tokens.accessToken);
+      throw Exception(
+        'لم يتم العثور على ملف المستخدم في قاعدة بيانات المؤسسة. تواصل مع مدير النظام لإكمال تفعيل الحساب.',
+      );
     }
 
-    final parsedRole = AppRole.fromWire(roleWire);
+    if (profile['is_active'] == false) {
+      await _backend.auth.signOut(accessToken: tokens.accessToken);
+      throw Exception('هذا الحساب موقوف حالياً من قِبل إدارة المؤسسة.');
+    }
+
+    final userScope = (profile['user_scope'] as String?) ?? 'institution';
+    final instId = (profile['institution_id'] as String?) ?? '';
+    final fullName = (profile['full_name'] as String?) ?? email.split('@').first;
+    final primaryRoleWire = (profile['role'] as String?) ?? AppRole.teacher.wireValue;
+    final mustChangePassword = (profile['must_change_password'] as bool?) ?? false;
+
+    var instCode = 'seas';
+    var instName = 'SEAS OMR';
+    var instType = 'SCHOOL';
+    String? logoBase64;
+    final instMap = profile['institutions'] as Map<String, dynamic>?;
+    if (instMap != null) {
+      instCode = (instMap['code'] as String?) ?? instCode;
+      instName = (instMap['name'] as String?) ?? instName;
+      instType = (instMap['institution_type'] as String?) ?? instType;
+      logoBase64 = instMap['logo_base64'] as String?;
+    }
+
+    // Load authoritative Multi-Role RBAC assignments & overrides from Stage A tables
+    final rbacBundle = await _backend.auth.fetchUserRbac(
+      userId: tokens.userId,
+      accessToken: tokens.accessToken,
+    );
+    final roleRows = (rbacBundle['roles'] as List<dynamic>?) ?? const <dynamic>[];
+    final overrideRows = (rbacBundle['overrides'] as List<dynamic>?) ?? const <dynamic>[];
+
+    final activeRoles = roleRows
+        .map((r) => (r as Map<String, dynamic>)['role_code']?.toString() ?? '')
+        .where((c) => c.isNotEmpty)
+        .toList();
+    if (activeRoles.isEmpty && primaryRoleWire.isNotEmpty) {
+      activeRoles.add(primaryRoleWire);
+    }
+
+    final allowOverrides = <String>[];
+    final denyOverrides = <String>[];
+    for (final ov in overrideRows) {
+      final m = ov as Map<String, dynamic>;
+      final code = m['permission_code']?.toString() ?? '';
+      final effect = m['effect']?.toString() ?? '';
+      if (code.isEmpty) continue;
+      if (effect == 'allow') allowOverrides.add(code);
+      if (effect == 'deny') denyOverrides.add(code);
+    }
+
+    final effectiveCodes = RbacEvaluator.computeEffectivePermissions(
+      activeRoles: activeRoles,
+      allowOverrides: allowOverrides,
+      denyOverrides: denyOverrides,
+    );
+    final parsedRole = AppRole.fromWire(activeRoles.first);
+    final resolvedPerms = parsedRole.isStudentOrGuardian
+        ? UserPermissions.readOnlyPortal
+        : UserPermissions.fromEffectiveCodes(effectiveCodes);
+
     String? linkedStudentId;
     String? linkedAcademicNumber;
-
-    // For authenticated Student role, resolve their own linked student record via RLS-protected query
     if (parsedRole == AppRole.student) {
       final studentRows = await _backend.data.selectRows(
         table: 'students',
@@ -227,7 +302,6 @@ class SupabaseAuthService {
       }
     }
 
-    // Cache institution profile locally for staff offline workflows
     if (parsedRole.isStaff && instId.isNotEmpty) {
       await studentRepo.upsertInstitution(
         id: instId,
@@ -240,6 +314,7 @@ class SupabaseAuthService {
 
     final session = AuthSession(
       userId: tokens.userId,
+      userScope: userScope,
       institutionId: instId,
       institutionCode: instCode,
       institutionName: instName,
@@ -247,25 +322,37 @@ class SupabaseAuthService {
       fullName: fullName,
       email: tokens.email,
       role: parsedRole.wireValue,
-      permissions: UserPermissions.fromJsonMap(rawPerms, role: parsedRole),
+      activeRoles: activeRoles,
+      effectivePermissions: effectiveCodes,
+      permissions: resolvedPerms,
       linkedStudentId: linkedStudentId,
       linkedAcademicNumber: linkedAcademicNumber,
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       expiresAtUtc: tokens.expiresAtUtc,
       isOfflineMode: false,
+      mustChangePassword: mustChangePassword,
+      rememberMe: rememberMe,
     );
 
     await saveSession(session);
     return session;
   }
 
-  /// Refreshes an expired cloud access token transparently via [AuthGateway].
-  Future<AuthSession> refreshIfNeeded(AuthSession session) async {
+  /// Single-flight JWT refresh (`RC-4` fix) preventing concurrent refresh token races.
+  Future<AuthSession> refreshIfNeeded(AuthSession session) {
     if (!session.hasCloudToken || !session.isTokenExpired || session.refreshToken == null) {
-      return session;
+      return Future<AuthSession>.value(session);
     }
+    if (_activeRefreshFuture != null) {
+      return _activeRefreshFuture!;
+    }
+    final future = _performRefresh(session).whenComplete(() => _activeRefreshFuture = null);
+    _activeRefreshFuture = future;
+    return future;
+  }
 
+  Future<AuthSession> _performRefresh(AuthSession session) async {
     final refreshed = await _backend.auth.refreshSession(
       refreshToken: session.refreshToken!,
       fallbackUserId: session.userId,
@@ -289,6 +376,7 @@ class SupabaseAuthService {
     }
     final offline = AuthSession(
       userId: current.userId,
+      userScope: current.userScope,
       institutionId: current.institutionId,
       institutionCode: current.institutionCode,
       institutionName: current.institutionName,
@@ -296,10 +384,13 @@ class SupabaseAuthService {
       fullName: current.fullName,
       email: current.email,
       role: current.role,
+      activeRoles: current.activeRoles,
+      effectivePermissions: current.effectivePermissions,
       permissions: current.permissions,
       linkedStudentId: current.linkedStudentId,
       linkedAcademicNumber: current.linkedAcademicNumber,
       isOfflineMode: true,
+      rememberMe: current.rememberMe,
     );
     await saveSession(offline);
     return offline;

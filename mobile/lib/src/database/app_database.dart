@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import 'tables/core_tables.dart';
 import 'tables/institutional_tables.dart';
+import 'tables/pilot_tables.dart';
 import 'tables/sync_tables.dart';
 
 part 'app_database.g.dart';
@@ -31,6 +32,18 @@ part 'app_database.g.dart';
     Submissions,
     Announcements,
     LocalAuditLogs,
+    TimetableSlots,
+    AttendanceSessions,
+    AttendanceEntries,
+    HomeworkAssignments,
+    HomeworkSubmissions,
+    StudentNotes,
+    AppNotifications,
+    StudentFeeAccounts,
+    StudentFeePayments,
+    ResultAccessPolicies,
+    StudentResultHolds,
+    WhatsappConfigs,
     SyncOutboxEntries,
     MediaUploadQueue,
     SyncCursors,
@@ -47,7 +60,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   static QueryExecutor _openPersistentConnection() {
     return driftDatabase(name: 'seas_omr_enterprise_v4');
@@ -98,6 +111,20 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(teacherAssignments);
           await m.createTable(announcements);
           await m.createTable(localAuditLogs);
+        }
+        if (from < 4) {
+          await m.createTable(timetableSlots);
+          await m.createTable(attendanceSessions);
+          await m.createTable(attendanceEntries);
+          await m.createTable(homeworkAssignments);
+          await m.createTable(homeworkSubmissions);
+          await m.createTable(studentNotes);
+          await m.createTable(appNotifications);
+          await m.createTable(studentFeeAccounts);
+          await m.createTable(studentFeePayments);
+          await m.createTable(resultAccessPolicies);
+          await m.createTable(studentResultHolds);
+          await m.createTable(whatsappConfigs);
         }
         await _createPerformanceIndexes();
       },

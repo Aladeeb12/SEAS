@@ -1,0 +1,628 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../core/l10n/seas_strings.dart';
+import '../../../../core/theme/seas_theme.dart';
+import '../../../../database/repository_providers.dart';
+import '../../../academic/domain/entities/institutional_entities.dart';
+import '../../../academic/domain/entities/student_entity.dart';
+import '../../domain/entities/pilot_entities.dart';
+
+/// Student Tuition Fees & Optional Result Access Policy Screen.
+///
+/// STRICT ARCHITECTURAL SEPARATION:
+/// - Manages ONLY student tuition fees (Student/Guardian -> School).
+/// - Completely independent from SEAS OMR Platform SaaS Subscription Billing!
+/// - Accountant role can manage tuition & record/verify payments (Maker-Checker)
+///   but CANNOT access exam grades or configure Result Hold Policies!
+class TuitionFeesAndPolicyScreen extends ConsumerStatefulWidget {
+  final String institutionId;
+  final String currentUserId;
+  final bool isInstitutionOwner;
+  final bool canManageFees;
+  final bool canRecordPayments;
+  final bool canApprovePayments;
+  final bool canManageResultPolicy;
+
+  const TuitionFeesAndPolicyScreen({
+    super.key,
+    required this.institutionId,
+    required this.currentUserId,
+    required this.isInstitutionOwner,
+    required this.canManageFees,
+    required this.canRecordPayments,
+    required this.canApprovePayments,
+    required this.canManageResultPolicy,
+  });
+
+  @override
+  ConsumerState<TuitionFeesAndPolicyScreen> createState() => _TuitionFeesAndPolicyScreenState();
+}
+
+class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolicyScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabCtrl;
+  final TextEditingController _policyThresholdCtrl = TextEditingController(text: '0');
+  String _policyMode = 'unrestricted';
+  bool _policyIsActive = false;
+  bool _policyHydrated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabCtrl = TabController(length: widget.canManageResultPolicy ? 3 : 2, vsync: this);
+  }
+
+  @override
+  void dispose() {
+    _tabCtrl.dispose();
+    _policyThresholdCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openAddChargeDialog({
+    required List<StudentEntity> students,
+    required List<AcademicYearEntity> years,
+  }) async {
+    final s = SeasStrings.of(context);
+    if (students.isEmpty || years.isEmpty) return;
+    var studentId = students.first.id;
+    final chargeCtrl = TextEditingController(text: '50000');
+    final discountCtrl = TextEditingController(text: '0');
+    var currency = 'YER';
+    var isExempt = false;
+    final exemptReasonCtrl = TextEditingController();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('إضافة رسوم دراسية / خصم / إعفاء لطالب', 'Add Tuition Charge / Discount / Exemption')),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    value: studentId,
+                    decoration: InputDecoration(labelText: s.t('الطالب *', 'Student *')),
+                    items: [
+                      for (final st in students)
+                        DropdownMenuItem<String>(value: st.id, child: Text('${st.fullName} (${st.academicNumber})')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => studentId = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: chargeCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(labelText: s.t('مبلغ الرسوم', 'Fee Amount')),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 110,
+                        child: DropdownButtonFormField<String>(
+                          value: currency,
+                          decoration: InputDecoration(labelText: s.t('العملة', 'Currency')),
+                          items: const [
+                            DropdownMenuItem<String>(value: 'YER', child: Text('YER')),
+                            DropdownMenuItem<String>(value: 'SAR', child: Text('SAR')),
+                            DropdownMenuItem<String>(value: 'USD', child: Text('USD')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setDlg(() => currency = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: discountCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(labelText: s.t('خصم / منحة (إن وجد)', 'Discount / Scholarship')),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(s.t('إعفاء كامل من الرسوم (يرفع أي حجب تلقائياً)', 'Full Tuition Exemption')),
+                    value: isExempt,
+                    onChanged: (v) => setDlg(() => isExempt = v),
+                  ),
+                  if (isExempt)
+                    TextField(
+                      controller: exemptReasonCtrl,
+                      decoration: InputDecoration(labelText: s.t('سبب الإعفاء', 'Exemption Reason')),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: () async {
+                await ref.read(pilotOperationsRepositoryProvider).upsertStudentFeeAccount(
+                      institutionId: widget.institutionId,
+                      studentId: studentId,
+                      academicYearId: years.first.id,
+                      currencyCode: currency,
+                      addChargeAmount: double.tryParse(chargeCtrl.text.trim()) ?? 0.0,
+                      addDiscountAmount: double.tryParse(discountCtrl.text.trim()) ?? 0.0,
+                      isExempted: isExempt ? true : null,
+                      exemptionReason: exemptReasonCtrl.text.trim().isEmpty ? null : exemptReasonCtrl.text.trim(),
+                      actorUserId: widget.currentUserId,
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: Text(s.save),
+            ),
+          ],
+        ),
+      ),
+    );
+    chargeCtrl.dispose();
+    discountCtrl.dispose();
+    exemptReasonCtrl.dispose();
+  }
+
+  Future<void> _openRecordPaymentDialog(StudentFeeAccountEntity acct, String studentName) async {
+    final s = SeasStrings.of(context);
+    final amountCtrl = TextEditingController(text: acct.balanceDue > 0 ? acct.balanceDue.toStringAsFixed(0) : '');
+    final bankCtrl = TextEditingController();
+    final refCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    var method = 'cash';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('${s.t("تسجيل دفعة رسوم", "Record Tuition Payment")} — $studentName'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment<String>(value: 'cash', icon: const Icon(Icons.payments_outlined), label: Text(s.t('نقدي (Cash)', 'Cash'))),
+                      ButtonSegment<String>(value: 'bank_transfer', icon: const Icon(Icons.account_balance_outlined), label: Text(s.t('تحويل بنكي', 'Bank Transfer'))),
+                    ],
+                    selected: <String>{method},
+                    onSelectionChanged: (sel) => setDlg(() => method = sel.first),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(labelText: '${s.t("المبلغ", "Amount")} (${acct.currencyCode}) *'),
+                  ),
+                  if (method == 'bank_transfer') ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: bankCtrl,
+                      decoration: InputDecoration(labelText: s.t('اسم البنك / الصرافة', 'Bank / Exchange Name')),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: refCtrl,
+                      decoration: InputDecoration(labelText: s.t('رقم مرجع الحوالة / الإشعار', 'Transfer Reference #')),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: notesCtrl,
+                    decoration: InputDecoration(labelText: s.t('ملاحظات (اختياري)', 'Notes')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: () async {
+                final amt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+                if (amt <= 0) return;
+                await ref.read(pilotOperationsRepositoryProvider).recordTuitionPayment(
+                      institutionId: widget.institutionId,
+                      accountId: acct.id,
+                      studentId: acct.studentId,
+                      amount: amt,
+                      currencyCode: acct.currencyCode,
+                      paymentMethod: method,
+                      bankName: bankCtrl.text.trim().isEmpty ? null : bankCtrl.text.trim(),
+                      transferReference: refCtrl.text.trim().isEmpty ? null : refCtrl.text.trim(),
+                      notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+                      recordedBy: widget.currentUserId,
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: Text(s.t('حفظ الدفعة للاعتماد', 'Submit Payment')),
+            ),
+          ],
+        ),
+      ),
+    );
+    amountCtrl.dispose();
+    bankCtrl.dispose();
+    refCtrl.dispose();
+    notesCtrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SeasStrings.of(context);
+    final tokens = SeasTheme.tokensOf(context);
+    final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
+    final studentRepo = ref.watch(studentRepositoryProvider);
+    final instRepo = ref.watch(institutionalRepositoryProvider);
+
+    return StreamBuilder<List<AcademicYearEntity>>(
+      stream: instRepo.watchAcademicYears(widget.institutionId),
+      builder: (context, yearsSnap) {
+        final years = yearsSnap.data ?? const <AcademicYearEntity>[];
+        return StreamBuilder<List<StudentEntity>>(
+          stream: studentRepo.watchStudents(widget.institutionId),
+          builder: (context, stuSnap) {
+            final students = stuSnap.data ?? const <StudentEntity>[];
+            final stuMap = {for (final st in students) st.id: st};
+            return StreamBuilder<List<StudentFeeAccountEntity>>(
+              stream: pilotRepo.watchFeeAccounts(widget.institutionId),
+              builder: (context, acctSnap) {
+                final accounts = acctSnap.data ?? const <StudentFeeAccountEntity>[];
+                return StreamBuilder<List<StudentFeePaymentEntity>>(
+                  stream: pilotRepo.watchFeePayments(widget.institutionId),
+                  builder: (context, paySnap) {
+                    final payments = paySnap.data ?? const <StudentFeePaymentEntity>[];
+                    return Column(
+                      children: [
+                        Material(
+                          color: tokens.cardSurface,
+                          child: TabBar(
+                            controller: _tabCtrl,
+                            tabs: [
+                              Tab(
+                                icon: const Icon(Icons.account_balance_wallet_outlined),
+                                text: s.t('حسابات الرسوم (${accounts.length})', 'Fee Accounts (${accounts.length})'),
+                              ),
+                              Tab(
+                                icon: const Icon(Icons.receipt_long_outlined),
+                                text: s.t('الدفعات والإيصالات (${payments.length})', 'Payments (${payments.length})'),
+                              ),
+                              if (widget.canManageResultPolicy)
+                                Tab(
+                                  icon: const Icon(Icons.policy_outlined),
+                                  text: s.t('سياسة حجب النتائج', 'Result Access Policy'),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: TabBarView(
+                            controller: _tabCtrl,
+                            children: [
+                              _buildAccountsTab(s, tokens, accounts, students, stuMap, years),
+                              _buildPaymentsTab(s, tokens, payments, stuMap),
+                              if (widget.canManageResultPolicy) _buildPolicyTab(s, tokens, students, stuMap),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildAccountsTab(
+    SeasStrings s,
+    SeasTokens tokens,
+    List<StudentFeeAccountEntity> accounts,
+    List<StudentEntity> students,
+    Map<String, StudentEntity> stuMap,
+    List<AcademicYearEntity> years,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s.t('الرسوم الدراسية للطلاب (مستقلة عن اشتراك منصة SEAS OMR)',
+                      'Student Tuition Accounts (Independent from SEAS OMR SaaS Billing)'),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+              ),
+              if (widget.canManageFees)
+                FilledButton.icon(
+                  onPressed: () => unawaited(_openAddChargeDialog(students: students, years: years)),
+                  icon: const Icon(Icons.add),
+                  label: Text(s.t('إضافة رسوم / إعفاء', 'Add Fee / Exemption')),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: accounts.isEmpty
+                ? Center(child: Text(s.t('لا توجد حسابات رسوم مسجلة بعد.', 'No student fee accounts yet.')))
+                : ListView.separated(
+                    itemCount: accounts.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, idx) {
+                      final a = accounts[idx];
+                      final stName = stuMap[a.studentId]?.fullName ?? a.studentId;
+                      return Card(
+                        child: ListTile(
+                          title: Text(stName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle: Text(
+                            '${s.t("المستحق", "Charged")}: ${a.totalCharged.toStringAsFixed(0)} • '
+                            '${s.t("الخصم", "Discount")}: ${a.totalDiscounts.toStringAsFixed(0)} • '
+                            '${s.t("المدفوع", "Paid")}: ${a.totalPaid.toStringAsFixed(0)} • '
+                            '${s.t("المتبقي", "Balance")}: ${a.balanceDue.toStringAsFixed(0)} ${a.currencyCode}',
+                          ),
+                          trailing: Wrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Chip(
+                                label: Text(a.accountStatus),
+                                backgroundColor: a.accountStatus == 'clear' || a.isExempted
+                                    ? tokens.success.withAlpha(30)
+                                    : tokens.warning.withAlpha(30),
+                              ),
+                              if (widget.canRecordPayments && !a.isExempted)
+                                FilledButton.tonalIcon(
+                                  onPressed: () => unawaited(_openRecordPaymentDialog(a, stName)),
+                                  icon: const Icon(Icons.payments_outlined, size: 16),
+                                  label: Text(s.t('تسجيل دفعة', 'Pay')),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPaymentsTab(
+    SeasStrings s,
+    SeasTokens tokens,
+    List<StudentFeePaymentEntity> payments,
+    Map<String, StudentEntity> stuMap,
+  ) {
+    final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: payments.isEmpty
+          ? Center(child: Text(s.t('لا توجد دفعات مسجلة بعد.', 'No tuition payments recorded yet.')))
+          : ListView.separated(
+              itemCount: payments.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (context, idx) {
+                final p = payments[idx];
+                final stName = stuMap[p.studentId]?.fullName ?? p.studentId;
+                final isPending = p.paymentStatus == 'pending' || p.paymentStatus == 'submitted';
+                return Card(
+                  child: ListTile(
+                    leading: Icon(
+                      p.paymentMethod == 'cash' ? Icons.payments_outlined : Icons.account_balance_outlined,
+                      color: tokens.primaryNavy,
+                    ),
+                    title: Text('$stName — ${p.amount.toStringAsFixed(0)} ${p.currencyCode} (${p.paymentMethod})'),
+                    subtitle: Text(
+                      '${s.t("الحالة", "Status")}: ${p.paymentStatus}'
+                      '${p.receiptNumber != null ? " • ${s.t("رقم الإيصال", "Receipt")}: ${p.receiptNumber}" : ""}'
+                      '${p.bankName != null ? " • ${p.bankName} (${p.transferReference ?? ""})" : ""}',
+                    ),
+                    trailing: isPending && widget.canApprovePayments
+                        ? Wrap(
+                            spacing: 6,
+                            children: [
+                              FilledButton(
+                                onPressed: () async {
+                                  final messenger = ScaffoldMessenger.of(context);
+                                  try {
+                                    await pilotRepo.verifyTuitionPayment(
+                                      paymentId: p.id,
+                                      verifierUserId: widget.currentUserId,
+                                      isInstitutionOwner: widget.isInstitutionOwner,
+                                      approve: true,
+                                    );
+                                  } catch (e) {
+                                    if (!mounted) return;
+                                    messenger.showSnackBar(
+                                      SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+                                    );
+                                  }
+                                },
+                                child: Text(s.t('اعتماد وإصدار إيصال', 'Verify & Receipt')),
+                              ),
+                              OutlinedButton(
+                                onPressed: () => unawaited(
+                                  pilotRepo.verifyTuitionPayment(
+                                    paymentId: p.id,
+                                    verifierUserId: widget.currentUserId,
+                                    isInstitutionOwner: widget.isInstitutionOwner,
+                                    approve: false,
+                                    reason: 'Rejected by approver',
+                                  ),
+                                ),
+                                child: Text(s.t('رفض', 'Reject')),
+                              ),
+                            ],
+                          )
+                        : Chip(label: Text(p.paymentStatus)),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+
+  Widget _buildPolicyTab(
+    SeasStrings s,
+    SeasTokens tokens,
+    List<StudentEntity> students,
+    Map<String, StudentEntity> stuMap,
+  ) {
+    final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
+    return StreamBuilder<ResultAccessPolicyEntity?>(
+      stream: pilotRepo.watchResultAccessPolicy(widget.institutionId),
+      builder: (context, polSnap) {
+        final pol = polSnap.data;
+        if (!_policyHydrated && pol != null) {
+          _policyHydrated = true;
+          _policyMode = pol.policyMode;
+          _policyIsActive = pol.isActive;
+          _policyThresholdCtrl.text = pol.minArrearsAmount.toStringAsFixed(0);
+        }
+
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              color: tokens.tealAccent.withAlpha(20),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  s.t(
+                    'ضمان أكاديمي صارم: هذه السياسة الاختيارية تتحكم في عرض نتيجة الاختبار فقط ولا تحذف أو تعدّل أي درجة، ولا تحجب أبداً الحضور أو الواجبات أو المواد التعليمية.',
+                    'Strict Academic Safeguard: Optional result-access policy ONLY controls result visibility, NEVER alters/deletes grades, and NEVER blocks attendance, homework, or learning materials.',
+                  ),
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SwitchListTile(
+                      title: Text(s.t('تفعيل سياسة عرض النتائج المرتبطة بالرسوم', 'Enable Optional Fee-Based Result Access Policy')),
+                      value: _policyIsActive,
+                      onChanged: (v) => setState(() => _policyIsActive = v),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: _policyMode,
+                      decoration: InputDecoration(labelText: s.t('نمط السياسة', 'Policy Mode')),
+                      items: [
+                        DropdownMenuItem<String>(value: 'unrestricted', child: Text(s.t('غير مقيد (افتراضي)', 'Unrestricted (Default)'))),
+                        DropdownMenuItem<String>(value: 'warning_banner', child: Text(s.t('عرض النتيجة مع تنبيه مالي لطيف', 'Show Result + Financial Reminder Banner'))),
+                        DropdownMenuItem<String>(value: 'custom_threshold', child: Text(s.t('حجب عند تجاوز حد متأخرات محدد', 'Hold Above Arrears Threshold'))),
+                        DropdownMenuItem<String>(value: 'hold_specific_exams', child: Text(s.t('حجب اختبارات محددة فقط', 'Hold Specific Exams Only'))),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _policyMode = v);
+                      },
+                    ),
+                    if (_policyMode == 'custom_threshold') ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _policyThresholdCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(labelText: s.t('الحد الأدنى للمتأخرات للحجب', 'Minimum Arrears Threshold')),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final savedMsg = s.t('تم حفظ سياسة عرض النتائج ✓', 'Result access policy saved ✓');
+                        await pilotRepo.saveResultAccessPolicy(
+                          institutionId: widget.institutionId,
+                          policyMode: _policyMode,
+                          minArrearsAmount: double.tryParse(_policyThresholdCtrl.text.trim()) ?? 0.0,
+                          bannerMessageAr: 'يرجى مراجعة الإدارة المالية لتسوية الرسوم الدراسية المستحقة.',
+                          bannerMessageEn: 'Please contact school finance regarding outstanding tuition balance.',
+                          isActive: _policyIsActive,
+                          actorUserId: widget.currentUserId,
+                        );
+                        if (!mounted) return;
+                        messenger.showSnackBar(SnackBar(content: Text(savedMsg)));
+                      },
+                      icon: const Icon(Icons.save_outlined),
+                      label: Text(s.t('حفظ السياسة', 'Save Policy')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            StreamBuilder<List<StudentResultHoldEntity>>(
+              stream: pilotRepo.watchStudentResultHolds(widget.institutionId),
+              builder: (context, holdsSnap) {
+                final holds = holdsSnap.data ?? const <StudentResultHoldEntity>[];
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.t('سجل حالات الحجب والاستثناءات الإدارية (${holds.length})',
+                              'Per-Student Holds & Administrative Exemptions (${holds.length})'),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final h in holds)
+                          ListTile(
+                            dense: true,
+                            title: Text(stuMap[h.studentId]?.fullName ?? h.studentId),
+                            subtitle: Text('${h.holdStatus} • ${h.reason}'),
+                            trailing: h.holdStatus == 'active'
+                                ? TextButton(
+                                    onPressed: () => unawaited(
+                                      pilotRepo.setStudentResultHoldStatus(
+                                        institutionId: widget.institutionId,
+                                        studentId: h.studentId,
+                                        examId: h.examId,
+                                        holdStatus: 'exempted',
+                                        reason: 'استثناء إداري معتمد',
+                                        actorUserId: widget.currentUserId,
+                                      ),
+                                    ),
+                                    child: Text(s.t('منح استثناء', 'Exempt')),
+                                  )
+                                : null,
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+}

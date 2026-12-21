@@ -36,6 +36,9 @@ final studentGuardianPortalServiceProvider = Provider<StudentGuardianPortalServi
 });
 
 /// Manages the active Authenticated Session (`null` displays [UnifiedLoginScreen]).
+///
+/// `RC-2` Fix: Sign-in failures NEVER unmount [UnifiedLoginScreen] via `AsyncLoading()`,
+/// preserving inline validation/error messages and form state reliably on Windows & Android.
 class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
   @override
   Future<AuthSession?> build() async {
@@ -44,40 +47,63 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     return auth.loadSavedSession(studentRepo: studentRepo);
   }
 
-  Future<void> signInWithCloud({required String email, required String password}) async {
+  Future<AuthSession> signInWithCloud({
+    required String email,
+    required String password,
+    bool rememberMe = true,
+  }) async {
     final current = state.valueOrNull;
-    state = const AsyncLoading();
-    state = await AsyncValue.guard(() async {
-      final auth = ref.read(supabaseAuthServiceProvider);
-      final studentRepo = ref.read(studentRepositoryProvider);
-      return auth.signInWithCloud(
-        email: email,
-        password: password,
-        studentRepo: studentRepo,
-        fallbackLocalSession: current,
-      );
-    });
+    final auth = ref.read(supabaseAuthServiceProvider);
+    final studentRepo = ref.read(studentRepositoryProvider);
+    final session = await auth.signInWithCloud(
+      email: email,
+      password: password,
+      rememberMe: rememberMe,
+      studentRepo: studentRepo,
+      fallbackLocalSession: current,
+    );
+    state = AsyncData(session);
+    return session;
   }
 
-  Future<void> signInLocal({
+  Future<AuthSession> signInLocal({
     required String emailOrUsername,
     required String pinOrPassword,
+    bool rememberMe = true,
   }) async {
-    state = const AsyncLoading();
-    state = await AsyncValue.guard(() async {
-      final auth = ref.read(supabaseAuthServiceProvider);
-      final studentRepo = ref.read(studentRepositoryProvider);
-      final userRepo = ref.read(userManagementRepositoryProvider);
-      return auth.signInLocalAccount(
-        emailOrUsername: emailOrUsername,
-        pinOrPassword: pinOrPassword,
-        studentRepo: studentRepo,
-        userRepo: userRepo,
-      );
-    });
+    final auth = ref.read(supabaseAuthServiceProvider);
+    final studentRepo = ref.read(studentRepositoryProvider);
+    final userRepo = ref.read(userManagementRepositoryProvider);
+    final session = await auth.signInLocalAccount(
+      emailOrUsername: emailOrUsername,
+      pinOrPassword: pinOrPassword,
+      rememberMe: rememberMe,
+      studentRepo: studentRepo,
+      userRepo: userRepo,
+    );
+    state = AsyncData(session);
+    return session;
   }
 
-  Future<void> provisionInitialLocalAdmin({
+  Future<void> sendPasswordResetEmail({required String email}) async {
+    await ref.read(supabaseAuthServiceProvider).sendPasswordResetEmail(email: email);
+  }
+
+  Future<Map<String, dynamic>> activatePortalAccount({
+    required String institutionCode,
+    required String academicOrSeatingNumber,
+    required String activationCode,
+    required String newPassword,
+  }) async {
+    return ref.read(supabaseAuthServiceProvider).activatePortalAccount(
+          institutionCode: institutionCode,
+          academicOrSeatingNumber: academicOrSeatingNumber,
+          activationCode: activationCode,
+          newPassword: newPassword,
+        );
+  }
+
+  Future<AuthSession> provisionInitialLocalAdmin({
     required String institutionName,
     required String institutionCode,
     required String institutionType,
@@ -85,22 +111,21 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     required String adminEmail,
     required String strongPin,
   }) async {
-    state = const AsyncLoading();
-    state = await AsyncValue.guard(() async {
-      final auth = ref.read(supabaseAuthServiceProvider);
-      final studentRepo = ref.read(studentRepositoryProvider);
-      final userRepo = ref.read(userManagementRepositoryProvider);
-      return auth.provisionInitialLocalAdmin(
-        institutionName: institutionName,
-        institutionCode: institutionCode,
-        institutionType: institutionType,
-        adminFullName: adminFullName,
-        adminEmail: adminEmail,
-        strongPin: strongPin,
-        studentRepo: studentRepo,
-        userRepo: userRepo,
-      );
-    });
+    final auth = ref.read(supabaseAuthServiceProvider);
+    final studentRepo = ref.read(studentRepositoryProvider);
+    final userRepo = ref.read(userManagementRepositoryProvider);
+    final session = await auth.provisionInitialLocalAdmin(
+      institutionName: institutionName,
+      institutionCode: institutionCode,
+      institutionType: institutionType,
+      adminFullName: adminFullName,
+      adminEmail: adminEmail,
+      strongPin: strongPin,
+      studentRepo: studentRepo,
+      userRepo: userRepo,
+    );
+    state = AsyncData(session);
+    return session;
   }
 
   Future<void> updateSessionInstitutionMetadata({
