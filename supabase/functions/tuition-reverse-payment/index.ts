@@ -85,7 +85,10 @@ Deno.serve(async (req: Request) => {
       .eq("account_id", pay.account_id)
       .eq("payment_status", "verified");
 
-    const totalPaid = (verifiedPays ?? []).reduce((acc, r) => acc + Number(r.amount ?? 0), 0);
+    const totalPaid = (verifiedPays ?? []).reduce(
+      (acc: number, r: { amount?: unknown }) => acc + Number(r.amount ?? 0),
+      0,
+    );
     const { data: acct } = await adminClient
       .from("student_fee_accounts")
       .select("total_charged, total_discounts, is_exempted")

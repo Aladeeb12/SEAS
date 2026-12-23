@@ -53,6 +53,8 @@ void main() {
       final year = await instRepo.upsertAcademicYear(
         institutionId: 'inst-s3',
         name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
         isCurrent: true,
       );
       final subjMath = await instRepo.upsertSubject(
@@ -137,6 +139,8 @@ void main() {
       final year = await instRepo.upsertAcademicYear(
         institutionId: 'inst-s3',
         name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
         isCurrent: true,
       );
       final stu = await studentRepo.upsertStudent(
@@ -252,34 +256,45 @@ void main() {
         examId: exam.id,
         studentId: stu.id,
         gradedBy: 'omr-op-1',
-        gradingResult: const OmrSheetGradingResult(
+        gradingResult: OmrSheetGradingResult(
+          engineName: 'pure_dart_test',
+          qrPayload: null,
           resolvedStudentCode: '2026902',
           resolvedVersionCode: 'A',
-          finalScore: 5.0,
-          totalMarks: 10.0,
+          studentIdRead: null,
+          fiducialsDetected: true,
+          detectedFiducialPixels: null,
+          totalScore: 5.0,
+          maxScore: 10.0,
           correctCount: 1,
           wrongCount: 0,
           blankCount: 1,
           doubleMarkCount: 0,
           requiresReview: true,
           processingMs: 120.0,
-          questionResults: <OmrQuestionGrade>[
+          annotatedAuditImageJpeg: null,
+          gradedAtUtc: DateTime.utc(2026, 12, 23, 12),
+          questionGrades: const <OmrQuestionGrade>[
             OmrQuestionGrade(
               questionNumber: 1,
-              selectedOption: '2',
+              questionType: OmrQuestionType.mcq,
+              detectedOption: '2',
               correctOption: '2',
-              status: OmrBubbleStatus.correct,
-              awardedMarks: 5.0,
+              flag: OmrAnswerFlag.ok,
               maxMarks: 5.0,
+              earnedMarks: 5.0,
+              isCorrect: true,
               fillRatios: <String, double>{'2': 0.88},
             ),
             OmrQuestionGrade(
               questionNumber: 2,
-              selectedOption: null,
+              questionType: OmrQuestionType.trueFalse,
+              detectedOption: 'BLANK',
               correctOption: 'T',
-              status: OmrBubbleStatus.blank,
-              awardedMarks: 0.0,
+              flag: OmrAnswerFlag.blank,
               maxMarks: 5.0,
+              earnedMarks: 0.0,
+              isCorrect: false,
               fillRatios: <String, double>{'T': 0.05, 'F': 0.04},
             ),
           ],

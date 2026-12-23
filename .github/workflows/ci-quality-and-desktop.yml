@@ -2,15 +2,35 @@ name: SEAS OMR CI (Analyze, Test & Windows Desktop)
 
 on:
   push:
-    branches: [ main, develop, 'verify/**' ]
+    branches: [ main, develop, 'verify/**', 'feature/**' ]
     paths:
       - 'mobile/**'
+      - 'supabase/functions/**'
       - '.github/workflows/ci-quality-and-desktop.yml'
   pull_request:
     branches: [ main, develop ]
   workflow_dispatch:
 
 jobs:
+  deno-check-edge-functions:
+    name: Deno Check Supabase Edge Functions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Type-check all Edge Functions with deno check
+        run: |
+          set -euo pipefail
+          for f in supabase/functions/*/index.ts; do
+            echo "=== deno check $f ==="
+            deno check "$f"
+          done
   analyze-and-test:
     name: Flutter Codegen, Static Analysis & Unit Tests
     runs-on: ubuntu-latest
