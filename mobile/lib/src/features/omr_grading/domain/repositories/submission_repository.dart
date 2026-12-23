@@ -6,6 +6,9 @@ abstract interface class SubmissionRepository {
   /// Reactive stream of active graded submissions for a given exam.
   Stream<List<SubmissionEntity>> watchExamSubmissions(String examId);
 
+  /// Reactive stream of all graded submissions for a single student (`Student 360°`).
+  Stream<List<SubmissionEntity>> watchStudentSubmissions(String institutionId, String studentId);
+
   Future<SubmissionEntity?> getSubmissionById(String submissionId);
 
   /// Atomically persists an OMR grading result to Drift + `sync_outbox` + optional `media_upload_queue`.

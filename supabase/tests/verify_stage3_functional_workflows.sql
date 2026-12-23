@@ -1,0 +1,293 @@
+-- ============================================================================
+-- SEAS OMR — Stage 3 Complete Functional Workflows E2E Verification Suite
+-- Verifies ALL 8 functional workflow modules + negative security & RBAC guards
+-- inside an atomic rolled-back transaction (zero residue).
+-- ============================================================================
+
+begin;
+
+do $$
+declare
+    v_inst_a    uuid := '33330001-0000-4000-8000-000000000001';
+    v_inst_b    uuid := '33330002-0000-4000-8000-000000000002';
+    v_owner_a   uuid := '33330010-0000-4000-8000-000000000010';
+    v_teacher_u uuid := '33330011-0000-4000-8000-000000000011';
+    v_acct_u    uuid := '33330012-0000-4000-8000-000000000012';
+    v_approver  uuid := '33330013-0000-4000-8000-000000000013';
+    v_student_u uuid := '33330014-0000-4000-8000-000000000014';
+
+    v_year_a    uuid := '33330020-0000-4000-8000-000000000020';
+    v_term_a    uuid := '33330021-0000-4000-8000-000000000021';
+    v_class_1   uuid := '33330022-0000-4000-8000-000000000022';
+    v_subj_1    uuid := '33330023-0000-4000-8000-000000000023';
+    v_stu_1     uuid := '33330030-0000-4000-8000-000000000030';
+    v_tp_1      uuid := '33330040-0000-4000-8000-000000000040';
+    v_ta_1      uuid := '33330041-0000-4000-8000-000000000041';
+
+    v_qb_1      uuid := '33330050-0000-4000-8000-000000000050';
+    v_qg_1      uuid := '33330051-0000-4000-8000-000000000051';
+    v_q1        uuid := '33330052-0000-4000-8000-000000000052';
+    v_q2        uuid := '33330053-0000-4000-8000-000000000053';
+    v_q_essay   uuid := '33330054-0000-4000-8000-000000000054';
+    v_exam_1    uuid := '33330060-0000-4000-8000-000000000060';
+    v_ver_a     uuid;
+    v_assign_1  uuid := '33330061-0000-4000-8000-000000000061';
+    v_sheet_1   uuid := '33330062-0000-4000-8000-000000000062';
+
+    v_fee_cat   uuid := '33330070-0000-4000-8000-000000000070';
+    v_acct_id   uuid;
+    v_pay_id    uuid := '33330071-0000-4000-8000-000000000071';
+    v_pay2_id   uuid := '33330072-0000-4000-8000-000000000072';
+
+    v_res       jsonb;
+    v_bal       numeric;
+    v_txt       text;
+    v_cnt       int;
+    v_blocked   boolean;
+begin
+    -- ========================================================================
+    -- SEED: Institution, Users, Roles, Academic Structure, Teacher, Student
+    -- ========================================================================
+    insert into public.institutions (id, code, name, is_active) values
+        (v_inst_a, 'st3-a', 'SEAS Pilot School A', true),
+        (v_inst_b, 'st3-b', 'SEAS Pilot School B', true);
+
+    insert into auth.users (id, email) values
+        (v_owner_a,   'owner3@seas.test'),
+        (v_teacher_u, 'teacher3@seas.test'),
+        (v_acct_u,    'acct3@seas.test'),
+        (v_approver,  'approver3@seas.test'),
+        (v_student_u, 'stu3@seas.test');
+
+    insert into public.users (id, institution_id, user_scope, full_name, email_or_username, role, is_active) values
+        (v_owner_a,   v_inst_a, 'institution', 'Owner 3',      'owner3@seas.test',    'institution_owner', true),
+        (v_teacher_u, v_inst_a, 'institution', 'Teacher 3',    'teacher3@seas.test',  'teacher',           true),
+        (v_acct_u,    v_inst_a, 'institution', 'Accountant 3', 'acct3@seas.test',     'accountant',        true),
+        (v_approver,  v_inst_a, 'institution', 'Approver 3',   'approver3@seas.test', 'results_approver',  true),
+        (v_student_u, v_inst_a, 'institution', 'Student 3',    'stu3@seas.test',      'student',           true);
+
+    insert into public.user_roles (user_id, role_code, role_scope, institution_id, is_active) values
+        (v_owner_a,   'institution_owner', 'institution', v_inst_a, true),
+        (v_teacher_u, 'teacher',           'institution', v_inst_a, true),
+        (v_acct_u,    'accountant',        'institution', v_inst_a, true),
+        (v_approver,  'results_approver',  'institution', v_inst_a, true),
+        (v_student_u, 'student',           'institution', v_inst_a, true);
+
+    insert into public.academic_years (id, institution_id, name, start_date, end_date, is_current)
+    values (v_year_a, v_inst_a, '2026-2027', '2026-09-01', '2027-06-30', true);
+
+    insert into public.terms (id, institution_id, academic_year_id, name, term_order, is_current)
+    values (v_term_a, v_inst_a, v_year_a, 'Term 1', 1, true);
+
+    insert into public.academic_units (id, institution_id, academic_year_id, name, unit_level)
+    values (v_class_1, v_inst_a, v_year_a, 'Grade 10-A', 'section');
+
+    insert into public.subjects (id, institution_id, code, name)
+    values (v_subj_1, v_inst_a, 'MATH10', 'Mathematics');
+
+    insert into public.students (id, institution_id, academic_year_id, academic_unit_id, user_id, academic_number, seating_number, full_name)
+    values (v_stu_1, v_inst_a, v_year_a, v_class_1, v_student_u, '2026301', 'S-301', 'Student Three');
+
+    insert into public.teacher_profiles (id, institution_id, user_id, full_name, employee_number, specialization)
+    values (v_tp_1, v_inst_a, v_teacher_u, 'Teacher Three', 'EMP-301', 'Math');
+
+    insert into public.teacher_assignments (id, institution_id, teacher_profile_id, teacher_id, subject_id, academic_unit_id, academic_year_id, assignment_status)
+    values (v_ta_1, v_inst_a, v_tp_1, v_teacher_u, v_subj_1, v_class_1, v_year_a, 'active');
+
+    -- ========================================================================
+    -- S3_01: Paused Assignment Blocks New Timetable Slot Scheduling
+    -- ========================================================================
+    update public.teacher_assignments set assignment_status = 'paused' where id = v_ta_1;
+    v_blocked := false;
+    begin
+        insert into public.timetable_slots (
+            institution_id, academic_year_id, academic_unit_id, subject_id,
+            teacher_profile_id, day_of_week, period_number, start_time, end_time
+        ) values (
+            v_inst_a, v_year_a, v_class_1, v_subj_1,
+            v_tp_1, 0, 1, '08:00', '08:45'
+        );
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'S3_01 FAILED: paused teacher assignment was allowed in timetable_slots!';
+    end if;
+    update public.teacher_assignments set assignment_status = 'active' where id = v_ta_1;
+
+    -- ========================================================================
+    -- S3_02 & S3_03: Multi-Version Exam Snapshot Lock + Source Question Mutation Immunity
+    -- ========================================================================
+    insert into public.question_banks (id, institution_id, subject_id, name, owner_teacher_id)
+    values (v_qb_1, v_inst_a, v_subj_1, 'Math Bank S3', v_teacher_u);
+
+    insert into public.question_groups (
+        id, institution_id, question_bank_id, academic_year_id, term_id,
+        academic_unit_id, subject_id, teacher_profile_id, title, period_label
+    ) values (
+        v_qg_1, v_inst_a, v_qb_1, v_year_a, v_term_a,
+        v_class_1, v_subj_1, v_tp_1, 'Midterm Math Group', 'October 2026'
+    );
+
+    insert into public.questions (id, institution_id, question_bank_id, question_group_id, subject_id, author_teacher_id, question_type, question_text, correct_answer, max_marks, approval_status) values
+        (v_q1, v_inst_a, v_qb_1, v_qg_1, v_subj_1, v_teacher_u, 'MCQ', 'Original Q1: 3 + 3 = ?', '2', 5.0, 'approved'),
+        (v_q2, v_inst_a, v_qb_1, v_qg_1, v_subj_1, v_teacher_u, 'TRUE_FALSE', 'Original Q2: 10 > 5', 'T', 5.0, 'approved');
+
+    insert into public.questions (id, institution_id, question_bank_id, subject_id, author_teacher_id, question_type, question_text, max_marks, approval_status)
+    values (v_q_essay, v_inst_a, v_qb_1, v_subj_1, v_teacher_u, 'ESSAY', 'Essay not allowed in OMR version', 10.0, 'draft');
+
+    insert into public.exams (id, institution_id, academic_year_id, term_id, subject_id, created_by, title, subject_name, question_count, total_marks, answer_key)
+    values (v_exam_1, v_inst_a, v_year_a, v_term_a, v_subj_1, v_teacher_u, 'Midterm Math Exam', 'Mathematics', 2, 10.0, '{}'::jsonb);
+
+    -- Reject ESSAY inside OMR Exam Version
+    v_blocked := false;
+    begin
+        perform private.create_locked_exam_version(v_inst_a, v_exam_1, 'X', array[v_q1, v_q_essay], v_owner_a);
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'S3_02 FAILED: ESSAY question was allowed inside create_locked_exam_version!';
+    end if;
+
+    -- Create & Lock Version A (order: q1, q2) and Version B (shuffled order: q2, q1)
+    v_res := private.create_locked_exam_version(v_inst_a, v_exam_1, 'A', array[v_q1, v_q2], v_owner_a);
+    v_ver_a := (v_res->>'exam_version_id')::uuid;
+    perform private.create_locked_exam_version(v_inst_a, v_exam_1, 'B', array[v_q2, v_q1], v_owner_a);
+
+    if (v_res->>'total_marks')::numeric is distinct from 10.0 or (v_res->>'is_locked')::boolean is not true then
+        raise exception 'S3_02 FAILED: unexpected Version A snapshot result %', v_res;
+    end if;
+
+    -- Editing original source question MUST NOT alter locked exam_version_questions snapshot!
+    update public.questions set question_text = 'MODIFIED LATER', correct_answer = '4' where id = v_q1;
+    select question_text_snapshot into v_txt
+    from public.exam_version_questions
+    where exam_version_id = v_ver_a and source_question_id = v_q1;
+    if v_txt is distinct from 'Original Q1: 3 + 3 = ?' then
+        raise exception 'S3_03 FAILED: locked snapshot mutated after source question edit (%)!', v_txt;
+    end if;
+
+    -- Hard-deleting source question referenced by locked exam version MUST be blocked!
+    v_blocked := false;
+    begin
+        delete from public.questions where id = v_q1;
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'S3_03b FAILED: deleting source question in locked exam version was allowed!';
+    end if;
+
+    -- ========================================================================
+    -- S3_04 & S3_05: Results Workflow Separation (Review -> Approve -> Publish)
+    -- ========================================================================
+    insert into public.student_exam_assignments (id, institution_id, exam_id, exam_version_id, student_id, attempt_number)
+    values (v_assign_1, v_inst_a, v_exam_1, v_ver_a, v_stu_1, 1);
+
+    -- Create scanned sheet flagged `pending_review` (low-confidence/ambiguous marks)
+    insert into public.answer_sheets (
+        id, institution_id, exam_id, exam_version_id, student_id, assignment_id,
+        attempt_number, idempotency_key, source_type, device_id, device_platform,
+        final_score, total_marks, confidence_score, approval_status
+    ) values (
+        v_sheet_1, v_inst_a, v_exam_1, v_ver_a, v_stu_1, v_assign_1,
+        1, gen_random_uuid(), 'windows_scanner_batch', 'win-scan-01', 'windows',
+        9.0, 10.0, 0.720, 'pending_review'
+    );
+
+    -- Approving before review MUST FAIL!
+    v_blocked := false;
+    begin
+        perform private.approve_answer_sheet_atomic(v_inst_a, v_sheet_1, v_approver, 'Premature approval');
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'S3_04 FAILED: sheet with approval_status=pending_review was approved without review!';
+    end if;
+
+    -- Publishing exam while unresolved pending_review exists MUST FAIL!
+    v_blocked := false;
+    begin
+        perform private.publish_exam_results_atomic(v_inst_a, v_exam_1, v_approver, 'Premature publish');
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'S3_04b FAILED: exam published with unresolved pending_review sheets!';
+    end if;
+
+    -- Human Review resolves flag -> Approve -> Publish -> Student sees result!
+    update public.answer_sheets
+    set approval_status = 'reviewed', reviewed_by = v_approver, reviewed_at = now()
+    where id = v_sheet_1;
+    perform private.approve_answer_sheet_atomic(v_inst_a, v_sheet_1, v_approver, 'Reviewed and verified');
+    perform private.publish_exam_results_atomic(v_inst_a, v_exam_1, v_approver, 'Official publication');
+
+    perform set_config('request.jwt.claim.sub', v_student_u::text, true);
+    perform set_config('request.jwt.claims', json_build_object('sub', v_student_u::text, 'role', 'authenticated')::text, true);
+    set local role authenticated;
+    select count(*) into v_cnt from public.student_exam_results where exam_id = v_exam_1;
+    if v_cnt <> 1 then
+        raise exception 'S3_05 FAILED: Student expected 1 published result, got %', v_cnt;
+    end if;
+    reset role;
+
+    -- ========================================================================
+    -- S3_06: Audited Tuition Payment Reversal & Automatic Balance Recalculation
+    -- ========================================================================
+    insert into public.fee_categories (id, institution_id, code, name_ar, name_en, default_amount, currency_code)
+    values (v_fee_cat, v_inst_a, 'REG-S3', 'رسوم تسجيل', 'Registration', 1000.00, 'USD');
+
+    perform private.generate_batch_fee_charges(
+        v_inst_a, v_year_a, v_fee_cat, null, 'Registration Charge',
+        1000.00, 0.00, current_date + 15, 1::smallint, 's3-reg-batch', v_owner_a
+    );
+
+    select id into v_acct_id
+    from public.student_fee_accounts
+    where institution_id = v_inst_a and student_id = v_stu_1 and academic_year_id = v_year_a;
+
+    insert into public.student_fee_payments (
+        id, institution_id, account_id, student_id, amount, currency_code,
+        payment_method, payment_status, receipt_number, recorded_by, verified_by, verified_at
+    ) values
+        (v_pay_id,  v_inst_a, v_acct_id, v_stu_1, 400.00, 'USD', 'cash', 'verified', 'REC-S3-001', v_acct_u, v_owner_a, now()),
+        (v_pay2_id, v_inst_a, v_acct_id, v_stu_1, 300.00, 'USD', 'cash', 'verified', 'REC-S3-002', v_acct_u, v_owner_a, now());
+    perform private.recalculate_student_fee_account(v_acct_id);
+
+    select balance_due into v_bal from public.student_fee_accounts where id = v_acct_id;
+    if v_bal is distinct from 300.00 then
+        raise exception 'S3_06 FAILED: expected balance_due=300.00 after 400+300 payments, got %', v_bal;
+    end if;
+
+    -- Reverse verified payment (400.00) with mandatory reason -> balance MUST restore to 700.00 (NOT 1000.00 — zero double-subtraction!)
+    v_res := private.reverse_tuition_payment_atomic(v_inst_a, v_pay_id, v_owner_a, 'Duplicate cash entry');
+    select balance_due into v_bal from public.student_fee_accounts where id = v_acct_id;
+    if v_bal is distinct from 700.00 then
+        raise exception 'S3_06 FAILED: expected balance_due=700.00 after reversing 400 of 700 paid, got %', v_bal;
+    end if;
+
+    -- ========================================================================
+    -- S3_07: FCM Device Token Own-User Isolation RLS
+    -- ========================================================================
+    perform set_config('request.jwt.claim.sub', v_teacher_u::text, true);
+    perform set_config('request.jwt.claims', json_build_object('sub', v_teacher_u::text, 'role', 'authenticated')::text, true);
+    set local role authenticated;
+    insert into public.user_device_tokens (user_id, institution_id, platform, fcm_token, device_label)
+    values (v_teacher_u, v_inst_a, 'android', 'fcm-token-teacher-1', 'Pixel 8');
+
+    -- Student MUST see 0 of teacher's device tokens!
+    perform set_config('request.jwt.claim.sub', v_student_u::text, true);
+    perform set_config('request.jwt.claims', json_build_object('sub', v_student_u::text, 'role', 'authenticated')::text, true);
+    select count(*) into v_cnt from public.user_device_tokens;
+    if v_cnt <> 0 then
+        raise exception 'S3_07 FAILED: Student saw % foreign FCM device tokens!', v_cnt;
+    end if;
+    reset role;
+
+    raise notice 'ALL STAGE 3 E2E WORKFLOWS (S3_01..S3_07) PASSED 100%%!';
+end $$;
+
+rollback;

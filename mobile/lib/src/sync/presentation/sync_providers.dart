@@ -89,6 +89,18 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     await ref.read(supabaseAuthServiceProvider).sendPasswordResetEmail(email: email);
   }
 
+  /// Stage 2/3: Switches active institution strictly for THIS device session.
+  Future<AuthSession?> switchActiveInstitution(String targetInstitutionId) async {
+    final current = state.valueOrNull;
+    if (current == null || !current.hasCloudToken) return current;
+    final updated = await ref.read(supabaseAuthServiceProvider).switchActiveInstitution(
+          currentSession: current,
+          targetInstitutionId: targetInstitutionId,
+        );
+    state = AsyncData(updated);
+    return updated;
+  }
+
   Future<Map<String, dynamic>> activatePortalAccount({
     required String institutionCode,
     required String academicOrSeatingNumber,

@@ -62,6 +62,218 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
     super.dispose();
   }
 
+  Future<void> _openBatchGenerateDialog({
+    required List<AcademicYearEntity> years,
+    required List<AcademicUnitEntity> units,
+  }) async {
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    if (years.isEmpty) return;
+    final s2Repo = ref.read(stage2IntegrationRepositoryProvider);
+    await s2Repo.seedDefaultFeeCategories(institutionId: widget.institutionId);
+    final categories = await s2Repo.watchFeeCategories(widget.institutionId).first;
+    if (!mounted || categories.isEmpty) return;
+
+    var yearId = years.first.id;
+    var catId = categories.first.id;
+    var scope = 'institution';
+    String? targetUnitId = units.isNotEmpty ? units.first.id : null;
+    final amountCtrl = TextEditingController(text: categories.first.defaultAmount.toStringAsFixed(0));
+    final batchKeyCtrl = TextEditingController(
+      text: 'BATCH-${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}',
+    );
+    final dueCtrl = TextEditingController(
+      text: DateTime.now().add(const Duration(days: 30)).toIso8601String().substring(0, 10),
+    );
+    final notesCtrl = TextEditingController(text: categories.first.name);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('توليد استحقاقات رسوم جماعية (دون تكرار)', 'Idempotent Batch Tuition Generation')),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    value: yearId,
+                    decoration: InputDecoration(labelText: s.t('السنة الدراسية', 'Academic Year')),
+                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name))],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => yearId = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: catId,
+                    decoration: InputDecoration(labelText: s.t('نوع الرسوم *', 'Fee Category *')),
+                    items: [for (final c in categories) DropdownMenuItem<String>(value: c.id, child: Text('${c.name} (${c.defaultAmount.toStringAsFixed(0)} ${c.currencyCode})'))],
+                    onChanged: (v) {
+                      if (v == null) return;
+                      final chosen = categories.firstWhere((c) => c.id == v);
+                      setDlg(() {
+                        catId = v;
+                        amountCtrl.text = chosen.defaultAmount.toStringAsFixed(0);
+                        notesCtrl.text = chosen.name;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: scope,
+                    decoration: InputDecoration(labelText: s.t('النطاق المستهدف', 'Target Scope')),
+                    items: [
+                      DropdownMenuItem<String>(value: 'institution', child: Text(s.t('جميع طلاب المؤسسة', 'All Institution Students'))),
+                      DropdownMenuItem<String>(value: 'academic_unit', child: Text(s.t('صف / شعبة محددة', 'Specific Class / Section'))),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => scope = v);
+                    },
+                  ),
+                  if (scope == 'academic_unit' && units.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: targetUnitId,
+                      decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
+                      items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text(u.name))],
+                      onChanged: (v) => setDlg(() => targetUnitId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(labelText: s.t('المبلغ *', 'Amount *')),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: batchKeyCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.t('مفتاح الدفعة لمنع التكرار (Batch Key) *', 'Idempotency Batch Key *'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: dueCtrl,
+                    decoration: InputDecoration(labelText: s.t('تاريخ الاستحقاق (YYYY-MM-DD)', 'Due Date')),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: notesCtrl,
+                    decoration: InputDecoration(labelText: s.t('الوصف', 'Description')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: () async {
+                final amt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+                if (amt <= 0 || batchKeyCtrl.text.trim().isEmpty) return;
+                final res = await s2Repo.generateBatchFeeCharges(
+                  institutionId: widget.institutionId,
+                  academicYearId: yearId,
+                  categoryId: catId,
+                  batchKey: batchKeyCtrl.text.trim(),
+                  amount: amt,
+                  targetScope: scope,
+                  targetAcademicUnitId: scope == 'academic_unit' ? targetUnitId : null,
+                  dueDateIso: dueCtrl.text.trim().isEmpty ? null : dueCtrl.text.trim(),
+                  notes: notesCtrl.text.trim(),
+                  createdBy: widget.currentUserId,
+                );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(s.t(
+                      'تم توليد ${res.createdCount} استحقاقاً جديداً وتخطي ${res.skippedCount} مكرراً بأمان ✓',
+                      'Generated ${res.createdCount} charge(s), skipped ${res.skippedCount} duplicate(s) ✓',
+                    )),
+                  ),
+                );
+              },
+              child: Text(s.t('توليد الاستحقاقات', 'Generate Charges')),
+            ),
+          ],
+        ),
+      ),
+    );
+    amountCtrl.dispose();
+    batchKeyCtrl.dispose();
+    dueCtrl.dispose();
+    notesCtrl.dispose();
+  }
+
+  Future<void> _openReversePaymentDialog(StudentFeePaymentEntity payment) async {
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final reasonCtrl = TextEditingController();
+    String? err;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('عكس دفعة معتمدة بتدقيق (بدون حذف)', 'Audited Payment Reversal')),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  s.t(
+                    'سيتم عكس الدفعة (${payment.amount.toStringAsFixed(0)} ${payment.currencyCode}) وإعادة احتساب الرصيد المستحق وتسجيل السبب في سجل التدقيق الدائم.',
+                    'Reverses payment (${payment.amount.toStringAsFixed(0)} ${payment.currencyCode}), recalculates balance, and appends an immutable audit log.',
+                  ),
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: reasonCtrl,
+                  decoration: InputDecoration(labelText: s.t('سبب العكس الإلزامي *', 'Mandatory Reversal Reason *')),
+                ),
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(err!, style: const TextStyle(color: SeasTheme.dangerRed, fontSize: 12.5)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: SeasTheme.dangerRed),
+              onPressed: () async {
+                try {
+                  await ref.read(stage2IntegrationRepositoryProvider).reverseVerifiedTuitionPayment(
+                        institutionId: widget.institutionId,
+                        paymentId: payment.id,
+                        actorUserId: widget.currentUserId,
+                        reason: reasonCtrl.text.trim(),
+                      );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  messenger.showSnackBar(
+                    SnackBar(content: Text(s.t('تم عكس الدفعة وتحديث الرصيد بتدقيق ✓', 'Payment reversed & audited ✓'))),
+                  );
+                } catch (e) {
+                  setDlg(() => err = e.toString().replaceFirst('Invalid argument(s): ', '').replaceFirst('Bad state: ', ''));
+                }
+              },
+              child: Text(s.t('تأكيد العكس', 'Confirm Reversal')),
+            ),
+          ],
+        ),
+      ),
+    );
+    reasonCtrl.dispose();
+  }
+
   Future<void> _openAddChargeDialog({
     required List<StudentEntity> students,
     required List<AcademicYearEntity> years,
@@ -355,10 +567,27 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                 ),
               ),
               if (widget.canManageFees)
-                FilledButton.icon(
-                  onPressed: () => unawaited(_openAddChargeDialog(students: students, years: years)),
-                  icon: const Icon(Icons.add),
-                  label: Text(s.t('إضافة رسوم / إعفاء', 'Add Fee / Exemption')),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final units = await ref
+                            .read(institutionalRepositoryProvider)
+                            .watchAcademicUnits(widget.institutionId)
+                            .first;
+                        if (!mounted) return;
+                        unawaited(_openBatchGenerateDialog(years: years, units: units));
+                      },
+                      icon: const Icon(Icons.layers_outlined),
+                      label: Text(s.t('توليد جماعي (Idempotent)', 'Batch Generate')),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () => unawaited(_openAddChargeDialog(students: students, years: years)),
+                      icon: const Icon(Icons.add),
+                      label: Text(s.t('إضافة رسوم / إعفاء', 'Add Fee / Exemption')),
+                    ),
+                  ],
                 ),
             ],
           ),
@@ -476,7 +705,19 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                               ),
                             ],
                           )
-                        : Chip(label: Text(p.paymentStatus)),
+                        : Wrap(
+                            spacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Chip(label: Text(p.paymentStatus)),
+                              if (p.paymentStatus == 'verified' && widget.canApprovePayments)
+                                OutlinedButton.icon(
+                                  onPressed: () => unawaited(_openReversePaymentDialog(p)),
+                                  icon: const Icon(Icons.undo, size: 16),
+                                  label: Text(s.t('عكس بتدقيق', 'Reverse')),
+                                ),
+                            ],
+                          ),
                   ),
                 );
               },

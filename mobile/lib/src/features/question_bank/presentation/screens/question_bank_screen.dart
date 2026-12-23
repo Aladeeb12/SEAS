@@ -39,6 +39,124 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
     super.dispose();
   }
 
+  Future<void> _openCreateQuestionGroupDialog() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final instRepo = ref.read(institutionalRepositoryProvider);
+    final s2Repo = ref.read(stage2IntegrationRepositoryProvider);
+    final years = await instRepo.watchAcademicYears(widget.institutionId).first;
+    final subjects = await instRepo.watchSubjects(widget.institutionId).first;
+    final units = await instRepo.watchAcademicUnits(widget.institutionId).first;
+    final teachers = await s2Repo.listTeacherProfiles(widget.institutionId);
+    if (!mounted) return;
+    if (years.isEmpty || subjects.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('أضف سنة دراسية ومادة واحدة على الأقل قبل إنشاء مجموعة أسئلة.')),
+      );
+      return;
+    }
+
+    var yearId = years.first.id;
+    var subjectId = subjects.first.id;
+    String? unitId = units.isNotEmpty ? units.first.id : null;
+    String? teacherProfileId = teachers.isNotEmpty ? teachers.first.id : null;
+    final titleCtrl = TextEditingController();
+    final periodCtrl = TextEditingController(text: 'الشهر الأول');
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('إنشاء مجموعة أسئلة OMR (MCQ / صح وخطأ فقط)'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(labelText: 'اسم المجموعة * (مثال: اختبار أكتوبر - الوحدة 1)'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: periodCtrl,
+                    decoration: const InputDecoration(labelText: 'الفترة / الشهر'),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: yearId,
+                    decoration: const InputDecoration(labelText: 'السنة الدراسية *'),
+                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name))],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => yearId = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: subjectId,
+                    decoration: const InputDecoration(labelText: 'المادة الدراسية *'),
+                    items: [for (final sb in subjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name))],
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => subjectId = v);
+                    },
+                  ),
+                  if (units.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String?>(
+                      value: unitId,
+                      decoration: const InputDecoration(labelText: 'الصف / الشعبة'),
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('عام')),
+                        for (final u in units) DropdownMenuItem<String?>(value: u.id, child: Text(u.name)),
+                      ],
+                      onChanged: (v) => setDlg(() => unitId = v),
+                    ),
+                  ],
+                  if (teachers.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String?>(
+                      value: teacherProfileId,
+                      decoration: const InputDecoration(labelText: 'المعلم المسؤول'),
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('مشترك')),
+                        for (final t in teachers) DropdownMenuItem<String?>(value: t.id, child: Text(t.fullName)),
+                      ],
+                      onChanged: (v) => setDlg(() => teacherProfileId = v),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () async {
+                if (titleCtrl.text.trim().isEmpty) return;
+                await s2Repo.createQuestionGroup(
+                  institutionId: widget.institutionId,
+                  academicYearId: yearId,
+                  academicUnitId: unitId,
+                  subjectId: subjectId,
+                  teacherProfileId: teacherProfileId,
+                  title: titleCtrl.text.trim(),
+                  periodLabel: periodCtrl.text.trim(),
+                );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('تم إنشاء مجموعة الأسئلة وربطها بالهيكل الأكاديمي ✓')),
+                );
+              },
+              child: const Text('إنشاء المجموعة'),
+            ),
+          ],
+        ),
+      ),
+    );
+    titleCtrl.dispose();
+    periodCtrl.dispose();
+  }
+
   Future<void> _openManualQuestionDialog({QuestionItemEntity? existing}) async {
     final subjectCtrl = TextEditingController(text: existing?.subjectName ?? '');
     final topicCtrl = TextEditingController(text: existing?.topic ?? '');
@@ -308,6 +426,11 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
+                      OutlinedButton.icon(
+                        onPressed: () => unawaited(_openCreateQuestionGroupDialog()),
+                        icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                        label: const Text('مجموعة أسئلة'),
+                      ),
                       OutlinedButton.icon(
                         onPressed: () => unawaited(_downloadCsvTemplate()),
                         icon: const Icon(Icons.download, size: 18),

@@ -173,7 +173,10 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               label: s.navTeachers,
               icon: Icons.assignment_ind_outlined,
               selectedIcon: Icons.assignment_ind,
-              builder: () => TeachersAndAssignmentsScreen(institutionId: session.institutionId),
+              builder: () => TeachersAndAssignmentsScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+              ),
             ),
           if (p.manageTimetable || p.manageInstitution || session.hasRole('teacher'))
             _NavItem(
@@ -265,7 +268,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 userId: session.userId,
               ),
             ),
-          if (p.omrScan || p.omrReview || p.essayGrade)
+          if (p.omrScan || p.omrReview || p.essayGrade || p.resultsApprove || p.resultsPublish)
             _NavItem(
               keyId: 'grading',
               label: s.navGrading,
@@ -275,6 +278,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionId: session.institutionId,
                 userId: session.userId,
                 canManualOverride: p.omrReview,
+                canApproveResults: p.resultsApprove,
+                canPublishResults: p.resultsPublish,
               ),
             ),
           if (p.viewReports)
@@ -365,6 +370,50 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                   ],
                 ),
                 actions: [
+                  if (session.memberships.length > 1 && session.hasCloudToken)
+                    PopupMenuButton<String>(
+                      tooltip: s.t('تبديل المؤسسة النشطة لهذه الجلسة', 'Switch Active Institution (Session-Scoped)'),
+                      icon: const Icon(Icons.swap_horiz),
+                      onSelected: (targetInstId) async {
+                        if (targetInstId == session.institutionId) return;
+                        final messenger = ScaffoldMessenger.of(context);
+                        try {
+                          await ref
+                              .read(authSessionProvider.notifier)
+                              .switchActiveInstitution(targetInstId);
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(s.t(
+                                'تم تبديل المؤسسة النشطة لهذه الجلسة بنجاح ✓',
+                                'Switched active institution for this session ✓',
+                              )),
+                            ),
+                          );
+                        } catch (e) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text('تعذر تبديل المؤسسة: $e')),
+                          );
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        for (final m in session.memberships)
+                          PopupMenuItem<String>(
+                            value: m.institutionId,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  m.institutionId == session.institutionId
+                                      ? Icons.check_circle
+                                      : Icons.business_outlined,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(m.institutionName),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
                   StreamBuilder<int>(
                     stream: ref
                         .watch(pilotOperationsRepositoryProvider)

@@ -12,6 +12,7 @@ import '../../../../database/repository_providers.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../domain/entities/institutional_entities.dart';
 import '../../domain/entities/student_entity.dart';
+import 'student_360_screen.dart';
 
 /// Phase 3 Unified **Students & Guardians Management** Screen:
 /// - Tab 1: Students (Add, Edit, Seating Number, Class Assignment, Archive/Restore, QR ID, Bulk CSV Import)
@@ -685,6 +686,18 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              IconButton(
+                                tooltip: s.t('ملف الطالب 360', 'Student 360'),
+                                icon: const Icon(Icons.open_in_new),
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => Student360Screen(
+                                      institutionId: widget.institutionId,
+                                      student: st,
+                                    ),
+                                  ),
+                                ),
+                              ),
                               IconButton(
                                 tooltip: s.edit,
                                 icon: const Icon(Icons.edit_outlined),

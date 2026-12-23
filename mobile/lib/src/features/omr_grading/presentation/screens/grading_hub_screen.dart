@@ -23,12 +23,16 @@ class GradingHubScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String userId;
   final bool canManualOverride;
+  final bool canApproveResults;
+  final bool canPublishResults;
 
   const GradingHubScreen({
     super.key,
     required this.institutionId,
     required this.userId,
     this.canManualOverride = true,
+    this.canApproveResults = false,
+    this.canPublishResults = false,
   });
 
   @override
@@ -235,6 +239,44 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     }
   }
 
+  Future<void> _approveSubmission(SubmissionEntity sub) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(stage2IntegrationRepositoryProvider).approveExamSubmission(
+            institutionId: widget.institutionId,
+            submissionId: sub.id,
+            actorUserId: widget.userId,
+            reason: 'Approved via OMR Grading Hub',
+          );
+      messenger.showSnackBar(
+        const SnackBar(content: Text('تم اعتماد نتيجة الورقة وتسجيلها في سجل التدقيق ✓')),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _publishExamResults(ExamEntity exam) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(stage2IntegrationRepositoryProvider).publishExamResults(
+            institutionId: widget.institutionId,
+            examId: exam.id,
+            actorUserId: widget.userId,
+            reason: 'Official exam results published',
+          );
+      messenger.showSnackBar(
+        SnackBar(content: Text('تم نشر نتائج «${exam.title}» للطلاب وأولياء الأمور بتدقيق ✓')),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+      );
+    }
+  }
+
   Future<void> _overrideFlaggedQuestion(SubmissionEntity sub, int qNo, String newOpt) async {
     await ref.read(submissionRepositoryProvider).applyManualOverride(
           submissionId: sub.id,
@@ -370,6 +412,21 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                             icon: const Icon(Icons.tune),
                             label: const Text('استوديو الورقة'),
                           ),
+                          if (widget.canApproveResults && activeSub != null)
+                            FilledButton.tonalIcon(
+                              onPressed: activeSub.requiresReview
+                                  ? null
+                                  : () => unawaited(_approveSubmission(activeSub)),
+                              icon: const Icon(Icons.verified_outlined, size: 18),
+                              label: const Text('اعتماد الورقة'),
+                            ),
+                          if (widget.canPublishResults)
+                            FilledButton.icon(
+                              onPressed: () => unawaited(_publishExamResults(selectedExam)),
+                              icon: const Icon(Icons.publish, size: 18),
+                              label: const Text('نشر نتائج الاختبار'),
+                              style: FilledButton.styleFrom(backgroundColor: SeasTheme.tealSecondary),
+                            ),
                         ],
                       ),
                       if (_grading) ...[

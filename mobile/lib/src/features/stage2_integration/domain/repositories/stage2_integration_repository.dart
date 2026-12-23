@@ -1,11 +1,12 @@
-/// Pure domain entities and repository interface for **Stage 2 Core Data & Identity Integration**.
+/// Pure domain entities and repository interface for **SEAS OMR Stage 2 & Stage 3 Functional Workflows**.
 ///
 /// Covers:
-/// 1. Decoupled Teacher Profiles (created before login account, linked later without duplicates).
-/// 2. Multi-subject / multi-class / multi-section assignments & timetable teacher eligibility.
-/// 3. Centralized Students + idempotent batch tuition fee generation.
-/// 4. Hierarchical OMR Question Groups (MCQ & TRUE_FALSE only) + immutable Exam Version snapshots.
-/// 5. Multi-institution memberships cache.
+/// 1. Decoupled Teacher Profiles (created before login account, linked/invited later without duplicates).
+/// 2. Multi-subject / multi-class / multi-section assignments (`active` / `paused` / `ended`) & timetable teacher eligibility.
+/// 3. Bell Schedule templates (`Periods 1..7 + Breaks`).
+/// 4. Centralized Students + Fee Categories + Idempotent Batch Fee Generation + Audited Payment Reversals.
+/// 5. Hierarchical OMR Question Groups (`MCQ` & `TRUE_FALSE` only) + Multi-Version Immutable Exam Snapshots.
+/// 6. Strict Results Review / Approve / Publish separation with immutable audit trails.
 
 class TeacherProfileEntity {
   final String id;
@@ -31,6 +32,77 @@ class TeacherProfileEntity {
   });
 
   bool get hasLinkedAccount => userId != null && userId!.trim().isNotEmpty;
+  bool get isActive => employmentStatus == 'active';
+}
+
+class TimetableBellScheduleEntity {
+  final String id;
+  final String institutionId;
+  final String academicYearId;
+  final int periodNumber;
+  final String label;
+  final String startTime;
+  final String endTime;
+  final bool isBreak;
+
+  const TimetableBellScheduleEntity({
+    required this.id,
+    required this.institutionId,
+    required this.academicYearId,
+    required this.periodNumber,
+    required this.label,
+    required this.startTime,
+    required this.endTime,
+    this.isBreak = false,
+  });
+}
+
+class FeeCategoryEntity {
+  final String id;
+  final String institutionId;
+  final String name;
+  final double defaultAmount;
+  final String currencyCode;
+  final bool isActive;
+
+  const FeeCategoryEntity({
+    required this.id,
+    required this.institutionId,
+    required this.name,
+    required this.defaultAmount,
+    this.currencyCode = 'YER',
+    this.isActive = true,
+  });
+}
+
+class StudentFeeChargeEntity {
+  final String id;
+  final String institutionId;
+  final String studentId;
+  final String academicYearId;
+  final String? categoryId;
+  final double amount;
+  final String? dueDateIso;
+  final String? notes;
+  final String idempotencyKey;
+  final String targetScope;
+  final String? targetAcademicUnitId;
+  final DateTime createdAt;
+
+  const StudentFeeChargeEntity({
+    required this.id,
+    required this.institutionId,
+    required this.studentId,
+    required this.academicYearId,
+    this.categoryId,
+    required this.amount,
+    this.dueDateIso,
+    this.notes,
+    required this.idempotencyKey,
+    this.targetScope = 'student',
+    this.targetAcademicUnitId,
+    required this.createdAt,
+  });
 }
 
 class BatchFeeGenerationResult {
@@ -94,7 +166,9 @@ class ExamVersionSnapshotEntity {
 }
 
 abstract interface class Stage2IntegrationRepository {
-  /// Creates a teacher profile WITHOUT requiring an existing auth/user account.
+  // 1. Teacher Profiles & Multi-Class Assignments
+  Stream<List<TeacherProfileEntity>> watchTeacherProfiles(String institutionId);
+
   Future<TeacherProfileEntity> createTeacherProfile({
     required String institutionId,
     required String fullName,
@@ -104,7 +178,17 @@ abstract interface class Stage2IntegrationRepository {
     String? email,
   });
 
-  /// Links an existing `userId` to a decoupled teacher profile (blocks duplicate links).
+  Future<TeacherProfileEntity> updateTeacherProfile({
+    required String institutionId,
+    required String teacherProfileId,
+    required String fullName,
+    String? employeeCode,
+    String? specialization,
+    String? phone,
+    String? email,
+    String? employmentStatus,
+  });
+
   Future<TeacherProfileEntity> linkTeacherProfileToUser({
     required String institutionId,
     required String teacherProfileId,
@@ -113,9 +197,23 @@ abstract interface class Stage2IntegrationRepository {
 
   Future<List<TeacherProfileEntity>> listTeacherProfiles(String institutionId);
 
-  /// Validates whether a teacher (by `teacherProfileId` or `userId`) is eligible
-  /// to be scheduled for `(academicUnitId, subjectId)` — blocks owners/admins without
-  /// an active teacher profile & matching assignment!
+  Future<void> setTeacherAssignmentActiveState({
+    required String institutionId,
+    required String assignmentId,
+    required bool isActive,
+    required String actorUserId,
+    String? reason,
+  });
+
+  /// Returns ONLY active teacher profiles with an active matching assignment for
+  /// `(academicUnitId, subjectId, academicYearId)` — excludes owners/admins/unassigned users!
+  Future<List<TeacherProfileEntity>> listEligibleTeachersForSlot({
+    required String institutionId,
+    required String academicUnitId,
+    required String subjectId,
+    required String academicYearId,
+  });
+
   Future<bool> isTeacherEligibleForTimetable({
     required String institutionId,
     required String academicUnitId,
@@ -124,8 +222,50 @@ abstract interface class Stage2IntegrationRepository {
     String? userId,
   });
 
-  /// Idempotently generates tuition fee charges for all targeted students using a
-  /// deterministic `idempotencyKey` (`institution:year:category:batchKey:student`).
+  // 2. Bell Schedules (`Periods 1..7 + Breaks`)
+  Stream<List<TimetableBellScheduleEntity>> watchBellSchedules(
+    String institutionId, {
+    String? academicYearId,
+  });
+
+  Future<TimetableBellScheduleEntity> upsertBellSchedule({
+    String? id,
+    required String institutionId,
+    required String academicYearId,
+    required int periodNumber,
+    required String label,
+    required String startTime,
+    required String endTime,
+    bool isBreak = false,
+  });
+
+  Future<void> seedDefaultSevenPeriodBellSchedule({
+    required String institutionId,
+    required String academicYearId,
+  });
+
+  // 3. Tuition Fee Categories, Idempotent Batch Charges & Audited Payment Reversals
+  Stream<List<FeeCategoryEntity>> watchFeeCategories(String institutionId);
+
+  Future<FeeCategoryEntity> upsertFeeCategory({
+    String? id,
+    required String institutionId,
+    required String name,
+    required double defaultAmount,
+    String currencyCode = 'YER',
+    bool isActive = true,
+  });
+
+  Future<void> seedDefaultFeeCategories({
+    required String institutionId,
+    String currencyCode = 'YER',
+  });
+
+  Stream<List<StudentFeeChargeEntity>> watchFeeCharges(
+    String institutionId, {
+    String? studentId,
+  });
+
   Future<BatchFeeGenerationResult> generateBatchFeeCharges({
     required String institutionId,
     required String academicYearId,
@@ -134,12 +274,30 @@ abstract interface class Stage2IntegrationRepository {
     required double amount,
     String targetScope = 'institution',
     String? targetAcademicUnitId,
+    String? studentId,
     String? dueDateIso,
     String? notes,
     String? createdBy,
   });
 
-  /// Creates a hierarchical OMR Question Group linked to Year, Term, Class, Subject & Teacher.
+  /// Reverses a verified payment WITHOUT deleting it, recalculates `student_fee_accounts`,
+  /// and writes an immutable entry in `audit_logs`.
+  Future<void> reverseVerifiedTuitionPayment({
+    required String institutionId,
+    required String paymentId,
+    required String actorUserId,
+    required String reason,
+  });
+
+  // 4. Hierarchical Question Groups & Immutable Multi-Version Exam Snapshots
+  Stream<List<QuestionGroupEntity>> watchQuestionGroups(
+    String institutionId, {
+    String? academicYearId,
+    String? subjectId,
+    String? academicUnitId,
+    String? teacherProfileId,
+  });
+
   Future<QuestionGroupEntity> createQuestionGroup({
     required String institutionId,
     required String academicYearId,
@@ -152,10 +310,13 @@ abstract interface class Stage2IntegrationRepository {
     String status = 'draft',
   });
 
-  /// Validates strict SEAS OMR question type policy (`MCQ` & `TRUE_FALSE` only).
   void assertValidOmrQuestionType(String questionType);
 
-  /// Locks an immutable Exam Version Snapshot so later question bank edits NEVER affect it.
+  Stream<List<ExamVersionSnapshotEntity>> watchExamVersionSnapshots(
+    String institutionId, {
+    String? examId,
+  });
+
   Future<ExamVersionSnapshotEntity> createLockedExamVersionSnapshot({
     required String institutionId,
     required String examId,
@@ -164,5 +325,30 @@ abstract interface class Stage2IntegrationRepository {
     required List<Map<String, dynamic>> frozenQuestions,
   });
 
+  /// Generates 1..4 locked versions (`A`, `B`, `C`, `D`) with deterministic shuffled
+  /// order per version so later question bank edits NEVER affect locked exam versions.
+  Future<List<ExamVersionSnapshotEntity>> generateMultipleLockedExamVersions({
+    required String institutionId,
+    required String examId,
+    required List<Map<String, dynamic>> sourceQuestions,
+    int versionCount = 2,
+    required String actorUserId,
+  });
+
   Future<ExamVersionSnapshotEntity?> getExamVersionSnapshot(String snapshotId);
+
+  // 5. Results Separation (Review -> Approve -> Publish)
+  Future<void> approveExamSubmission({
+    required String institutionId,
+    required String submissionId,
+    required String actorUserId,
+    String? reason,
+  });
+
+  Future<void> publishExamResults({
+    required String institutionId,
+    required String examId,
+    required String actorUserId,
+    String? reason,
+  });
 }

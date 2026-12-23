@@ -24,6 +24,19 @@ class DriftSubmissionRepository implements SubmissionRepository {
   }
 
   @override
+  Stream<List<SubmissionEntity>> watchStudentSubmissions(String institutionId, String studentId) {
+    final query = _db.select(_db.submissions)
+      ..where(
+        (t) =>
+            t.institutionId.equals(institutionId) &
+            t.studentId.equals(studentId) &
+            t.deletedAt.isNull(),
+      )
+      ..orderBy([(t) => OrderingTerm.desc(t.scannedAt)]);
+    return query.watch().map((rows) => rows.map(_mapRow).toList());
+  }
+
+  @override
   Future<SubmissionEntity?> getSubmissionById(String submissionId) async {
     final row = await (_db.select(_db.submissions)
           ..where((t) => t.id.equals(submissionId) & t.deletedAt.isNull()))

@@ -10,6 +10,7 @@ import '../../../../core/utils/qr_payload_signer.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../omr_grading/presentation/providers/omr_providers.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
+import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/exam_entity.dart';
 
 /// Offline-First Exams & Answer Key Manager + Question Bank Import + One-Click A4 OMR PDF Printing.
@@ -285,6 +286,78 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     );
   }
 
+  Future<void> _generateLockedVersionsDialog(ExamEntity exam) async {
+    final messenger = ScaffoldMessenger.of(context);
+    var versionCount = 2;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('توليد وتقفيل نسخ اختبار متعددة — ${exam.title}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'سيتم تثبيت نص الأسئلة والخيارات وترتيبها ومفتاح إجابة كل نسخة كـ Snapshot مقفل لا يتأثر بأي تعديل لاحق في بنك الأسئلة.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment<int>(value: 1, label: Text('A')),
+                  ButtonSegment<int>(value: 2, label: Text('A, B')),
+                  ButtonSegment<int>(value: 3, label: Text('A, B, C')),
+                  ButtonSegment<int>(value: 4, label: Text('A–D')),
+                ],
+                selected: <int>{versionCount},
+                onSelectionChanged: (sel) => setDlg(() => versionCount = sel.first),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('إلغاء')),
+            FilledButton.icon(
+              onPressed: () async {
+                final baseKey = exam.answerKeyForVersion('A');
+                final sourceMaps = baseKey
+                    .map(
+                      (q) => <String, dynamic>{
+                        'question_number': q.questionNumber,
+                        'question_type': q.type == OmrQuestionType.trueFalse ? 'TRUE_FALSE' : 'MCQ',
+                        'correct_answer': q.correctOption,
+                        'max_marks': q.marks,
+                      },
+                    )
+                    .toList();
+                final created = await ref
+                    .read(stage2IntegrationRepositoryProvider)
+                    .generateMultipleLockedExamVersions(
+                      institutionId: widget.institutionId,
+                      examId: exam.id,
+                      sourceQuestions: sourceMaps,
+                      versionCount: versionCount,
+                      actorUserId: widget.userId,
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'تم توليد وتقفيل ${created.length} نسخة (${created.map((v) => v.versionCode).join(", ")}) كـ Snapshots ثابتة ✓',
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.lock_outline),
+              label: const Text('توليد وتقفيل النسخ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _printGenericSheet(ExamEntity exam) async {
     setState(() => _generatingPdf = true);
     try {
@@ -498,11 +571,39 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 10),
+                                  const SizedBox(height: 8),
+                                  StreamBuilder<List<ExamVersionSnapshotEntity>>(
+                                    stream: ref
+                                        .watch(stage2IntegrationRepositoryProvider)
+                                        .watchExamVersionSnapshots(widget.institutionId, examId: exam.id),
+                                    builder: (context, verSnap) {
+                                      final versions = verSnap.data ?? const <ExamVersionSnapshotEntity>[];
+                                      if (versions.isEmpty) return const SizedBox.shrink();
+                                      return Padding(
+                                        padding: const EdgeInsets.only(bottom: 8),
+                                        child: Wrap(
+                                          spacing: 6,
+                                          children: [
+                                            for (final v in versions)
+                                              Chip(
+                                                visualDensity: VisualDensity.compact,
+                                                avatar: const Icon(Icons.lock, size: 14),
+                                                label: Text('نسخة ${v.versionCode} (${v.totalMarks.toStringAsFixed(0)} درجة)'),
+                                              ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
                                   Wrap(
                                     spacing: 8,
                                     runSpacing: 8,
                                     children: [
+                                      FilledButton.icon(
+                                        onPressed: () => unawaited(_generateLockedVersionsDialog(exam)),
+                                        icon: const Icon(Icons.layers, size: 18),
+                                        label: const Text('توليد نسخ مقفلة (A–D)'),
+                                      ),
                                       FilledButton.tonalIcon(
                                         onPressed: _generatingPdf ? null : () => unawaited(_printGenericSheet(exam)),
                                         icon: const Icon(Icons.grid_on, size: 18),

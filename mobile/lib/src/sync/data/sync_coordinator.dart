@@ -16,7 +16,36 @@ import 'supabase_rest_gateway.dart';
 /// UTC incremental watermarks, and conflict resolution with permanent `sync_conflicts_log` auditing.
 class SyncCoordinator {
   static const Uuid _uuid = Uuid();
-  static const List<String> _dependencyOrder = [
+  static const List<String> _pushOrder = [
+    'institutions',
+    'academic_years',
+    'terms',
+    'academic_units',
+    'subjects',
+    'teacher_profiles',
+    'teacher_assignments',
+    'timetable_bell_schedules',
+    'timetable_slots',
+    'students',
+    'guardians',
+    'student_guardians',
+    'fee_categories',
+    'student_fee_accounts',
+    'student_fee_charges',
+    'student_fee_payments',
+    'question_groups',
+    'question_bank',
+    'exams',
+    'submissions',
+    'attendance_sessions',
+    'homework_assignments',
+    'homework_submissions',
+    'student_notes',
+    'announcements',
+    'notifications',
+  ];
+
+  static const List<String> _pullTables = [
     'institutions',
     'academic_units',
     'students',
@@ -87,7 +116,7 @@ class SyncCoordinator {
       // ---------------------------------------------------------------------
       // Stage 1: Push Outbox Queue in Strict Foreign-Key Dependency Order
       // ---------------------------------------------------------------------
-      for (final entityType in _dependencyOrder) {
+      for (final entityType in _pushOrder) {
         final entries = await (_db.select(_db.syncOutboxEntries)
               ..where((t) => t.entityType.equals(entityType))
               ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
@@ -189,7 +218,7 @@ class SyncCoordinator {
       // ---------------------------------------------------------------------
       // Stage 3: Incremental Watermark Pull (`updated_at > last_pulled_at`)
       // ---------------------------------------------------------------------
-      for (final table in _dependencyOrder) {
+      for (final table in _pullTables) {
         final cursor = await _db.getSyncCursor(table);
         final remoteRows = await _gateway.pullSince(
           table: table,
@@ -256,6 +285,42 @@ class SyncCoordinator {
         await (_db.update(_db.submissions)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const SubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'teacher_profiles':
+        await (_db.update(_db.teacherProfiles)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const TeacherProfilesCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'teacher_assignments':
+        await (_db.update(_db.teacherAssignments)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const TeacherAssignmentsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'timetable_bell_schedules':
+        await (_db.update(_db.timetableBellSchedules)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const TimetableBellSchedulesCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'timetable_slots':
+        await (_db.update(_db.timetableSlots)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const TimetableSlotsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'fee_categories':
+        await (_db.update(_db.feeCategories)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const FeeCategoriesCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'student_fee_accounts':
+        await (_db.update(_db.studentFeeAccounts)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentFeeAccountsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'student_fee_charges':
+        await (_db.update(_db.studentFeeCharges)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentFeeChargesCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'student_fee_payments':
+        await (_db.update(_db.studentFeePayments)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentFeePaymentsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'question_groups':
+        await (_db.update(_db.questionGroups)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const QuestionGroupsCompanion(syncStatus: Value(SyncStateValues.synced)));
     }
   }
 
