@@ -211,7 +211,9 @@ class _Student360ScreenState extends ConsumerState<Student360Screen>
                         backgroundColor: sub.requiresReview
                             ? tokens.goldAccent.withAlpha(45)
                             : tokens.tealAccent.withAlpha(40),
-                        child: Text('${sub.percentage.toStringAsFixed(0)}%'),
+                        child: Text(
+                          '${(sub.totalMarks > 0 ? (sub.finalScore / sub.totalMarks) * 100 : 0).toStringAsFixed(0)}%',
+                        ),
                       ),
                       title: Text('${s.t("الدرجة", "Score")}: ${sub.finalScore} / ${sub.totalMarks}'),
                       subtitle: Text(

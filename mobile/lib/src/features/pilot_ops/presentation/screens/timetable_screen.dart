@@ -80,7 +80,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                     dense: true,
                     leading: Icon(
                       b.isBreak ? Icons.free_breakfast_outlined : Icons.access_time,
-                      color: b.isBreak ? SeasTheme.goldAccent : SeasTheme.primaryNavy,
+                      color: b.isBreak ? SeasTheme.goldAccent : SeasTheme.navyPrimary,
                     ),
                     title: Text(b.label, style: const TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: Text('${b.startTime} — ${b.endTime}'),
@@ -636,7 +636,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                                 tokens.primaryNavy.withAlpha(24),
                                               ),
                                               border: TableBorder.all(
-                                                color: tokens.borderSubtle,
+                                                color: tokens.cardBorder,
                                                 borderRadius: BorderRadius.circular(8),
                                               ),
                                               dataRowMinHeight: 68,

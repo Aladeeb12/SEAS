@@ -1,12 +1,12 @@
-/// Pure domain entities and repository interface for **SEAS OMR Stage 2 & Stage 3 Functional Workflows**.
-///
-/// Covers:
-/// 1. Decoupled Teacher Profiles (created before login account, linked/invited later without duplicates).
-/// 2. Multi-subject / multi-class / multi-section assignments (`active` / `paused` / `ended`) & timetable teacher eligibility.
-/// 3. Bell Schedule templates (`Periods 1..7 + Breaks`).
-/// 4. Centralized Students + Fee Categories + Idempotent Batch Fee Generation + Audited Payment Reversals.
-/// 5. Hierarchical OMR Question Groups (`MCQ` & `TRUE_FALSE` only) + Multi-Version Immutable Exam Snapshots.
-/// 6. Strict Results Review / Approve / Publish separation with immutable audit trails.
+// Pure domain entities and repository interface for SEAS OMR Stage 2 & Stage 3 Functional Workflows.
+//
+// Covers:
+// 1. Decoupled Teacher Profiles (created before login account, linked/invited later without duplicates).
+// 2. Multi-subject / multi-class / multi-section assignments (active / paused / ended) & timetable teacher eligibility.
+// 3. Bell Schedule templates (Periods 1..7 + Breaks).
+// 4. Centralized Students + Fee Categories + Idempotent Batch Fee Generation + Audited Payment Reversals.
+// 5. Hierarchical OMR Question Groups (MCQ & TRUE_FALSE only) + Multi-Version Immutable Exam Snapshots.
+// 6. Strict Results Review / Approve / Publish separation with immutable audit trails.
 
 class TeacherProfileEntity {
   final String id;
