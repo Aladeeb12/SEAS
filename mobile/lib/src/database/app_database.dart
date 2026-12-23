@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import 'tables/core_tables.dart';
 import 'tables/institutional_tables.dart';
 import 'tables/pilot_tables.dart';
+import 'tables/stage2_integration_tables.dart';
 import 'tables/sync_tables.dart';
 
 part 'app_database.g.dart';
@@ -44,6 +45,13 @@ part 'app_database.g.dart';
     ResultAccessPolicies,
     StudentResultHolds,
     WhatsappConfigs,
+    InstitutionMemberships,
+    TeacherProfiles,
+    TimetableBellSchedules,
+    FeeCategories,
+    StudentFeeCharges,
+    QuestionGroups,
+    ExamVersionSnapshots,
     SyncOutboxEntries,
     MediaUploadQueue,
     SyncCursors,
@@ -60,7 +68,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   static QueryExecutor _openPersistentConnection() {
     return driftDatabase(name: 'seas_omr_enterprise_v4');
@@ -126,6 +134,15 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(studentResultHolds);
           await m.createTable(whatsappConfigs);
         }
+        if (from < 5) {
+          await m.createTable(institutionMemberships);
+          await m.createTable(teacherProfiles);
+          await m.createTable(timetableBellSchedules);
+          await m.createTable(feeCategories);
+          await m.createTable(studentFeeCharges);
+          await m.createTable(questionGroups);
+          await m.createTable(examVersionSnapshots);
+        }
         await _createPerformanceIndexes();
       },
       beforeOpen: (OpeningDetails details) async {
@@ -177,6 +194,18 @@ class AppDatabase extends _$AppDatabase {
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_outbox_entity ON sync_outbox(entity_type, entity_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_memberships_user ON institution_memberships(user_id, institution_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_teacher_profiles_inst ON teacher_profiles(institution_id, user_id)',
+    );
+    await customStatement(
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_local_fee_charges_idempotency ON student_fee_charges(institution_id, idempotency_key)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_question_groups_scope ON question_groups(institution_id, academic_year_id, subject_id)',
     );
   }
 

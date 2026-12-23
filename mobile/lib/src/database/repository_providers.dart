@@ -16,6 +16,8 @@ import '../features/pilot_ops/data/repositories/drift_pilot_operations_repositor
 import '../features/pilot_ops/domain/repositories/pilot_operations_repository.dart';
 import '../features/question_bank/data/repositories/drift_question_bank_repository.dart';
 import '../features/question_bank/domain/repositories/question_bank_repository.dart';
+import '../features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
+import '../features/stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../infrastructure/backends/supabase/supabase_backend_adapter.dart';
 import 'database_providers.dart';
 
@@ -56,4 +58,8 @@ final submissionRepositoryProvider = Provider<SubmissionRepository>((ref) {
 
 final pilotOperationsRepositoryProvider = Provider<PilotOperationsRepository>((ref) {
   return DriftPilotOperationsRepository(ref.watch(appDatabaseProvider));
+});
+
+final stage2IntegrationRepositoryProvider = Provider<Stage2IntegrationRepository>((ref) {
+  return DriftStage2IntegrationRepository(ref.watch(appDatabaseProvider));
 });

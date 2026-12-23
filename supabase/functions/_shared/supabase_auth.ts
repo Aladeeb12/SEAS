@@ -1,22 +1,33 @@
-// SEAS OMR — Shared Server-Authoritative Auth, Multi-Role RBAC, Tenant & Audit Helper
+// SEAS OMR — Shared Server-Authoritative Auth, Session-Scoped Multi-Tenant RBAC & Audit Helper
 // Target Runtime: Supabase Edge Functions (Deno)
+// Stage 2 Upgrade: Resolves active institution per session (`x-seas-session-id` /
+// `x-seas-institution-id`) validated against `public.institution_memberships` (Fail-Closed).
 
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
 export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-seas-session-id, x-seas-institution-id",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
 };
+
+export interface InstitutionMembershipInfo {
+  institutionId: string;
+  membershipStatus: string;
+  isDefault: boolean;
+}
 
 export interface AuthContext {
   userId: string;
   email: string;
   userScope: "platform" | "institution";
   institutionId: string | null;
+  sessionKey: string | null;
   primaryRole: string | null;
   activeRoles: string[];
   effectivePermissions: Set<string>;
+  memberships: InstitutionMembershipInfo[];
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -75,6 +86,66 @@ export async function authenticateRequest(
     return { errorResponse: jsonResponse({ error: "FORBIDDEN: User profile is missing or inactive." }, 403) };
   }
 
+  const userScope = userRow.user_scope as "platform" | "institution";
+  const sessionKey = (req.headers.get("x-seas-session-id") ?? "").trim() || null;
+  const requestedInstHeader = (req.headers.get("x-seas-institution-id") ?? "").trim() || null;
+
+  let activeInstitutionId: string | null = null;
+  let memberships: InstitutionMembershipInfo[] = [];
+
+  if (userScope === "institution") {
+    const { data: membershipRows } = await adminClient
+      .from("institution_memberships")
+      .select("institution_id, membership_status, is_default")
+      .eq("user_id", userId)
+      .eq("membership_status", "active")
+      .is("deleted_at", null);
+
+    memberships = (membershipRows ?? []).map((m) => ({
+      institutionId: String(m.institution_id),
+      membershipStatus: String(m.membership_status),
+      isDefault: Boolean(m.is_default),
+    }));
+
+    const activeInstSet = new Set(memberships.map((m) => m.institutionId));
+
+    // Priority 1: Verified Session-Scoped Context (never collides across devices)
+    if (sessionKey) {
+      const sessionKeyHash = await sha256Hex(sessionKey);
+      const { data: sessRow } = await adminClient
+        .from("user_session_contexts")
+        .select("active_institution_id, revoked_at")
+        .eq("user_id", userId)
+        .eq("session_key_hash", sessionKeyHash)
+        .maybeSingle();
+
+      if (!sessRow || sessRow.revoked_at !== null || !activeInstSet.has(String(sessRow.active_institution_id))) {
+        return {
+          errorResponse: jsonResponse(
+            { error: "SESSION_REVOKED_OR_INVALID: Active session context is invalid or revoked." },
+            403,
+          ),
+        };
+      }
+      activeInstitutionId = String(sessRow.active_institution_id);
+    } else if (requestedInstHeader) {
+      // Priority 2: Explicit institution header validated strictly against active memberships (Fail-Closed)
+      if (!activeInstSet.has(requestedInstHeader)) {
+        return {
+          errorResponse: jsonResponse(
+            { error: "TENANT_MEMBERSHIP_DENIED: User does not hold an active membership in the requested institution." },
+            403,
+          ),
+        };
+      }
+      activeInstitutionId = requestedInstHeader;
+    } else {
+      // Priority 3: Default active membership or legacy users.institution_id
+      const def = memberships.find((m) => m.isDefault) ?? memberships[0];
+      activeInstitutionId = def ? def.institutionId : (userRow.institution_id ? String(userRow.institution_id) : null);
+    }
+  }
+
   const { data: roleRows } = await adminClient
     .from("user_roles")
     .select("role_code, role_scope, institution_id")
@@ -83,8 +154,8 @@ export async function authenticateRequest(
 
   const activeRoles = (roleRows ?? [])
     .filter((r) =>
-      r.role_scope === userRow.user_scope &&
-      (r.institution_id ?? null) === (userRow.institution_id ?? null)
+      r.role_scope === userScope &&
+      (r.institution_id ?? null) === (activeInstitutionId ?? null)
     )
     .map((r) => String(r.role_code));
 
@@ -106,8 +177,8 @@ export async function authenticateRequest(
 
   for (const ov of overrideRows ?? []) {
     if (
-      ov.permission_scope !== userRow.user_scope ||
-      (ov.institution_id ?? null) !== (userRow.institution_id ?? null)
+      ov.permission_scope !== userScope ||
+      (ov.institution_id ?? null) !== (activeInstitutionId ?? null)
     ) {
       continue;
     }
@@ -120,18 +191,20 @@ export async function authenticateRequest(
     ctx: {
       userId,
       email: authData.user.email ?? String(userRow.email_or_username ?? ""),
-      userScope: userRow.user_scope as "platform" | "institution",
-      institutionId: userRow.institution_id ? String(userRow.institution_id) : null,
-      primaryRole: userRow.role ? String(userRow.role) : null,
+      userScope,
+      institutionId: activeInstitutionId,
+      sessionKey,
+      primaryRole: activeRoles[0] ?? (userRow.role ? String(userRow.role) : null),
       activeRoles,
       effectivePermissions,
+      memberships,
     },
   };
 }
 
 /**
- * Enforces Single-Tenant-Per-Account server-side: NEVER trusts a client-supplied
- * institution_id that differs from the authenticated user's bound institution_id.
+ * Enforces server-authoritative active tenant: NEVER trusts a client-supplied
+ * institution_id that differs from the session's verified active institution_id.
  */
 export function resolveAuthoritativeTenant(
   ctx: AuthContext,

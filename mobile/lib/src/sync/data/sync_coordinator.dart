@@ -79,6 +79,10 @@ class SyncCoordinator {
 
     try {
       final token = session.accessToken!;
+      _gateway.backend.auth.setSessionContext(
+        sessionKey: session.sessionKey,
+        activeInstitutionId: session.institutionId.isEmpty ? null : session.institutionId,
+      );
 
       // ---------------------------------------------------------------------
       // Stage 1: Push Outbox Queue in Strict Foreign-Key Dependency Order

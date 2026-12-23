@@ -46,6 +46,19 @@ abstract interface class AuthGateway {
     required String userId,
     required String accessToken,
   });
+
+  /// Stage 2: Lists active institution memberships for multi-institution accounts.
+  Future<List<Map<String, dynamic>>> fetchUserMemberships({
+    required String userId,
+    required String accessToken,
+  });
+
+  /// Stage 2: Binds session-scoped tenant headers (`x-seas-session-id` /
+  /// `x-seas-institution-id`) for all subsequent PostgREST & Edge Function calls.
+  void setSessionContext({
+    String? sessionKey,
+    String? activeInstitutionId,
+  });
 }
 
 /// 2. Structured Data Contract (Provider-Independent Multi-Tenant CRUD & Incremental Pull).

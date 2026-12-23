@@ -1,5 +1,44 @@
 import 'rbac_permissions.dart';
 
+/// Pure domain value object representing one active institution membership for
+/// a multi-institution user account (Stage 2 Identity Integration).
+class InstitutionMembershipSummary {
+  final String institutionId;
+  final String institutionCode;
+  final String institutionName;
+  final String membershipStatus;
+  final bool isDefault;
+
+  const InstitutionMembershipSummary({
+    required this.institutionId,
+    required this.institutionCode,
+    required this.institutionName,
+    this.membershipStatus = 'active',
+    this.isDefault = false,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'institution_id': institutionId,
+        'institution_code': institutionCode,
+        'institution_name': institutionName,
+        'membership_status': membershipStatus,
+        'is_default': isDefault,
+      };
+
+  factory InstitutionMembershipSummary.fromJson(Map<String, dynamic> json) {
+    final inst = json['institutions'] is Map<String, dynamic>
+        ? json['institutions'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return InstitutionMembershipSummary(
+      institutionId: (json['institution_id'] ?? inst['id'] ?? '').toString(),
+      institutionCode: (json['institution_code'] ?? inst['code'] ?? 'seas').toString(),
+      institutionName: (json['institution_name'] ?? inst['name'] ?? 'SEAS OMR').toString(),
+      membershipStatus: (json['membership_status'] ?? 'active').toString(),
+      isDefault: (json['is_default'] as bool?) ?? false,
+    );
+  }
+}
+
 /// Pure domain entity representing the active authenticated **SEAS OMR** session.
 ///
 /// Supports multi-role RBAC across all 15 commercial roles (`4 Platform` + `11 Institution`
@@ -26,6 +65,8 @@ class AuthSession {
   final bool isOfflineMode;
   final bool mustChangePassword;
   final bool rememberMe;
+  final String? sessionKey;
+  final List<InstitutionMembershipSummary> memberships;
 
   AuthSession({
     required this.userId,
@@ -48,6 +89,8 @@ class AuthSession {
     this.isOfflineMode = false,
     this.mustChangePassword = false,
     this.rememberMe = true,
+    this.sessionKey,
+    this.memberships = const <InstitutionMembershipSummary>[],
   })  : activeRoles = activeRoles ?? <String>[role],
         effectivePermissions = effectivePermissions ??
             RbacEvaluator.computeEffectivePermissions(activeRoles: activeRoles ?? <String>[role]),
@@ -106,6 +149,8 @@ class AuthSession {
         'is_offline_mode': isOfflineMode,
         'must_change_password': mustChangePassword,
         'remember_me': rememberMe,
+        'session_key': sessionKey,
+        'memberships': memberships.map((m) => m.toJson()).toList(),
       };
 
   factory AuthSession.fromJson(Map<String, dynamic> json) {
@@ -148,6 +193,12 @@ class AuthSession {
       isOfflineMode: (json['is_offline_mode'] as bool?) ?? false,
       mustChangePassword: (json['must_change_password'] as bool?) ?? false,
       rememberMe: (json['remember_me'] as bool?) ?? true,
+      sessionKey: json['session_key'] as String?,
+      memberships: (json['memberships'] as List<dynamic>?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(InstitutionMembershipSummary.fromJson)
+              .toList() ??
+          const <InstitutionMembershipSummary>[],
     );
   }
 
@@ -170,6 +221,8 @@ class AuthSession {
     String? linkedAcademicNumber,
     bool? mustChangePassword,
     bool? rememberMe,
+    String? sessionKey,
+    List<InstitutionMembershipSummary>? memberships,
   }) {
     return AuthSession(
       userId: userId,
@@ -192,6 +245,8 @@ class AuthSession {
       isOfflineMode: isOfflineMode ?? this.isOfflineMode,
       mustChangePassword: mustChangePassword ?? this.mustChangePassword,
       rememberMe: rememberMe ?? this.rememberMe,
+      sessionKey: sessionKey ?? this.sessionKey,
+      memberships: memberships ?? this.memberships,
     );
   }
 }

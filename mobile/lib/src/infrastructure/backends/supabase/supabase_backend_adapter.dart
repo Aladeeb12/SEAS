@@ -16,6 +16,8 @@ class SupabaseBackendAdapter
   final http.Client _httpClient;
   final String _baseUrl;
   final String _publishableKey;
+  String? _sessionKey;
+  String? _activeInstitutionId;
 
   SupabaseBackendAdapter({
     http.Client? httpClient,
@@ -32,10 +34,22 @@ class SupabaseBackendAdapter
         workflows: this,
       );
 
+  @override
+  void setSessionContext({
+    String? sessionKey,
+    String? activeInstitutionId,
+  }) {
+    _sessionKey = sessionKey?.trim().isEmpty ?? true ? null : sessionKey!.trim();
+    _activeInstitutionId =
+        activeInstitutionId?.trim().isEmpty ?? true ? null : activeInstitutionId!.trim();
+  }
+
   Map<String, String> _headers({String? bearerToken, Map<String, String>? extra}) => {
         'apikey': _publishableKey,
         'Content-Type': 'application/json',
         if (bearerToken != null) 'Authorization': 'Bearer $bearerToken',
+        if (_sessionKey != null) 'x-seas-session-id': _sessionKey!,
+        if (_activeInstitutionId != null) 'x-seas-institution-id': _activeInstitutionId!,
         ...?extra,
       };
 
@@ -195,6 +209,28 @@ class SupabaseBackendAdapter
       };
     } catch (_) {
       return const <String, dynamic>{'roles': <dynamic>[], 'overrides': <dynamic>[]};
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchUserMemberships({
+    required String userId,
+    required String accessToken,
+  }) async {
+    try {
+      return await selectRows(
+        table: 'institution_memberships',
+        accessToken: accessToken,
+        filters: <String, String>{
+          'user_id': 'eq.$userId',
+          'membership_status': 'eq.active',
+          'deleted_at': 'is.null',
+        },
+        select:
+            'id,institution_id,membership_status,is_default,institutions(id,code,name,institution_type)',
+      );
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
     }
   }
 

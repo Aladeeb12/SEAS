@@ -53,6 +53,10 @@ class SupabaseAuthService {
       if (session.hasCloudToken && session.isTokenExpired) {
         session = await refreshIfNeeded(session);
       }
+      _backend.auth.setSessionContext(
+        sessionKey: session.sessionKey,
+        activeInstitutionId: session.institutionId.isEmpty ? null : session.institutionId,
+      );
       if (!session.isStudentOrGuardian && session.institutionId.isNotEmpty) {
         final inst = await studentRepo.watchInstitution(session.institutionId).first;
         if (inst != null) {
@@ -81,6 +85,7 @@ class SupabaseAuthService {
     if (accessToken != null && accessToken.trim().isNotEmpty) {
       await _backend.auth.signOut(accessToken: accessToken);
     }
+    _backend.auth.setSessionContext(sessionKey: null, activeInstitutionId: null);
     await _tokenStore.delete(_secureSessionKey);
   }
 
@@ -249,7 +254,25 @@ class SupabaseAuthService {
       logoBase64 = instMap['logo_base64'] as String?;
     }
 
-    // Load authoritative Multi-Role RBAC assignments & overrides from Stage A tables
+    // Stage 2: Bind device-scoped session key & load multi-institution memberships
+    final sessionKey = _uuid.v4();
+    final membershipRows = userScope == 'institution'
+        ? await _backend.auth.fetchUserMemberships(
+            userId: tokens.userId,
+            accessToken: tokens.accessToken,
+          )
+        : const <Map<String, dynamic>>[];
+    final memberships = membershipRows
+        .map(InstitutionMembershipSummary.fromJson)
+        .where((m) => m.institutionId.isNotEmpty)
+        .toList();
+
+    _backend.auth.setSessionContext(
+      sessionKey: sessionKey,
+      activeInstitutionId: userScope == 'institution' && instId.isNotEmpty ? instId : null,
+    );
+
+    // Load authoritative Multi-Role RBAC assignments & overrides STRICTLY for active scope/institution
     final rbacBundle = await _backend.auth.fetchUserRbac(
       userId: tokens.userId,
       accessToken: tokens.accessToken,
@@ -258,7 +281,17 @@ class SupabaseAuthService {
     final overrideRows = (rbacBundle['overrides'] as List<dynamic>?) ?? const <dynamic>[];
 
     final activeRoles = roleRows
-        .map((r) => (r as Map<String, dynamic>)['role_code']?.toString() ?? '')
+        .whereType<Map<String, dynamic>>()
+        .where((r) {
+          final scope = r['role_scope']?.toString();
+          final roleInst = r['institution_id']?.toString() ?? '';
+          if (scope != null && scope != userScope) return false;
+          if (userScope == 'institution' && instId.isNotEmpty && roleInst.isNotEmpty) {
+            return roleInst == instId;
+          }
+          return true;
+        })
+        .map((r) => r['role_code']?.toString() ?? '')
         .where((c) => c.isNotEmpty)
         .toList();
     if (activeRoles.isEmpty && primaryRoleWire.isNotEmpty) {
@@ -269,6 +302,12 @@ class SupabaseAuthService {
     final denyOverrides = <String>[];
     for (final ov in overrideRows) {
       final m = ov as Map<String, dynamic>;
+      final ovScope = m['permission_scope']?.toString();
+      final ovInst = m['institution_id']?.toString() ?? '';
+      if (ovScope != null && ovScope != userScope) continue;
+      if (userScope == 'institution' && instId.isNotEmpty && ovInst.isNotEmpty && ovInst != instId) {
+        continue;
+      }
       final code = m['permission_code']?.toString() ?? '';
       final effect = m['effect']?.toString() ?? '';
       if (code.isEmpty) continue;
@@ -333,10 +372,70 @@ class SupabaseAuthService {
       isOfflineMode: false,
       mustChangePassword: mustChangePassword,
       rememberMe: rememberMe,
+      sessionKey: sessionKey,
+      memberships: memberships,
     );
 
     await saveSession(session);
     return session;
+  }
+
+  /// Stage 2: Switches active institution strictly for THIS device session via
+  /// `auth-switch-institution` (never mutates `users.institution_id` or other devices!).
+  Future<AuthSession> switchActiveInstitution({
+    required AuthSession currentSession,
+    required String targetInstitutionId,
+    String deviceLabel = 'SEAS Client',
+    String platform = 'windows',
+  }) async {
+    if (!currentSession.hasCloudToken) {
+      throw StateError('CLOUD_SESSION_REQUIRED: Switching institutions requires an active cloud session.');
+    }
+    final activeSessionKey = currentSession.sessionKey ?? _uuid.v4();
+    final response = await _backend.workflows.invokeWorkflow(
+      workflowName: 'auth-switch-institution',
+      payload: <String, dynamic>{
+        'action': 'switch',
+        'session_key': activeSessionKey,
+        'target_institution_id': targetInstitutionId,
+        'device_label': deviceLabel,
+        'platform': platform,
+      },
+      accessToken: currentSession.accessToken!,
+    );
+
+    final instMap = (response['active_institution'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+    final switchedRoles = ((response['active_roles'] as List<dynamic>?) ?? const <dynamic>[])
+        .map((e) => e.toString())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final switchedPerms = ((response['effective_permissions'] as List<dynamic>?) ?? const <dynamic>[])
+        .map((e) => e.toString())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    final primaryRole = switchedRoles.isNotEmpty ? switchedRoles.first : currentSession.role;
+    final parsedRole = AppRole.fromWire(primaryRole);
+
+    _backend.auth.setSessionContext(
+      sessionKey: activeSessionKey,
+      activeInstitutionId: targetInstitutionId,
+    );
+
+    final updated = currentSession.copyWith(
+      institutionId: targetInstitutionId,
+      institutionCode: (instMap['code'] as String?) ?? currentSession.institutionCode,
+      institutionName: (instMap['name'] as String?) ?? currentSession.institutionName,
+      institutionType: (instMap['institution_type'] as String?) ?? currentSession.institutionType,
+      role: parsedRole.wireValue,
+      activeRoles: switchedRoles,
+      effectivePermissions: switchedPerms,
+      permissions: parsedRole.isStudentOrGuardian
+          ? UserPermissions.readOnlyPortal
+          : UserPermissions.fromEffectiveCodes(switchedPerms),
+      sessionKey: activeSessionKey,
+    );
+    await saveSession(updated);
+    return updated;
   }
 
   /// Single-flight JWT refresh (`RC-4` fix) preventing concurrent refresh token races.
