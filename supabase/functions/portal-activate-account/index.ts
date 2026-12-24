@@ -155,7 +155,9 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
 
-      if (guardian.user_id && tokenRow.user_id && String(guardian.user_id) !== String(tokenRow.user_id)) {
+      // A token with no bound user may create the guardian account only once.
+      // Any other previously issued code must not become a password-reset route.
+      if (guardian.user_id && String(guardian.user_id) !== String(tokenRow.user_id ?? "")) {
         return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
       guardianRecord = {
@@ -242,6 +244,19 @@ Deno.serve(async (req: Request) => {
       if (guardianLinkErr) {
         await adminClient.auth.admin.deleteUser(resolvedUserId);
         return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to link guardian account." }, 500);
+      }
+
+      const { error: otherTokensError } = await adminClient
+        .from("account_activation_tokens")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("institution_id", inst.id)
+        .eq("guardian_id", guardianRecord.id)
+        .eq("target_role", "guardian")
+        .neq("id", tokenRow.id)
+        .is("consumed_at", null)
+        .is("revoked_at", null);
+      if (otherTokensError) {
+        return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to revoke previous activation codes." }, 500);
       }
 
       const { error: membershipErr } = await adminClient.from("institution_memberships").upsert(

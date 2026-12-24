@@ -71,7 +71,7 @@ Deno.serve(async (req: Request) => {
     const { error: revokeError } = await adminClient.from("account_activation_tokens")
       .update({ revoked_at: new Date().toISOString() })
       .eq("institution_id", institutionId).eq("guardian_id", guardianId)
-      .eq("student_id", studentId).eq("target_role", "guardian")
+      .eq("target_role", "guardian")
       .is("consumed_at", null).is("revoked_at", null);
     if (revokeError) return jsonResponse({ error: "PREVIOUS_ACTIVATION_CODE_REVOCATION_FAILED" }, 500);
 
