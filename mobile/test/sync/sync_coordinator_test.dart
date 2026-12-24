@@ -200,6 +200,12 @@ void main() {
               correctOption: '2',
               marks: 10.0,
             ),
+            SheetQuestionSpec(
+              questionNumber: 2,
+              type: OmrQuestionType.mcq,
+              correctOption: '1',
+              marks: 10.0,
+            ),
           ],
         },
       );
@@ -217,10 +223,10 @@ void main() {
           fiducialsDetected: true,
           detectedFiducialPixels: null,
           totalScore: 10.0,
-          maxScore: 10.0,
+          maxScore: 20.0,
           correctCount: 1,
           wrongCount: 0,
-          blankCount: 0,
+          blankCount: 1,
           doubleMarkCount: 0,
           requiresReview: true,
           processingMs: 12.0,
@@ -236,6 +242,17 @@ void main() {
               isCorrect: true,
               fillRatios: {'1': 0.02, '2': 0.91, '3': 0.03, '4': 0.01},
             ),
+            OmrQuestionGrade(
+              questionNumber: 2,
+              questionType: OmrQuestionType.mcq,
+              detectedOption: 'BLANK',
+              correctOption: '1',
+              flag: OmrAnswerFlag.blank,
+              maxMarks: 10.0,
+              earnedMarks: 0.0,
+              isCorrect: false,
+              fillRatios: {'1': 0.08, '2': 0.03, '3': 0.02, '4': 0.01},
+            ),
           ],
           annotatedAuditImageJpeg: null,
           gradedAtUtc: DateTime.now().toUtc(),
@@ -247,7 +264,9 @@ void main() {
       expect(stored.isManualOverride, isTrue);
       expect(stored.requiresReview, isTrue);
 
-      final outbox = await db.select(db.syncOutboxEntries).getSingle();
+      final outbox = await (db.select(db.syncOutboxEntries)
+            ..where((t) => t.entityType.equals('submissions')))
+          .getSingle();
       final payload = jsonDecode(outbox.payloadJson) as Map<String, dynamic>;
       expect(payload['is_manual_override'], isTrue);
       expect(payload['requires_review'], isTrue);

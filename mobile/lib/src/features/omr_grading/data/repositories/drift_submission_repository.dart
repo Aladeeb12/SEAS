@@ -111,7 +111,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
           gradingResult.resolvedStudentCode!.trim().isEmpty ||
           gradingResult.resolvedStudentCode!.contains('?') ||
           (gradingResult.studentIdRead?.requiresIdentityReview ?? false);
-      final requiresReview = gradingResult.requiresReview || identityNeedsReview || blankCount > 0 || doubleMarkCount > 0;
+      final requiresReview = identityNeedsReview || blankCount > 0 || doubleMarkCount > 0;
 
       final entity = SubmissionEntity(
         id: submissionId,
