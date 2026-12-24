@@ -69,7 +69,7 @@ final class QrPayloadSigner {
     if (parts.length == 5 && parts[0] == 'SEAS3') {
       final body = parts.sublist(0, 4).join('|');
       final verified =
-          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 8), parts[4]);
+          secret == null ? false : _constantTimeEquals(_hmacHex(body, secret, length: 8), parts[4]);
       return ParsedQrPayload(
         formatVersion: 'SEAS3',
         institutionCode: null,
@@ -84,7 +84,7 @@ final class QrPayloadSigner {
     if (parts.length == 6 && parts[0] == 'SEAS2') {
       final body = parts.sublist(0, 5).join('|');
       final verified =
-          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[5]);
+          secret == null ? false : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[5]);
       return ParsedQrPayload(
         formatVersion: 'SEAS2',
         institutionCode: parts[1],
@@ -99,7 +99,7 @@ final class QrPayloadSigner {
     if (parts.length == 5 && parts[0] == 'SEAS1') {
       final body = parts.sublist(0, 4).join('|');
       final verified =
-          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[4]);
+          secret == null ? false : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[4]);
       return ParsedQrPayload(
         formatVersion: 'SEAS1',
         institutionCode: null,
