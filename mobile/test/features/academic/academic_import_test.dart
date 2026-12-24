@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/features/academic/data/importers/academic_excel_importer.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
-import 'package:seas_mobile/src/database/tables/core_tables.dart';
 import 'package:seas_mobile/src/features/academic/domain/entities/institutional_entities.dart';
 
 void main() {
