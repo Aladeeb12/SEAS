@@ -71,7 +71,9 @@ class AppDatabase extends _$AppDatabase {
   int get schemaVersion => 5;
 
   static QueryExecutor _openPersistentConnection() {
-    return driftDatabase(name: 'seas_omr_enterprise_v4');
+    // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
+    // Changing this name silently creates a fresh empty database and strands unsynced local data.
+    return driftDatabase(name: 'seas_omr_offline_v3');
   }
 
   @override
