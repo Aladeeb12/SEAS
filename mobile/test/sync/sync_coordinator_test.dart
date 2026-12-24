@@ -312,6 +312,111 @@ void main() {
       expect(logs.single.entityType, 'submissions');
     });
 
+    test('marks pushed attendance sessions and notifications as synced only after successful upload', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'sync_states',
+        name: 'مدرسة حالات المزامنة',
+      );
+      final now = DateTime.now().toUtc();
+      await db.into(db.attendanceSessions).insert(
+            AttendanceSessionsCompanion.insert(
+              id: 'attendance-session-1',
+              institutionId: inst.id,
+              academicYearId: 'year-2026',
+              academicUnitId: 'class-10a',
+              attendanceDateIso: '2026-12-24',
+              recordedBy: 'teacher-1',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.enqueueOutboxChange(
+        entityType: 'attendance_sessions',
+        entityId: 'attendance-session-1',
+        operation: 'UPSERT',
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': 'attendance-session-1',
+          'institution_id': inst.id,
+          'academic_year_id': 'year-2026',
+          'academic_unit_id': 'class-10a',
+          'attendance_date': '2026-12-24',
+          'recorded_by': 'teacher-1',
+          'updated_at': now.toIso8601String(),
+        },
+      );
+
+      await db.into(db.appNotifications).insert(
+            AppNotificationsCompanion.insert(
+              id: 'notification-1',
+              institutionId: inst.id,
+              userId: 'teacher-1',
+              eventType: 'test_event',
+              title: 'Test',
+              body: 'Notification sync test',
+              createdAt: now,
+            ),
+          );
+      await db.enqueueOutboxChange(
+        entityType: 'notifications',
+        entityId: 'notification-1',
+        operation: 'UPSERT',
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': 'notification-1',
+          'institution_id': inst.id,
+          'user_id': 'teacher-1',
+          'event_type': 'test_event',
+          'title': 'Test',
+          'body': 'Notification sync test',
+          'created_at': now.toIso8601String(),
+        },
+      );
+
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('', 201);
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('[]', 200);
+        }
+        return http.Response('unexpected', 404);
+      });
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000004',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'معلم الاختبار',
+        email: 'sync-state@seas.edu',
+        role: 'teacher',
+        accessToken: 'sync-state-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.hasErrors, isFalse);
+      expect(report.pushedOutboxCount, 3);
+
+      final attendance = await (db.select(db.attendanceSessions)
+            ..where((t) => t.id.equals('attendance-session-1')))
+          .getSingle();
+      final notification = await (db.select(db.appNotifications)
+            ..where((t) => t.id.equals('notification-1')))
+          .getSingle();
+      expect(attendance.syncStatus, SyncStateValues.synced);
+      expect(notification.syncStatus, SyncStateValues.synced);
+      expect(await db.watchPendingOutboxCount().first, 0);
+    });
+
     test('paginates more than 200 rows with identical microsecond timestamps without skipping ties', () async {
       final inst = await studentRepo.upsertInstitution(
         code: 'keyset_sync',
