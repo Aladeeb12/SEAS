@@ -1,14 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
 import '../../../../core/theme/seas_theme.dart';
-import '../../../../core/utils/qr_payload_signer.dart';
+import '../../../../core/utils/secure_assignment_qr.dart';
+import '../../../../database/app_database.dart';
+import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
+import '../../../auth/domain/entities/auth_session.dart';
 import '../../../omr_grading/presentation/providers/omr_providers.dart';
+import '../../../../sync/presentation/sync_providers.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/exam_entity.dart';
@@ -19,6 +25,7 @@ class ExamsScreen extends ConsumerStatefulWidget {
   final String institutionName;
   final Uint8List? institutionLogoBytes;
   final String userId;
+  final AuthSession? session;
 
   const ExamsScreen({
     super.key,
@@ -26,6 +33,7 @@ class ExamsScreen extends ConsumerStatefulWidget {
     required this.institutionName,
     this.institutionLogoBytes,
     required this.userId,
+    this.session,
   });
 
   @override
@@ -391,66 +399,296 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     }
   }
 
+  Future<AuthSession> _requireCloudSession() async {
+    final initial = widget.session;
+    if (initial == null || !initial.hasCloudToken) {
+      throw StateError('طباعة أوراق QR الرسمية تتطلب تسجيل الدخول السحابي أولاً.');
+    }
+    return ref.read(supabaseAuthServiceProvider).refreshIfNeeded(initial);
+  }
+
+  Future<List<ExamVersionSnapshotEntity>> _ensureLocalLockedVersions(ExamEntity exam) async {
+    final stage2 = ref.read(stage2IntegrationRepositoryProvider);
+    var versions = await stage2
+        .watchExamVersionSnapshots(widget.institutionId, examId: exam.id)
+        .first;
+    if (versions.isEmpty) {
+      final base = exam.answerKeyForVersion('A');
+      if (base.isEmpty) throw StateError('لا يوجد مفتاح إجابة صالح لهذا الاختبار.');
+      await stage2.generateMultipleLockedExamVersions(
+        institutionId: widget.institutionId,
+        examId: exam.id,
+        sourceQuestions: base
+            .map((q) => <String, dynamic>{
+                  'question_number': q.questionNumber,
+                  'question_type': q.type.wireValue,
+                  'correct_answer': q.correctOption,
+                  'max_marks': q.marks,
+                })
+            .toList(),
+        versionCount: 1,
+        actorUserId: widget.userId,
+      );
+      versions = await stage2
+          .watchExamVersionSnapshots(widget.institutionId, examId: exam.id)
+          .first;
+    }
+    final byCode = <String, ExamVersionSnapshotEntity>{};
+    for (final version in versions.where((v) => v.isLocked)) {
+      byCode[version.versionCode] = version;
+    }
+    final sorted = byCode.values.toList()
+      ..sort((a, b) => a.versionCode.compareTo(b.versionCode));
+    if (sorted.isEmpty || !sorted.any((v) => v.versionCode == 'A')) {
+      throw StateError('يجب إنشاء النسخة الأساسية A وقفلها قبل إصدار أوراق الطلاب.');
+    }
+    return sorted;
+  }
+
+  Future<Map<String, dynamic>> _lockServerVersion({
+    required AuthSession session,
+    required ExamEntity exam,
+    required ExamVersionSnapshotEntity localVersion,
+  }) async {
+    final rawRows = jsonDecode(localVersion.questionsSnapshotJson);
+    if (rawRows is! List || rawRows.isEmpty) {
+      throw StateError('نسخة ${localVersion.versionCode} المحلية لا تحتوي Snapshot صالحاً.');
+    }
+    final questions = rawRows.map((raw) {
+      final q = Map<String, dynamic>.from(raw as Map);
+      return <String, dynamic>{
+        'question_type': q['section_type'] ?? q['question_type'] ?? 'MCQ',
+        'question_text': q['question_text_snapshot'] ?? q['question_text'] ?? '',
+        'correct_answer': q['mapped_correct_option'] ?? q['correct_answer'] ?? q['correct'],
+        'max_marks': q['marks'] ?? q['max_marks'],
+        'option_label_style': q['option_label_style_snapshot'] ?? q['option_label_style'] ?? '1234',
+        'options': q['options_snapshot_json'] ?? q['options'] ?? const <dynamic>[],
+      };
+    }).toList();
+
+    final response = await ref.read(omrServerWorkflowClientProvider).invoke(
+      session: session,
+      workflowName: 'exam-lock-version',
+      payload: <String, dynamic>{
+        'exam_id': exam.id,
+        'version_code': localVersion.versionCode,
+        'questions': questions,
+      },
+    );
+    final versionId = (response['exam_version_id'] ?? '').toString();
+    final remoteQuestions = response['questions'];
+    if (versionId.isEmpty || remoteQuestions is! List || remoteQuestions.isEmpty) {
+      throw StateError('لم يرجع الخادم نسخة امتحان مقفلة صالحة.');
+    }
+
+    final now = DateTime.now().toUtc();
+    final db = ref.read(appDatabaseProvider);
+    await db.transaction(() async {
+      await (db.delete(db.examVersionSnapshots)
+            ..where((t) =>
+                t.institutionId.equals(widget.institutionId) &
+                t.examId.equals(exam.id) &
+                t.versionCode.equals(localVersion.versionCode)))
+          .go();
+      await db.into(db.examVersionSnapshots).insert(
+            ExamVersionSnapshotsCompanion.insert(
+              id: versionId,
+              institutionId: widget.institutionId,
+              examId: exam.id,
+              versionCode: localVersion.versionCode,
+              totalMarks: (response['total_marks'] as num).toDouble(),
+              questionsSnapshotJson: jsonEncode(remoteQuestions),
+              lockedAt: now,
+              createdAt: now,
+              isLocked: const Value(true),
+              syncStatus: const Value('synced'),
+            ),
+          );
+    });
+    return response;
+  }
+
+  List<SheetQuestionSpec> _sheetQuestionsFromServerSnapshot(List<dynamic> rows) {
+    return rows.map((raw) {
+      final row = Map<String, dynamic>.from(raw as Map);
+      return SheetQuestionSpec(
+        questionNumber: (row['question_order'] as num).toInt(),
+        type: OmrQuestionType.fromWire(row['section_type'] as String),
+        correctOption: row['mapped_correct_option'] as String,
+        marks: (row['marks'] as num).toDouble(),
+      );
+    }).toList(growable: false);
+  }
+
+  Future<void> _cacheIssuedAssignments({
+    required String examId,
+    required List<dynamic> rows,
+    required Map<String, dynamic> studentById,
+  }) async {
+    final db = ref.read(appDatabaseProvider);
+    final now = DateTime.now().toUtc();
+    await db.transaction(() async {
+      for (final raw in rows) {
+        final row = Map<String, dynamic>.from(raw as Map);
+        final studentId = row['student_id'].toString();
+        final student = studentById[studentId];
+        if (student == null) throw StateError('تعذر مطابقة التعيين مع سجل الطالب محلياً.');
+        final assignmentId = row['assignment_id'].toString();
+        final tokenHash = row['token_hash'].toString();
+        final tokenId = row['token_id'].toString();
+        if (assignmentId.isEmpty || tokenId.isEmpty || !RegExp(r'^[a-f0-9]{64}$').hasMatch(tokenHash)) {
+          throw StateError('استجابة إصدار رمز QR غير مكتملة.');
+        }
+        await db.into(db.omrAssignmentCache).insertOnConflictUpdate(
+              OmrAssignmentCacheCompanion.insert(
+                id: assignmentId,
+                institutionId: widget.institutionId,
+                examId: examId,
+                examVersionId: row['exam_version_id'].toString(),
+                versionCode: row['version_code'].toString(),
+                studentId: student.id,
+                studentName: student.fullName,
+                academicNumber: student.academicNumber,
+                classSection: Value(student.classSection),
+                attemptNumber: Value((row['attempt_number'] as num).toInt()),
+                tokenId: tokenId,
+                tokenHash: tokenHash,
+                tokenRevision: Value((row['token_revision'] as num).toInt()),
+                tokenExpiresAt: DateTime.parse(row['token_expires_at'].toString()).toUtc(),
+                assignmentStatus: const Value('printed'),
+                createdAt: now,
+                updatedAt: now,
+              ),
+            );
+      }
+    });
+  }
+
   Future<void> _printBatchQrSheets(ExamEntity exam) async {
     setState(() => _generatingPdf = true);
     try {
-      final students = await ref.read(studentRepositoryProvider).watchStudents(widget.institutionId).first;
-      final questions = exam.answerKeyForVersion('A');
-      final pages = students.isEmpty
-          ? [
+      final session = await _requireCloudSession();
+      final syncReport = await ref.read(syncControllerProvider.notifier).runSyncNow();
+      if (syncReport.hasErrors) {
+        throw StateError('تعذرت مزامنة الاختبار والطلاب قبل إصدار التعيينات: ${syncReport.errorMessage}');
+      }
+
+      final studentRepo = ref.read(studentRepositoryProvider);
+      final students = (await studentRepo.watchStudents(widget.institutionId).first)
+          .where((student) =>
+              student.deletedAtUtc == null &&
+              student.enrollmentStatus == 'active' &&
+              (exam.academicUnitId == null || student.academicUnitId == exam.academicUnitId))
+          .toList();
+      if (students.isEmpty) {
+        throw StateError('لا يوجد طلاب نشطون ضمن نطاق هذا الاختبار لإصدار أوراق لهم.');
+      }
+      final notSynced = students.where((student) => student.syncStatus != 'synced').length;
+      if (notSynced > 0) {
+        throw StateError('هناك $notSynced طالباً لم تتم مزامنته بعد. لن نطبع أوراقاً بلا تعيينات خادمية.');
+      }
+
+      final localVersions = await _ensureLocalLockedVersions(exam);
+      final serverVersions = <Map<String, dynamic>>[];
+      for (final localVersion in localVersions) {
+        serverVersions.add(await _lockServerVersion(
+          session: session,
+          exam: exam,
+          localVersion: localVersion,
+        ));
+      }
+
+      // Assign each student to exactly one locked version for this attempt.
+      final groups = List.generate(serverVersions.length, (_) => <dynamic>[]);
+      for (var i = 0; i < students.length; i++) {
+        groups[i % groups.length].add(students[i]);
+      }
+
+      final pages = <BubbleSheetPageData>[];
+      for (var versionIndex = 0; versionIndex < serverVersions.length; versionIndex++) {
+        final serverVersion = serverVersions[versionIndex];
+        final versionId = serverVersion['exam_version_id'].toString();
+        final versionCode = serverVersion['version_code'].toString();
+        final sheetQuestions = _sheetQuestionsFromServerSnapshot(
+          serverVersion['questions'] as List<dynamic>,
+        );
+        for (var offset = 0; offset < groups[versionIndex].length; offset += 500) {
+          final chunk = groups[versionIndex].skip(offset).take(500).toList();
+          if (chunk.isEmpty) continue;
+          final issued = await ref.read(omrServerWorkflowClientProvider).invoke(
+            session: session,
+            workflowName: 'exam-issue-assignment-tokens',
+            payload: <String, dynamic>{
+              'exam_id': exam.id,
+              'exam_version_id': versionId,
+              'attempt_number': 1,
+              'student_ids': chunk.map((s) => s.id as String).toList(),
+            },
+          );
+          final assignments = issued['assignments'];
+          if (assignments is! List || assignments.length != chunk.length) {
+            throw StateError('لم يصدر الخادم تعييناً ورمزاً لكل طالب في الدفعة.');
+          }
+          final byStudent = <String, dynamic>{for (final student in chunk) student.id as String: student};
+          await _cacheIssuedAssignments(
+            examId: exam.id,
+            rows: assignments,
+            studentById: byStudent,
+          );
+
+          for (final raw in assignments) {
+            final assignment = Map<String, dynamic>.from(raw as Map);
+            final student = byStudent[assignment['student_id'].toString()];
+            final rawToken = assignment['raw_token']?.toString() ?? '';
+            if (rawToken.length != 64) {
+              throw StateError('الخادم لم يُرجع رمز الطباعة المؤقت للطالب.');
+            }
+            final qrPayload = SecureAssignmentQrPayload.compose(
+              assignmentId: assignment['assignment_id'].toString(),
+              examVersionId: versionId,
+              rawToken: rawToken,
+            );
+            pages.add(
               BubbleSheetPageData(
                 institutionName: widget.institutionName,
                 institutionLogoBytes: widget.institutionLogoBytes,
                 examTitle: exam.title,
                 subjectName: exam.subjectName,
-                academicUnitName: 'نموذج تجريبي',
+                academicUnitName: student.classSection ?? '-',
                 examDateIso: exam.examDateIso,
-                versionCode: 'A',
+                versionCode: versionCode,
                 identityMode: SheetIdentityMode.qrCode,
-                qrPayload: QrPayloadSigner.signV3(
-                  examId: exam.id,
-                  versionCode: 'A',
-                  studentCode: '000001',
-                ),
-                studentName: 'نموذج اختبار تجريبي',
-                studentCode: '000001',
-                questions: questions,
+                qrPayload: qrPayload,
+                studentName: student.fullName,
+                studentCode: student.academicNumber,
+                questions: sheetQuestions,
               ),
-            ]
-          : students
-              .map(
-                (st) => BubbleSheetPageData(
-                  institutionName: widget.institutionName,
-                  institutionLogoBytes: widget.institutionLogoBytes,
-                  examTitle: exam.title,
-                  subjectName: exam.subjectName,
-                  academicUnitName: st.classSection ?? '-',
-                  examDateIso: exam.examDateIso,
-                  versionCode: 'A',
-                  identityMode: SheetIdentityMode.qrCode,
-                  qrPayload: QrPayloadSigner.signV3(
-                    examId: exam.id,
-                    versionCode: 'A',
-                    studentCode: st.academicNumber,
-                  ),
-                  studentName: st.fullName,
-                  studentCode: st.academicNumber,
-                  questions: questions,
-                ),
-              )
-              .toList();
+            );
+          }
+        }
+      }
 
+      if (pages.length != students.length) {
+        throw StateError('عدد الأوراق المولّدة لا يطابق عدد الطلاب المخصصين.');
+      }
       final pdfBytes = await ref.read(sheetPdfGeneratorProvider).generateBubbleSheetsPdf(
             pages: pages,
-            documentTitle: 'SEAS_QR_Batch_${exam.title}',
+            documentTitle: 'SEAS_Secure_Assignments_${exam.title}',
           );
       await Printing.layoutPdf(
-        name: 'SEAS_${exam.title}_QR_${pages.length}Sheets.pdf',
+        name: 'SEAS_${exam.title}_Secure_QR_${pages.length}Sheets.pdf',
         onLayout: (_) async => pdfBytes,
       );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تم تجهيز ${pages.length} ورقة برموز تعيين آمنة ونسخ امتحان مقفلة.')),
+        );
+      }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل توليد دفعة QR: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إصدار أوراق QR الآمنة: ${e.toString().replaceFirst('Bad state: ', '')}')),
+        );
       }
     } finally {
       if (mounted) setState(() => _generatingPdf = false);
