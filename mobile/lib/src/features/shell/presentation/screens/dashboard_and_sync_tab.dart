@@ -64,45 +64,55 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             gradient: tokens.heroGradient,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(20),
           ),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.start,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 14,
+            runSpacing: 12,
             children: [
-              if (logoBytes != null) ...[
+              if (logoBytes != null)
                 Container(
                   width: 58,
                   height: 58,
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                  child: Image.memory(logoBytes, fit: BoxFit.contain),
-                ),
-                const SizedBox(width: 14),
-              ] else ...[
-                const SeasBrandMark(size: 54, variant: SeasLogoVariant.onDark),
-                const SizedBox(width: 14),
-              ],
-              Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(logoBytes, fit: BoxFit.contain),
+                  ),
+                )
+              else
+                const SeasBrandMark(size: 58, variant: SeasLogoVariant.onDark),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       inst?.name ?? widget.session.institutionName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 19,
-                        fontWeight: FontWeight.bold,
+                        height: 1.25,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     Text(
                       '${widget.session.fullName} • ${s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn}'
                       ' • ${AppPlatform.platformCode.toUpperCase()}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: Colors.white70, fontSize: 12.5),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     Text(
                       s.tagline,
                       style: const TextStyle(
@@ -364,8 +374,12 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
     required Color color,
     VoidCallback? onTap,
   }) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final cardWidth = screenWidth < 480
+        ? ((screenWidth - 56) / 2).clamp(142.0, 210.0)
+        : 210.0;
     return SizedBox(
-      width: 210,
+      width: cardWidth,
       child: Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
