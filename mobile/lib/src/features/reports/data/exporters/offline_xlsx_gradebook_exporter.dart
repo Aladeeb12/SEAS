@@ -171,7 +171,7 @@ final class OfflineXlsxGradebookExporter {
 
     String normalizeHeader(String value) => value
         .toLowerCase()
-        .replaceAll(RegExp(r'[\\s_\\-:/().]+'), '')
+        .replaceAll(RegExp(r'[\s_\-:/().]+'), '')
         .replaceAll('أ', 'ا')
         .replaceAll('إ', 'ا')
         .replaceAll('آ', 'ا')
