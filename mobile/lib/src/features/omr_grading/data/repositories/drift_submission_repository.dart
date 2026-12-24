@@ -67,6 +67,49 @@ class DriftSubmissionRepository implements SubmissionRepository {
       final remoteStoragePath =
           localSheetImagePath != null ? '$institutionId/$examId/$submissionId.jpg' : existing?.remoteSheetImagePath;
 
+      // A re-scan must never silently erase a teacher's explicit correction.
+      // Carry a manual answer forward only while the question definition is unchanged.
+      final previousManualGrades = existing == null || !existing.isManualOverride
+          ? const <int, OmrQuestionGrade>{}
+          : <int, OmrQuestionGrade>{
+              for (final grade in SubmissionEntity.decodeReadAnswersJson(existing.readAnswersJson))
+                if (grade.flag == OmrAnswerFlag.manualOverride) grade.questionNumber: grade,
+            };
+      final effectiveGrades = gradingResult.questionGrades.map((scanned) {
+        final manual = previousManualGrades[scanned.questionNumber];
+        if (manual == null ||
+            manual.questionType != scanned.questionType ||
+            manual.correctOption != scanned.correctOption ||
+            manual.maxMarks != scanned.maxMarks) {
+          return scanned;
+        }
+        return manual;
+      }).toList(growable: false);
+
+      final correctCount = effectiveGrades
+          .where((grade) =>
+              grade.isCorrect &&
+              (grade.flag == OmrAnswerFlag.ok || grade.flag == OmrAnswerFlag.manualOverride))
+          .length;
+      final wrongCount = effectiveGrades
+          .where((grade) =>
+              !grade.isCorrect &&
+              (grade.flag == OmrAnswerFlag.ok || grade.flag == OmrAnswerFlag.manualOverride))
+          .length;
+      final blankCount =
+          effectiveGrades.where((grade) => grade.flag == OmrAnswerFlag.blank).length;
+      final doubleMarkCount =
+          effectiveGrades.where((grade) => grade.flag == OmrAnswerFlag.doubleMark).length;
+      final finalScore = effectiveGrades.fold<double>(0, (sum, grade) => sum + grade.earnedMarks);
+      final totalMarks = effectiveGrades.fold<double>(0, (sum, grade) => sum + grade.maxMarks);
+      final hasManualOverride =
+          effectiveGrades.any((grade) => grade.flag == OmrAnswerFlag.manualOverride);
+      final identityNeedsReview = gradingResult.resolvedStudentCode == null ||
+          gradingResult.resolvedStudentCode!.trim().isEmpty ||
+          gradingResult.resolvedStudentCode!.contains('?') ||
+          (gradingResult.studentIdRead?.requiresIdentityReview ?? false);
+      final requiresReview = identityNeedsReview || blankCount > 0 || doubleMarkCount > 0;
+
       final entity = SubmissionEntity(
         id: submissionId,
         institutionId: institutionId,
@@ -75,15 +118,15 @@ class DriftSubmissionRepository implements SubmissionRepository {
         gradedBy: gradedBy,
         versionCode: gradingResult.resolvedVersionCode ?? 'A',
         qrPayload: gradingResult.qrPayload,
-        questionGrades: gradingResult.questionGrades,
-        finalScore: gradingResult.totalScore,
-        totalMarks: gradingResult.maxScore,
-        correctCount: gradingResult.correctCount,
-        wrongCount: gradingResult.wrongCount,
-        blankCount: gradingResult.blankCount,
-        doubleMarkCount: gradingResult.doubleMarkCount,
-        requiresReview: gradingResult.requiresReview,
-        isManualOverride: false,
+        questionGrades: effectiveGrades,
+        finalScore: double.parse(finalScore.toStringAsFixed(2)),
+        totalMarks: double.parse(totalMarks.toStringAsFixed(2)),
+        correctCount: correctCount,
+        wrongCount: wrongCount,
+        blankCount: blankCount,
+        doubleMarkCount: doubleMarkCount,
+        requiresReview: requiresReview,
+        isManualOverride: hasManualOverride,
         localSheetImagePath: localSheetImagePath,
         remoteSheetImagePath: remoteStoragePath,
         devicePlatform: devicePlatform,
