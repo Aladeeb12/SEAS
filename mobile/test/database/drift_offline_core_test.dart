@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/database/tables/core_tables.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/academic/domain/entities/student_entity.dart';
 import 'package:seas_mobile/src/features/exams/data/repositories/drift_exam_repository.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/engine/pure_dart_isolate_omr_engine.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/engine/synthetic_sheet_renderer.dart';
@@ -61,6 +62,51 @@ void main() {
       // Outbox should have exactly 2 coalesced entries: 1 institution + 1 student
       final outboxCount = await db.watchPendingOutboxCount().first;
       expect(outboxCount, 2);
+    });
+
+    test('imports student batches atomically and rejects duplicate input before writing', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'batch_import_test',
+        name: 'مدرسة استيراد الدفعات',
+      );
+
+      final saved = await studentRepo.upsertStudentsBatch(
+        institutionId: inst.id,
+        students: const [
+          StudentImportDraft(
+            academicNumber: '30001',
+            fullName: 'أحمد علي',
+            seatingNumber: '301',
+            classSection: 'الثالث الثانوي - أ',
+            guardianPhone: '777123456',
+          ),
+          StudentImportDraft(
+            academicNumber: '30002',
+            fullName: 'سارة محمد',
+            seatingNumber: '302',
+            classSection: 'الثالث الثانوي - أ',
+          ),
+        ],
+      );
+
+      expect(saved, hasLength(2));
+      expect((await studentRepo.watchStudents(inst.id).first), hasLength(2));
+      expect((await db.select(db.syncOutboxEntries).get()), hasLength(3));
+
+      await expectLater(
+        studentRepo.upsertStudentsBatch(
+          institutionId: inst.id,
+          students: const [
+            StudentImportDraft(academicNumber: '30003', fullName: 'طالب جديد'),
+            StudentImportDraft(academicNumber: '30003', fullName: 'طالب مكرر'),
+          ],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+
+      // Failed preflight creates neither a partial student nor an outbox mutation.
+      expect((await studentRepo.watchStudents(inst.id).first), hasLength(2));
+      expect((await db.select(db.syncOutboxEntries).get()), hasLength(3));
     });
 
     test('soft-delete hides student from active stream and enqueues DELETE tombstone', () async {

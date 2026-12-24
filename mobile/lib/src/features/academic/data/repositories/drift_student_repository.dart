@@ -204,6 +204,25 @@ class DriftStudentRepository implements StudentRepository {
     required List<StudentImportDraft> students,
   }) async {
     if (students.isEmpty) return const <StudentEntity>[];
+
+    // Preflight the complete batch before opening a transaction. This prevents
+    // a caller (not only the UI preview) from turning a duplicate spreadsheet
+    // row into an unintended overwrite or accepting an incomplete student.
+    final seenAcademicNumbers = <String>{};
+    for (var index = 0; index < students.length; index++) {
+      final draft = students[index];
+      final academicNumber = draft.academicNumber.trim().toLowerCase();
+      if (academicNumber.isEmpty) {
+        throw FormatException('الرقم الأكاديمي مطلوب في صف الاستيراد ${index + 1}.');
+      }
+      if (draft.fullName.trim().isEmpty) {
+        throw FormatException('اسم الطالب مطلوب في صف الاستيراد ${index + 1}.');
+      }
+      if (!seenAcademicNumbers.add(academicNumber)) {
+        throw FormatException('الرقم الأكاديمي ${draft.academicNumber.trim()} مكرر داخل دفعة الاستيراد.');
+      }
+    }
+
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
       final saved = <StudentEntity>[];
