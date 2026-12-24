@@ -1319,7 +1319,7 @@ class SyncCoordinator {
                 studentId: remote['student_id'] as String,
                 amount: (remote['amount'] as num).toDouble(),
                 currencyCode: Value((remote['currency_code'] as String?) ?? 'YER'),
-                paymentMethod: remote['payment_method'] as String,
+                paymentMethod: Value((remote['payment_method'] as String?) ?? 'cash'),
                 paymentStatus: Value((remote['payment_status'] as String?) ?? 'submitted'),
                 receiptNumber: Value(remote['receipt_number'] as String?),
                 bankName: Value(remote['bank_name'] as String?),
