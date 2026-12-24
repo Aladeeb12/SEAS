@@ -381,6 +381,24 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    // The consumed code completes Guardian activation for this person.
+    // Revoke any other outstanding code, including legacy codes issued for
+    // another linked student, so none can become a second password-set path.
+    if (guardianRecord) {
+      const { error: otherTokensError } = await adminClient
+        .from("account_activation_tokens")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("institution_id", inst.id)
+        .eq("guardian_id", guardianRecord.id)
+        .eq("target_role", "guardian")
+        .neq("id", tokenRow.id)
+        .is("consumed_at", null)
+        .is("revoked_at", null);
+      if (otherTokensError) {
+        return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to revoke previous activation codes." }, 500);
+      }
+    }
+
     await appendAuditLog(adminClient, {
       institutionId: inst.id,
       actorUserId: resolvedUserId,
