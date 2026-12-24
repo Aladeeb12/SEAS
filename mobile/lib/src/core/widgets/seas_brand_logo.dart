@@ -4,9 +4,9 @@ import '../theme/seas_theme.dart';
 
 enum SeasLogoVariant { onLight, onDark }
 
-/// Geometric Vector Emblem for **SEAS OMR** (*Smart Examination & Assessment System*).
+/// Modern precision mark for **SEAS OMR** (*Smart Examination & Assessment System*).
 ///
-/// Renders a crisp institutional exam-sheet badge with:
+/// Renders a friendly, modern answer-sheet and verification symbol with:
 /// - Navy (`#10283F`) & Secondary Blue (`#1C4963`) structured emblem
 /// - 4 precision OMR corner registration dots
 /// - Teal (`#20B89A`) optical bubble rows
@@ -144,86 +144,101 @@ class _SeasBrandMarkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final r = Radius.circular(w * 0.22);
+    final scale = size.width / 100;
+    canvas.save();
+    canvas.scale(scale);
 
-    // 1. Rounded Shield Container with Gradient
-    final rect = Rect.fromLTWH(0, 0, w, h);
-    final bgPaint = Paint()
-      ..shader = LinearGradient(
-        colors: variant == SeasLogoVariant.onDark
-            ? const [SeasTheme.secondaryBlue, SeasTheme.navyPrimary]
-            : const [SeasTheme.navyPrimary, SeasTheme.secondaryBlue],
+    final outer = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(1.5, 1.5, 97, 97),
+      const Radius.circular(27),
+    );
+
+    // A calm, confident navy-to-blue foundation with a subtle teal edge.
+    final background = Paint()
+      ..shader = const LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-      ).createShader(rect);
-    canvas.drawRRect(RRect.fromRectAndRadius(rect, r), bgPaint);
+        colors: [Color(0xFF1C4963), Color(0xFF10283F)],
+      ).createShader(const Rect.fromLTWH(0, 0, 100, 100));
+    canvas.drawRRect(outer, background);
 
-    // Subtle crisp border on dark surfaces
-    if (variant == SeasLogoVariant.onDark) {
-      final borderPaint = Paint()
-        ..color = SeasTheme.tealSecondary.withAlpha(115)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = w * 0.03;
-      canvas.drawRRect(RRect.fromRectAndRadius(rect.deflate(w * 0.015), r), borderPaint);
-    }
-
-    // 2. Four OMR Corner Fiducial Registration Squares
-    final anchorPaint = Paint()..color = Colors.white.withAlpha(200);
-    final aSize = w * 0.085;
-    final aPad = w * 0.13;
-    for (final pt in <Offset>[
-      Offset(aPad, aPad),
-      Offset(w - aPad - aSize, aPad),
-      Offset(aPad, h - aPad - aSize),
-      Offset(w - aPad - aSize, h - aPad - aSize),
-    ]) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(pt.dx, pt.dy, aSize, aSize),
-          Radius.circular(w * 0.02),
-        ),
-        anchorPaint,
-      );
-    }
-
-    // 3. Optical Bubble Grid (2 rows x 3 bubbles, one filled in Teal per row)
-    final ringPaint = Paint()
-      ..color = Colors.white.withAlpha(165)
+    final edge = Paint()
+      ..color = SeasTheme.tealSecondary.withAlpha(variant == SeasLogoVariant.onDark ? 190 : 90)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.04;
-    final tealFill = Paint()..color = SeasTheme.tealSecondary;
+      ..strokeWidth = 1.5;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(const Rect.fromLTWH(3, 3, 94, 94), const Radius.circular(24)),
+      edge,
+    );
 
-    final rad = w * 0.068;
-    final cols = [w * 0.30, w * 0.50, w * 0.70];
-    final rows = [h * 0.36, h * 0.56];
-    const filledCols = [1, 0];
+    // A clean answer-sheet silhouette.
+    final sheet = Path()
+      ..moveTo(29, 18)
+      ..lineTo(59, 18)
+      ..lineTo(73, 32)
+      ..lineTo(73, 70)
+      ..quadraticBezierTo(73, 76, 67, 76)
+      ..lineTo(29, 76)
+      ..quadraticBezierTo(23, 76, 23, 70)
+      ..lineTo(23, 24)
+      ..quadraticBezierTo(23, 18, 29, 18)
+      ..close();
 
-    for (var ri = 0; ri < rows.length; ri++) {
-      for (var ci = 0; ci < cols.length; ci++) {
-        final center = Offset(cols[ci], rows[ri]);
-        if (filledCols[ri] == ci) {
-          canvas.drawCircle(center, rad, tealFill);
+    canvas.drawPath(
+      sheet,
+      Paint()..color = Colors.white.withAlpha(variant == SeasLogoVariant.onDark ? 255 : 245),
+    );
+
+    // Folded page corner.
+    final fold = Path()
+      ..moveTo(59, 18)
+      ..lineTo(59, 29)
+      ..quadraticBezierTo(59, 32, 62, 32)
+      ..lineTo(73, 32)
+      ..close();
+    canvas.drawPath(fold, Paint()..color = const Color(0xFFDDEAEF));
+
+    // OMR answer rows: three crisp rings and a single selected response.
+    final linePaint = Paint()
+      ..color = const Color(0xFFB8C9D4)
+      ..strokeWidth = 2.4
+      ..strokeCap = StrokeCap.round;
+    final ringPaint = Paint()
+      ..color = const Color(0xFF7891A2)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.1;
+    final selectedPaint = Paint()..color = SeasTheme.tealSecondary;
+
+    for (var row = 0; row < 3; row++) {
+      final y = 42.0 + row * 10;
+      canvas.drawLine(32.0 == 32 ? Offset(32, y) : Offset.zero, Offset(42, y), linePaint);
+      for (var col = 0; col < 3; col++) {
+        final center = Offset(49 + col * 9.5, y);
+        if (row == 1 && col == 1) {
+          canvas.drawCircle(center, 3.2, selectedPaint);
         } else {
-          canvas.drawCircle(center, rad * 0.85, ringPaint);
+          canvas.drawCircle(center, 3.1, ringPaint);
         }
       }
     }
 
-    // 4. Gold Precision Verification Accent Checkmark (Bottom-Right)
-    final checkPaint = Paint()
-      ..color = SeasTheme.goldAccent
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.08
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
+    // Verification seal overlapping the sheet corner.
+    canvas.drawCircle(const Offset(70, 70), 16, Paint()..color = SeasTheme.goldAccent);
+    final check = Path()
+      ..moveTo(62.5, 70)
+      ..lineTo(67.5, 75)
+      ..lineTo(77.5, 64.5);
+    canvas.drawPath(
+      check,
+      Paint()
+        ..color = SeasTheme.navyPrimary
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.8
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
 
-    final path = Path()
-      ..moveTo(w * 0.43, h * 0.73)
-      ..lineTo(w * 0.53, h * 0.82)
-      ..lineTo(w * 0.75, h * 0.62);
-    canvas.drawPath(path, checkPaint);
+    canvas.restore();
   }
 
   @override
