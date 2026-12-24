@@ -35,9 +35,12 @@ Deno.serve(async (req: Request) => {
     const examId = String(body.exam_id ?? "").trim();
     const versionId = String(body.exam_version_id ?? "").trim();
     const attemptNumber = Number(body.attempt_number ?? 1);
-    const students = Array.isArray(body.student_ids)
-      ? [...new Set(body.student_ids.map((id: unknown) => String(id).trim()).filter(Boolean))]
+    const normalizedStudentIds: string[] = Array.isArray(body.student_ids)
+      ? body.student_ids
+          .map((id: unknown): string => String(id).trim())
+          .filter((id: string): boolean => id.length > 0)
       : [];
+    const students: string[] = [...new Set<string>(normalizedStudentIds)];
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (!uuid.test(examId) || !uuid.test(versionId) ||
         !Number.isInteger(attemptNumber) || attemptNumber < 1 || attemptNumber > 10 ||
