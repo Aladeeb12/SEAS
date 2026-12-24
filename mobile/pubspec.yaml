@@ -38,6 +38,7 @@ dependencies:
 
   # Mobile Camera Capture & HTTP Transport
   mobile_scanner: ^6.0.2
+  zxing2: ^0.2.4
   http: ^1.2.2
 
   # Non-sensitive UI Preferences ONLY (Locale ar/en, ThemeMode light/dark — NEVER tokens/passwords)
