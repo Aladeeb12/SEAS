@@ -176,6 +176,83 @@ void main() {
       expect(mediaRows.single.uploadStatus, 'uploaded');
     });
 
+
+    test('persists manual override metadata and engine review flags in the local submission', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'manual_flag_persist',
+        name: 'مدرسة اختبار التصحيح اليدوي',
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: 'MF-001',
+        fullName: 'طالب التصحيح اليدوي',
+      );
+      final exam = await examRepo.upsertExam(
+        institutionId: inst.id,
+        title: 'اختبار حفظ التصحيح اليدوي',
+        subjectName: 'الرياضيات',
+        examDateIso: '2026-12-25',
+        answerKeysByVersion: const {
+          'A': [
+            SheetQuestionSpec(
+              questionNumber: 1,
+              type: OmrQuestionType.mcq,
+              correctOption: '2',
+              marks: 10.0,
+            ),
+          ],
+        },
+      );
+
+      final saved = await submissionRepo.saveGradingResult(
+        institutionId: inst.id,
+        examId: exam.id,
+        studentId: student.id,
+        gradingResult: OmrSheetGradingResult(
+          engineName: 'test-engine',
+          qrPayload: null,
+          resolvedStudentCode: student.academicNumber,
+          resolvedVersionCode: 'A',
+          studentIdRead: null,
+          fiducialsDetected: true,
+          detectedFiducialPixels: null,
+          totalScore: 10.0,
+          maxScore: 10.0,
+          correctCount: 1,
+          wrongCount: 0,
+          blankCount: 0,
+          doubleMarkCount: 0,
+          requiresReview: true,
+          processingMs: 12.0,
+          questionGrades: const [
+            OmrQuestionGrade(
+              questionNumber: 1,
+              questionType: OmrQuestionType.mcq,
+              detectedOption: '2',
+              correctOption: '2',
+              flag: OmrAnswerFlag.manualOverride,
+              maxMarks: 10.0,
+              earnedMarks: 10.0,
+              isCorrect: true,
+              fillRatios: {'1': 0.02, '2': 0.91, '3': 0.03, '4': 0.01},
+            ),
+          ],
+          annotatedAuditImageJpeg: null,
+          gradedAtUtc: DateTime.now().toUtc(),
+        ),
+      );
+
+      final stored = await db.select(db.submissions).getSingle();
+      expect(saved.isManualOverride, isTrue);
+      expect(stored.isManualOverride, isTrue);
+      expect(stored.requiresReview, isTrue);
+
+      final outbox = await db.select(db.syncOutboxEntries).getSingle();
+      final payload = jsonDecode(outbox.payloadJson) as Map<String, dynamic>;
+      expect(payload['is_manual_override'], isTrue);
+      expect(payload['requires_review'], isTrue);
+    });
+
     test('protects local teacher manual override against remote non-override scan and logs conflict', () async {
       final inst = await studentRepo.upsertInstitution(code: 'conflict_inst', name: 'مدرسة التعارض');
       final student = await studentRepo.upsertStudent(

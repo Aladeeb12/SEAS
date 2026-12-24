@@ -111,7 +111,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
           gradingResult.resolvedStudentCode!.trim().isEmpty ||
           gradingResult.resolvedStudentCode!.contains('?') ||
           (gradingResult.studentIdRead?.requiresIdentityReview ?? false);
-      final requiresReview = identityNeedsReview || blankCount > 0 || doubleMarkCount > 0;
+      final requiresReview = gradingResult.requiresReview || identityNeedsReview || blankCount > 0 || doubleMarkCount > 0;
 
       final entity = SubmissionEntity(
         id: submissionId,
@@ -156,7 +156,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
               blankCount: Value(entity.blankCount),
               doubleMarkCount: Value(entity.doubleMarkCount),
               requiresReview: Value(entity.requiresReview),
-              isManualOverride: const Value(false),
+              isManualOverride: Value(entity.isManualOverride),
               localSheetImagePath: Value(entity.localSheetImagePath),
               remoteSheetImagePath: Value(entity.remoteSheetImagePath),
               devicePlatform: Value(entity.devicePlatform),

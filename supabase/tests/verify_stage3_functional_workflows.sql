@@ -218,12 +218,59 @@ begin
         raise exception 'S3_04b FAILED: exam published with unresolved pending_review sheets!';
     end if;
 
-    -- Human Review resolves flag -> Approve -> Publish -> Student sees result!
-    update public.answer_sheets
-    set approval_status = 'reviewed', reviewed_by = v_approver, reviewed_at = now()
-    where id = v_sheet_1;
-    perform private.approve_answer_sheet_atomic(v_inst_a, v_sheet_1, v_approver, 'Reviewed and verified');
-    perform private.publish_exam_results_atomic(v_inst_a, v_exam_1, v_approver, 'Official publication');
+    -- Human Review updates question-level answer details, then Approve -> Publish.
+    insert into public.omr_answers (
+        institution_id, answer_sheet_id, question_order, detected_option, expected_option,
+        fill_ratio, confidence, mark_status, is_correct, awarded_marks
+    ) values
+        (v_inst_a, v_sheet_1, 1, '1', '2', 0.20, 0.70, 'valid', false, 0.00),
+        (v_inst_a, v_sheet_1, 2, 'T', 'T', 0.90, 0.99, 'valid', true, 5.00);
+
+    set local role service_role;
+    v_res := public.omr_resolve_answer_sheet_review_server(
+        v_inst_a,
+        v_sheet_1,
+        v_approver,
+        'تمت مراجعة الإجابات وتصحيح السؤال الأول',
+        jsonb_build_array(
+            jsonb_build_object(
+                'question_order', 1,
+                'detected_option', '2',
+                'mark_status', 'manual_override',
+                'fill_ratio', 0.95,
+                'confidence', 1.00
+            )
+        )
+    );
+    if v_res->>'status' <> 'reviewed' or (v_res->>'final_score')::numeric <> 10.00 then
+        raise exception 'S3_04c FAILED: question-level review did not recompute the sheet score: %', v_res;
+    end if;
+
+    v_res := public.omr_approve_answer_sheet_server(
+        v_inst_a, v_sheet_1, v_approver, 'Reviewed and verified'
+    );
+    if v_res->>'approval_status' <> 'approved' then
+        raise exception 'S3_04d FAILED: atomic approval did not approve the reviewed sheet: %', v_res;
+    end if;
+
+    v_res := public.omr_publish_exam_results_server(
+        v_inst_a, v_exam_1, v_approver, 'Official publication'
+    );
+    if (v_res->>'published')::boolean is not true then
+        raise exception 'S3_04e FAILED: atomic publication failed: %', v_res;
+    end if;
+
+    -- A post-approval correction must atomically recompute the official aggregate.
+    v_res := public.omr_correct_approved_answer_sheet_server(
+        v_inst_a, v_sheet_1, v_approver, 9.50, 'Audited correction after approval'
+    );
+    select official_score into v_bal
+    from public.student_exam_results
+    where institution_id = v_inst_a and exam_id = v_exam_1 and student_id = v_stu_1;
+    if v_bal is distinct from 9.50 then
+        raise exception 'S3_04f FAILED: official aggregate was not recomputed after correction (got %).', v_bal;
+    end if;
+    reset role;
 
     perform set_config('request.jwt.claim.sub', v_student_u::text, true);
     perform set_config('request.jwt.claims', json_build_object('sub', v_student_u::text, 'role', 'authenticated')::text, true);
