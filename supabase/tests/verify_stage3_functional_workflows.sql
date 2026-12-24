@@ -203,7 +203,7 @@ begin
 
     -- ========================================================================
     -- S3_04_SECURE: lock a new immutable variant, issue hashed QR token,
-    -- scan the printed assignment, resolve one ambiguous mark and approve it.
+    -- scan the printed assignment, resolve blank and weak marks, then approve it.
     -- The server calculates the score from the locked version, not client totals.
     -- ========================================================================
     update public.exams set max_attempts = 2
@@ -287,22 +287,23 @@ begin
         'windows_scanner_batch',
         'win-secure-scan-01',
         'windows',
-        0.990,
+        0.750,
         jsonb_build_array(
             jsonb_build_object(
                 'q', 1, 'type', 'MCQ', 'detected', 'BLANK', 'flag', 'BLANK',
                 'fill_ratios', jsonb_build_object('1', 0.04, '2', 0.03, '3', 0.02, '4', 0.01)
             ),
             jsonb_build_object(
-                'q', 2, 'type', 'TRUE_FALSE', 'detected', 'T', 'flag', 'OK',
-                'fill_ratios', jsonb_build_object('T', 0.95, 'F', 0.01)
+                'q', 2, 'type', 'TRUE_FALSE', 'detected', 'T', 'flag', 'WEAK_MARK',
+                'fill_ratios', jsonb_build_object('T', 0.56, 'F', 0.44)
             )
         ),
         null
     );
     if v_res->>'status' <> 'accepted'
        or v_res->>'approval_status' <> 'pending_review'
-       or (v_res->>'blank_count')::integer <> 1 then
+       or (v_res->>'blank_count')::integer <> 1
+       or (v_res->>'weak_mark_count')::integer <> 1 then
         raise exception 'S3_04S4 FAILED: secure scan was not safely flagged for review: %', v_res;
     end if;
 
@@ -332,7 +333,7 @@ begin
     v_res := public.omr_ingest_assignment_scan_server(
         v_inst_a, v_secure_sheet, v_secure_assignment, v_secure_token_hash,
         v_approver, 'results_approver', 'windows_scanner_batch',
-        'win-secure-scan-01', 'windows', 0.990,
+        'win-secure-scan-01', 'windows', 0.750,
         jsonb_build_array(
             jsonb_build_object('q', 1, 'type', 'MCQ', 'detected', 'BLANK', 'flag', 'BLANK',
                 'fill_ratios', jsonb_build_object('1', 0.04, '2', 0.03, '3', 0.02, '4', 0.01)),
@@ -390,6 +391,13 @@ begin
                 'mark_status', 'manual_override',
                 'fill_ratio', 0.95,
                 'confidence', 1.00
+            ),
+            jsonb_build_object(
+                'question_order', 2,
+                'detected_option', 'T',
+                'mark_status', 'valid',
+                'fill_ratio', 0.56,
+                'confidence', 1.00
             )
         )
     );
@@ -402,7 +410,7 @@ begin
         v_inst_a, v_secure_sheet, v_approver, 'Secure QR answer sheet verified'
     );
     if v_res->>'approval_status' <> 'approved' then
-        raise exception 'S3_04S8 FAILED: secure QR answer sheet was not approved: %', v_res;
+        raise exception 'S3_04S9 FAILED: secure QR answer sheet was not approved: %', v_res;
     end if;
     reset role;
 

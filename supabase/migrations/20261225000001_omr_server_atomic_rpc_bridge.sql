@@ -110,7 +110,7 @@ begin
             end if;
             v_is_correct := false;
             v_awarded_marks := 0.00;
-        elsif v_mark_status in ('valid', 'manual_override') then
+        elsif v_mark_status in ('valid', 'manual_override', 'weak_mark') then
             if v_detected_option is null then
                 raise exception 'DETECTED_OPTION_REQUIRED: question %', v_question_order;
             end if;
@@ -127,7 +127,8 @@ begin
                 raise exception 'INVALID_MCQ_OPTION: question %', v_question_order;
             end if;
 
-            v_is_correct := v_detected_option = upper(v_question.mapped_correct_option);
+            v_is_correct := v_mark_status <> 'weak_mark'
+                and v_detected_option = upper(v_question.mapped_correct_option);
             v_awarded_marks := case when v_is_correct then v_question.marks else 0.00 end;
         else
             raise exception 'UNRESOLVED_MARK_STATUS: question % must be valid, blank, double_mark, or manual_override.',

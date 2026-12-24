@@ -723,7 +723,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
   Widget _buildReviewDetailCard(SubmissionEntity sub, StudentEntity? student) {
     final flagged = sub.questionGrades
-        .where((g) => g.flag == OmrAnswerFlag.blank || g.flag == OmrAnswerFlag.doubleMark)
+        .where((g) =>
+            g.flag == OmrAnswerFlag.blank ||
+            g.flag == OmrAnswerFlag.doubleMark ||
+            g.flag == OmrAnswerFlag.weakMark)
         .toList();
 
     return Card(
@@ -767,7 +770,11 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        'س ${item.questionNumber} (${item.flag == OmrAnswerFlag.doubleMark ? 'مزدوج' : 'فارغ'}):',
+                        'س ${item.questionNumber} (${switch (item.flag) {
+                          OmrAnswerFlag.doubleMark => 'مزدوج',
+                          OmrAnswerFlag.weakMark => 'علامة ضعيفة',
+                          _ => 'فارغ',
+                        }}):',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                       for (final opt in item.questionType.optionKeys)

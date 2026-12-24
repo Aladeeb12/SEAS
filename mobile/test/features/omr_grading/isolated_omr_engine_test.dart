@@ -22,6 +22,25 @@ void main() {
   const engine = PureDartIsolateOmrEngine();
 
   group('PureDartIsolateOmrEngine (9-Stage Offline Vision Pipeline)', () {
+    test('classifies blank, double, weak, and strong single marks safely', () {
+      expect(
+        classifyOmrFillRatios({'1': 0.10, '2': 0.05, '3': 0.02, '4': 0.01}),
+        OmrAnswerFlag.blank,
+      );
+      expect(
+        classifyOmrFillRatios({'1': 0.82, '2': 0.51, '3': 0.02, '4': 0.01}),
+        OmrAnswerFlag.doubleMark,
+      );
+      expect(
+        classifyOmrFillRatios({'1': 0.56, '2': 0.44, '3': 0.03, '4': 0.01}),
+        OmrAnswerFlag.weakMark,
+      );
+      expect(
+        classifyOmrFillRatios({'1': 0.92, '2': 0.04, '3': 0.03, '4': 0.01}),
+        OmrAnswerFlag.ok,
+      );
+    });
+
     test('grades a clean 20-question QR sheet with 100% accuracy and visual audit JPEG', () async {
       final key = _sampleKey(20);
       final spec = OmrSheetLayoutSpec.forQuestionCount(20, identityMode: SheetIdentityMode.qrCode);

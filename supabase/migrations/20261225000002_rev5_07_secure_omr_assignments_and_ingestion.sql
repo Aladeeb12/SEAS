@@ -736,8 +736,12 @@ begin
             v_double := v_double + 1;
             v_is_correct := false;
             v_awarded := 0.00;
-        elsif v_flag in ('OK', 'MANUAL_OVERRIDE') then
-            v_status := case when v_flag = 'MANUAL_OVERRIDE' then 'manual_override' else 'valid' end;
+        elsif v_flag in ('OK', 'MANUAL_OVERRIDE', 'WEAK_MARK') then
+            v_status := case
+                when v_flag = 'MANUAL_OVERRIDE' then 'manual_override'
+                when v_flag = 'WEAK_MARK' then 'weak_mark'
+                else 'valid'
+            end;
             if v_detected = '' or v_detected = 'BLANK' or v_detected = 'MULTI' then
                 raise exception 'INVALID_DETECTED_OPTION: question %', v_order;
             end if;
@@ -752,10 +756,13 @@ begin
                and v_detected not in ('A', 'B', 'C', 'D') then
                 raise exception 'INVALID_MCQ_OPTION: question %', v_order;
             end if;
-            v_is_correct := v_detected = upper(v_question.mapped_correct_option);
+            v_is_correct := v_flag <> 'WEAK_MARK'
+                and v_detected = upper(v_question.mapped_correct_option);
             v_awarded := case when v_is_correct then v_question.marks else 0.00 end;
             if v_flag = 'MANUAL_OVERRIDE' then
                 v_manual := v_manual + 1;
+            elsif v_flag = 'WEAK_MARK' then
+                v_weak := v_weak + 1;
             end if;
         else
             raise exception 'INVALID_OMR_ANSWER_FLAG: question %', v_order;
@@ -788,9 +795,9 @@ begin
     elsif p_confidence_score < 0.850 then
         v_approval := 'pending_review';
         v_review_reason := 'LOW_OMR_CONFIDENCE';
-    elsif v_blank > 0 or v_double > 0 then
+    elsif v_blank > 0 or v_double > 0 or v_weak > 0 then
         v_approval := 'pending_review';
-        v_review_reason := 'BLANK_OR_DOUBLE_MARKS_REQUIRE_HUMAN_REVIEW';
+        v_review_reason := 'BLANK_DOUBLE_OR_WEAK_MARKS_REQUIRE_HUMAN_REVIEW';
     elsif v_manual > 0 then
         v_approval := 'reviewed';
         v_review_reason := 'MANUAL_OVERRIDES_APPLIED';
@@ -803,7 +810,7 @@ begin
         id, institution_id, exam_id, exam_version_id, student_id, attempt_number,
         assignment_id, token_id, idempotency_key, source_type, device_id,
         device_platform, scanned_by, objective_score, essay_score, final_score,
-        total_marks, confidence_score, blank_count, double_mark_count,
+        total_marks, confidence_score, blank_count, double_mark_count, weak_mark_count,
         approval_status, review_reason, annotated_image_path
     )
     values (
@@ -811,7 +818,7 @@ begin
         v_assignment.student_id, v_assignment.attempt_number,
         v_assignment.id, v_token.id, p_sheet_id, p_source_type, p_device_id,
         p_device_platform, p_actor_id, v_score, 0.00, v_score,
-        v_exam_version.version_total_marks, p_confidence_score, v_blank, v_double,
+        v_exam_version.version_total_marks, p_confidence_score, v_blank, v_double, v_weak,
         v_approval, v_review_reason, p_annotated_image_path
     );
 
@@ -867,6 +874,7 @@ begin
             'approval_status', v_approval,
             'blank_count', v_blank,
             'double_mark_count', v_double,
+            'weak_mark_count', v_weak,
             'manual_override_count', v_manual
         )
     );
@@ -879,7 +887,8 @@ begin
         'final_score', v_score,
         'total_marks', v_exam_version.version_total_marks,
         'blank_count', v_blank,
-        'double_mark_count', v_double
+        'double_mark_count', v_double,
+        'weak_mark_count', v_weak
     );
 end;
 $$;
