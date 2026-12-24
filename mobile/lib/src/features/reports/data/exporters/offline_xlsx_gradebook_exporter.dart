@@ -175,7 +175,7 @@ final class OfflineXlsxGradebookExporter {
       return cell?.displayText.toString().trim() ?? '';
     }
 
-    final normalizeHeader = _normalizeImportHeader;
+    const normalizeHeader = _normalizeImportHeader;
 
     final headers = <String>[];
     for (final cell in rows.first) {
