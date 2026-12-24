@@ -211,7 +211,7 @@ class _SeasBrandMarkPainter extends CustomPainter {
 
     for (var row = 0; row < 3; row++) {
       final y = 42.0 + row * 10;
-      canvas.drawLine(32.0 == 32 ? Offset(32, y) : Offset.zero, Offset(42, y), linePaint);
+      canvas.drawLine(Offset(32, y), Offset(42, y), linePaint);
       for (var col = 0; col < 3; col++) {
         final center = Offset(49 + col * 9.5, y);
         if (row == 1 && col == 1) {
