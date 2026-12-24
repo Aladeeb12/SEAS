@@ -16,6 +16,18 @@ part 'app_database.g.dart';
 ///
 /// Mirrors the verified **SEAS OMR Phase 2 Rev 5** Cloud SaaS schema for bounded
 /// offline workflows, instant reactive streams, and idempotent outbox sync.
+class SyncCursorPosition {
+  final DateTime timestampUtc;
+  final String timestampIso;
+  final String? lastId;
+
+  const SyncCursorPosition({
+    required this.timestampUtc,
+    required this.timestampIso,
+    required this.lastId,
+  });
+}
+
 @DriftDatabase(
   tables: [
     Institutions,
@@ -58,18 +70,6 @@ part 'app_database.g.dart';
     SyncConflictsLog,
   ],
 )
-class SyncCursorPosition {
-  final DateTime timestampUtc;
-  final String timestampIso;
-  final String? lastId;
-
-  const SyncCursorPosition({
-    required this.timestampUtc,
-    required this.timestampIso,
-    required this.lastId,
-  });
-}
-
 class AppDatabase extends _$AppDatabase {
   static const Uuid _uuid = Uuid();
 
