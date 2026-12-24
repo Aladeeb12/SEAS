@@ -401,6 +401,23 @@ class SyncCoordinator {
 
     switch (table) {
       case 'institutions':
+        final local =
+            await (_db.select(_db.institutions)..where((t) => t.id.equals(id))).getSingleOrNull();
+        if (local != null && local.syncStatus == SyncStateValues.pending) {
+          final localWins = !remoteUpdated.isAfter(local.updatedAt.toUtc());
+          await _logConflict(
+            entityType: 'institutions',
+            entityId: id,
+            localSnapshot: {
+              'code': local.code,
+              'name': local.name,
+              'updated_at': local.updatedAt.toIso8601String(),
+            },
+            remoteSnapshot: remote,
+            resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+          );
+          if (localWins) return true;
+        }
         await _db.into(_db.institutions).insertOnConflictUpdate(
               InstitutionsCompanion.insert(
                 id: id,
@@ -419,9 +436,26 @@ class SyncCoordinator {
                 syncStatus: const Value(SyncStateValues.synced),
               ),
             );
-        return false;
+        return local != null && local.syncStatus == SyncStateValues.pending;
 
       case 'academic_units':
+        final local =
+            await (_db.select(_db.academicUnits)..where((t) => t.id.equals(id))).getSingleOrNull();
+        if (local != null && local.syncStatus == SyncStateValues.pending) {
+          final localWins = !remoteUpdated.isAfter(local.updatedAt.toUtc());
+          await _logConflict(
+            entityType: 'academic_units',
+            entityId: id,
+            localSnapshot: {
+              'name': local.name,
+              'parent_id': local.parentId,
+              'updated_at': local.updatedAt.toIso8601String(),
+            },
+            remoteSnapshot: remote,
+            resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+          );
+          if (localWins) return true;
+        }
         await _db.into(_db.academicUnits).insertOnConflictUpdate(
               AcademicUnitsCompanion.insert(
                 id: id,
@@ -435,7 +469,7 @@ class SyncCoordinator {
                 syncStatus: const Value(SyncStateValues.synced),
               ),
             );
-        return false;
+        return local != null && local.syncStatus == SyncStateValues.pending;
 
       case 'students':
         final local =
@@ -469,6 +503,23 @@ class SyncCoordinator {
         return local != null && local.syncStatus == SyncStateValues.pending;
 
       case 'question_bank':
+        final local = await (_db.select(_db.questionBankItems)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null && local.syncStatus == SyncStateValues.pending) {
+          final localWins = !remoteUpdated.isAfter(local.updatedAt.toUtc());
+          await _logConflict(
+            entityType: 'question_bank',
+            entityId: id,
+            localSnapshot: {
+              'question_text': local.questionText,
+              'correct_option': local.correctOption,
+              'updated_at': local.updatedAt.toIso8601String(),
+            },
+            remoteSnapshot: remote,
+            resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+          );
+          if (localWins) return true;
+        }
         final optsJson = remote['options'] is String
             ? remote['options'] as String
             : jsonEncode(remote['options'] ?? const <dynamic>[]);
@@ -491,7 +542,7 @@ class SyncCoordinator {
                 syncStatus: const Value(SyncStateValues.synced),
               ),
             );
-        return false;
+        return local != null && local.syncStatus == SyncStateValues.pending;
 
       case 'exams':
         final local =
