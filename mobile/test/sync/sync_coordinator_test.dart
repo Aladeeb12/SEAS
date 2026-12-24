@@ -1365,7 +1365,7 @@ void main() {
 
       final storedStudents = await db.select(db.students).get();
       expect(storedStudents.length, 201);
-      final cursor = await db.getSyncCursorPosition('students');
+      final cursor = await db.getSyncCursorPosition('${inst.id}:students');
       expect(cursor.timestampIso, timestampIso);
       expect(cursor.lastId, remoteStudents.last['id']);
     });
