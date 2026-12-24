@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'package:excel_community/excel.dart';
+import 'package:excel_community/excel_community.dart';
 
 import '../../domain/entities/exam_analytics.dart';
 
@@ -177,7 +177,10 @@ final class OfflineXlsxGradebookExporter {
 
     final normalizeHeader = _normalizeImportHeader;
 
-    final headers = rows.first.map((cell) => normalizeHeader(cell?.displayText.toString() ?? '')).toList();
+    final headers = <String>[];
+    for (final cell in rows.first) {
+      headers.add(normalizeHeader(cell?.displayText.toString() ?? ''));
+    }
     const recognizedHeaders = <String>{
       'الرقمالاكاديمي', 'رقمالطالب', 'academicnumber', 'academicid', 'studentid',
       'اسمالطالب', 'الاسم', 'fullname', 'studentname', 'name',
