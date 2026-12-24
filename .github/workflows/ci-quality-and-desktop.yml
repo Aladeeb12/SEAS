@@ -8,7 +8,7 @@ on:
       - 'supabase/functions/**'
       - '.github/workflows/ci-quality-and-desktop.yml'
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, 'feature/**' ]
   workflow_dispatch:
 
 jobs:
