@@ -49,6 +49,13 @@ class SyncCursors extends Table {
   TextColumn get tableNameKey => text().named('table_name')();
   DateTimeColumn get lastPulledAtUtc => dateTime()();
 
+  /// Exact UTC value retained as ISO-8601 text so SQLite millisecond storage
+  /// cannot collapse PostgreSQL microsecond timestamps between sync pages.
+  TextColumn get lastPulledAtIso => text().nullable()();
+
+  /// Stable tie-breaker for rows sharing the same updated_at timestamp.
+  TextColumn get lastPulledId => text().nullable()();
+
   @override
   Set<Column<Object>> get primaryKey => {tableNameKey};
 }
