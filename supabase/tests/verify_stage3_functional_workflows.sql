@@ -31,8 +31,13 @@ declare
     v_q_essay   uuid := '33330054-0000-4000-8000-000000000054';
     v_exam_1    uuid := '33330060-0000-4000-8000-000000000060';
     v_ver_a     uuid;
+    v_ver_b     uuid;
     v_assign_1  uuid := '33330061-0000-4000-8000-000000000061';
     v_sheet_1   uuid := '33330062-0000-4000-8000-000000000062';
+    v_secure_sheet uuid := '33330063-0000-4000-8000-000000000063';
+    v_secure_assignment uuid;
+    v_secure_token_hash text;
+    v_secure_raw_token text := 'S3_TEST_RAW_TOKEN_MUST_NEVER_BE_STORED';
 
     v_fee_cat   uuid := '33330070-0000-4000-8000-000000000070';
     v_acct_id   uuid;
@@ -195,6 +200,165 @@ begin
         1, gen_random_uuid(), 'windows_scanner_batch', 'win-scan-01', 'windows',
         9.0, 10.0, 0.720, 'pending_review'
     );
+
+    -- ========================================================================
+    -- S3_04_SECURE: lock a new immutable variant, issue hashed QR token,
+    -- scan the printed assignment, resolve one ambiguous mark and approve it.
+    -- The server calculates the score from the locked version, not client totals.
+    -- ========================================================================
+    update public.exams set max_attempts = 2
+    where institution_id = v_inst_a and id = v_exam_1;
+
+    set local role service_role;
+    v_res := public.omr_lock_exam_version_server(
+        v_inst_a,
+        v_exam_1,
+        v_approver,
+        'B',
+        jsonb_build_array(
+            jsonb_build_object(
+                'section_type', 'MCQ',
+                'question_text_snapshot', 'Secure Q1: 3 + 3 = ?',
+                'option_label_style_snapshot', '1234',
+                'options_snapshot_json', jsonb_build_array(
+                    jsonb_build_object('option_key', '1', 'option_text', '5', 'display_order', 1),
+                    jsonb_build_object('option_key', '2', 'option_text', '6', 'display_order', 2),
+                    jsonb_build_object('option_key', '3', 'option_text', '7', 'display_order', 3),
+                    jsonb_build_object('option_key', '4', 'option_text', '8', 'display_order', 4)
+                ),
+                'mapped_correct_option', '2',
+                'marks', 5.00,
+                'snapshot_hash', repeat('b', 64)
+            ),
+            jsonb_build_object(
+                'section_type', 'TRUE_FALSE',
+                'question_text_snapshot', 'Secure Q2: 10 > 5',
+                'option_label_style_snapshot', 'ABCD',
+                'options_snapshot_json', jsonb_build_array(
+                    jsonb_build_object('option_key', 'T', 'option_text', 'صح', 'display_order', 1),
+                    jsonb_build_object('option_key', 'F', 'option_text', 'خطأ', 'display_order', 2)
+                ),
+                'mapped_correct_option', 'T',
+                'marks', 5.00,
+                'snapshot_hash', repeat('c', 64)
+            )
+        ),
+        repeat('d', 64)
+    );
+    if v_res->>'status' <> 'locked' or v_res->>'version_code' <> 'B' then
+        raise exception 'S3_04S1 FAILED: secure exam version was not locked: %', v_res;
+    end if;
+
+    select id into v_ver_b
+    from public.exam_versions
+    where institution_id = v_inst_a and exam_id = v_exam_1 and version_code = 'B' and is_locked;
+    if v_ver_b is null then
+        raise exception 'S3_04S2 FAILED: locked exam version B is missing.';
+    end if;
+
+    v_secure_token_hash := encode(digest(v_secure_raw_token, 'sha256'), 'hex');
+    v_res := public.omr_issue_assignment_tokens_server(
+        v_inst_a,
+        v_exam_1,
+        v_ver_b,
+        v_approver,
+        2::smallint,
+        now() + interval '7 days',
+        jsonb_build_array(
+            jsonb_build_object(
+                'student_id', v_stu_1,
+                'token_hash', v_secure_token_hash,
+                'token_hint', 'S4-test..only'
+            )
+        )
+    );
+    if v_res->>'status' <> 'issued' or jsonb_array_length(v_res->'assignments') <> 1 then
+        raise exception 'S3_04S3 FAILED: secure QR assignment token was not issued: %', v_res;
+    end if;
+    v_secure_assignment := (v_res#>>'{assignments,0,assignment_id}')::uuid;
+
+    v_res := public.omr_ingest_assignment_scan_server(
+        v_inst_a,
+        v_secure_sheet,
+        v_secure_assignment,
+        v_secure_token_hash,
+        v_approver,
+        'results_approver',
+        'windows_scanner_batch',
+        'win-secure-scan-01',
+        'windows',
+        0.990,
+        jsonb_build_array(
+            jsonb_build_object(
+                'q', 1, 'type', 'MCQ', 'detected', 'BLANK', 'flag', 'BLANK',
+                'fill_ratios', jsonb_build_object('1', 0.04, '2', 0.03, '3', 0.02, '4', 0.01)
+            ),
+            jsonb_build_object(
+                'q', 2, 'type', 'TRUE_FALSE', 'detected', 'T', 'flag', 'OK',
+                'fill_ratios', jsonb_build_object('T', 0.95, 'F', 0.01)
+            )
+        ),
+        null
+    );
+    if v_res->>'status' <> 'accepted'
+       or v_res->>'approval_status' <> 'pending_review'
+       or (v_res->>'blank_count')::integer <> 1 then
+        raise exception 'S3_04S4 FAILED: secure scan was not safely flagged for review: %', v_res;
+    end if;
+
+    -- Replaying the identical token/sheet pair is idempotent; changing the
+    -- token hash for the same sheet ID must never return the existing result.
+    v_res := public.omr_ingest_assignment_scan_server(
+        v_inst_a, v_secure_sheet, v_secure_assignment, v_secure_token_hash,
+        v_approver, 'results_approver', 'windows_scanner_batch',
+        'win-secure-scan-01', 'windows', 0.990,
+        jsonb_build_array(
+            jsonb_build_object('q', 1, 'type', 'MCQ', 'detected', 'BLANK', 'flag', 'BLANK',
+                'fill_ratios', jsonb_build_object('1', 0.04, '2', 0.03, '3', 0.02, '4', 0.01)),
+            jsonb_build_object('q', 2, 'type', 'TRUE_FALSE', 'detected', 'T', 'flag', 'OK',
+                'fill_ratios', jsonb_build_object('T', 0.95, 'F', 0.01))
+        ),
+        null
+    );
+    if v_res->>'status' <> 'idempotent_ok' then
+        raise exception 'S3_04S5 FAILED: secure scan retry was not idempotent: %', v_res;
+    end if;
+
+    -- Only the digest may be stored; the raw printable bearer token must not exist in DB.
+    if exists (
+        select 1 from public.assignment_tokens
+        where institution_id = v_inst_a and token_hash = v_secure_raw_token
+    ) then
+        raise exception 'S3_04S6 FAILED: raw secure QR token was stored instead of its SHA-256 digest.';
+    end if;
+
+    v_res := public.omr_resolve_answer_sheet_review_server(
+        v_inst_a,
+        v_secure_sheet,
+        v_approver,
+        'تمت مراجعة ورقة الرمز الآمن وتصحيح السؤال الأول',
+        jsonb_build_array(
+            jsonb_build_object(
+                'question_order', 1,
+                'detected_option', '1',
+                'mark_status', 'manual_override',
+                'fill_ratio', 0.95,
+                'confidence', 1.00
+            )
+        )
+    );
+    if v_res->>'status' <> 'reviewed'
+       or (v_res->>'final_score')::numeric <> 5.00 then
+        raise exception 'S3_04S7 FAILED: secure manual review did not recompute from the locked answer key: %', v_res;
+    end if;
+
+    v_res := public.omr_approve_answer_sheet_server(
+        v_inst_a, v_secure_sheet, v_approver, 'Secure QR answer sheet verified'
+    );
+    if v_res->>'approval_status' <> 'approved' then
+        raise exception 'S3_04S8 FAILED: secure QR answer sheet was not approved: %', v_res;
+    end if;
+    reset role;
 
     -- Approving before review MUST FAIL!
     v_blocked := false;
