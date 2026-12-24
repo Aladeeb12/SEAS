@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import 'tables/core_tables.dart';
 import 'tables/institutional_tables.dart';
+import 'tables/omr_tables.dart';
 import 'tables/pilot_tables.dart';
 import 'tables/stage2_integration_tables.dart';
 import 'tables/sync_tables.dart';
@@ -64,6 +65,8 @@ class SyncCursorPosition {
     StudentFeeCharges,
     QuestionGroups,
     ExamVersionSnapshots,
+    OmrAssignmentCache,
+    PendingOmrScans,
     SyncOutboxEntries,
     MediaUploadQueue,
     SyncCursors,
@@ -80,7 +83,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   static QueryExecutor _openPersistentConnection() {
     // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
@@ -165,6 +168,14 @@ class AppDatabase extends _$AppDatabase {
           // metadata once so the first v6 sync safely replays rows from the server.
           // Entity upserts are idempotent; no local or remote business data is deleted.
           await customStatement('DELETE FROM sync_cursors');
+        }
+        if (from < 7) {
+          await m.addColumn(submissions, submissions.assignmentId);
+          await m.addColumn(submissions, submissions.examVersionId);
+          await m.addColumn(submissions, submissions.attemptNumber);
+          await m.addColumn(submissions, submissions.tokenHash);
+          await m.createTable(omrAssignmentCache);
+          await m.createTable(pendingOmrScans);
         }
         await _createPerformanceIndexes();
       },
