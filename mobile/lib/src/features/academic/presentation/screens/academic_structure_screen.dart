@@ -559,7 +559,159 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
     List<AcademicUnitEntity> units,
     List<AcademicYearEntity> years,
   ) {
-    final byId = <String, AcademicUnitEntity>{for (final u in units) u.id: u};
+    final byId = <String, AcademicUnitEntity>{for (final unit in units) unit.id: unit};
+    final childrenByParent = <String, List<AcademicUnitEntity>>{};
+    for (final unit in units) {
+      final parentId = unit.parentId;
+      if (parentId != null && byId.containsKey(parentId)) {
+        (childrenByParent[parentId] ??= <AcademicUnitEntity>[]).add(unit);
+      }
+    }
+    for (final children in childrenByParent.values) {
+      children.sort((a, b) {
+        final order = a.displayOrder.compareTo(b.displayOrder);
+        return order != 0 ? order : a.name.compareTo(b.name);
+      });
+    }
+
+    final roots = units
+        .where((unit) => unit.parentId == null || !byId.containsKey(unit.parentId))
+        .toList()
+      ..sort((a, b) {
+        final order = a.displayOrder.compareTo(b.displayOrder);
+        return order != 0 ? order : a.name.compareTo(b.name);
+      });
+    final visited = <String>{};
+
+    Widget buildNode(AcademicUnitEntity unit, int depth) {
+      if (!visited.add(unit.id)) {
+        return Card(
+          margin: EdgeInsetsDirectional.only(start: depth * 14.0, bottom: 6),
+          child: ListTile(
+            leading: Icon(Icons.warning_amber_rounded, color: tokens.warning),
+            title: Text(unit.name),
+            subtitle: Text(s.t(
+              'يوجد ارتباط دائري في الهيكل. راجع الوحدة مع المسؤول.',
+              'A circular parent link was detected. Ask an administrator to review this unit.',
+            )),
+          ),
+        );
+      }
+
+      final children = childrenByParent[unit.id] ?? const <AcademicUnitEntity>[];
+      final icon = switch (unit.unitLevel) {
+        'stage' => Icons.account_tree_outlined,
+        'level' => Icons.layers_outlined,
+        'class' => Icons.class_outlined,
+        'section' => Icons.groups_outlined,
+        _ => Icons.folder_outlined,
+      };
+      final subtitleParts = <String>[unit.levelLabelAr];
+      if (unit.code != null && unit.code!.trim().isNotEmpty) {
+        subtitleParts.add(unit.code!);
+      }
+      if (unit.academicYearId != null) {
+        final year = years.where((item) => item.id == unit.academicYearId).firstOrNull;
+        if (year != null) subtitleParts.add(year.name);
+      }
+
+      final title = Row(
+        children: [
+          Expanded(
+            child: Text(
+              unit.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          IconButton(
+            tooltip: s.t('تعديل الوحدة', 'Edit unit'),
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.edit_outlined, size: 19),
+            onPressed: () => unawaited(
+              _openUnitDialog(allUnits: units, years: years, existing: unit),
+            ),
+          ),
+        ],
+      );
+
+      final leading = CircleAvatar(
+        backgroundColor: tokens.subtleSurface,
+        foregroundColor: tokens.primaryNavy,
+        child: Icon(icon, size: 19),
+      );
+      final subtitle = Text(subtitleParts.join(' • '));
+
+      if (children.isEmpty) {
+        return Card(
+          margin: EdgeInsetsDirectional.only(start: depth * 14.0, bottom: 6),
+          child: ListTile(
+            leading: leading,
+            title: title,
+            subtitle: subtitle,
+            minVerticalPadding: 8,
+          ),
+        );
+      }
+
+      return Card(
+        margin: EdgeInsetsDirectional.only(start: depth * 14.0, bottom: 6),
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          key: PageStorageKey<String>('academic-unit-${unit.id}'),
+          initiallyExpanded: depth == 0,
+          leading: leading,
+          title: title,
+          subtitle: subtitle,
+          childrenPadding: const EdgeInsetsDirectional.only(start: 12, end: 8, bottom: 8),
+          children: [
+            for (final child in children) buildNode(child, depth + 1),
+          ],
+        ),
+      );
+    }
+
+    final treeWidgets = <Widget>[];
+    for (final root in roots) {
+      treeWidgets.add(buildNode(root, 0));
+    }
+
+    // Keep malformed/cyclic legacy records visible instead of silently hiding them.
+    final unvisited = units.where((unit) => !visited.contains(unit.id)).toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    if (unvisited.isNotEmpty) {
+      treeWidgets.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 8),
+          child: Text(
+            s.t('وحدات تحتاج مراجعة الارتباط', 'Units needing relationship review'),
+            style: TextStyle(color: tokens.warning, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+      for (final unit in unvisited) {
+        treeWidgets.add(
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.warning_amber_rounded, color: tokens.warning),
+              title: Text(unit.name),
+              subtitle: Text(
+                '${unit.levelLabelAr} • ${s.t("الأب غير متاح أو يوجد ارتباط دائري", "Missing parent or circular link")}',
+              ),
+              trailing: IconButton(
+                tooltip: s.t('تعديل الوحدة', 'Edit unit'),
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: () => unawaited(
+                  _openUnitDialog(allUnits: units, years: years, existing: unit),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -567,16 +719,28 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
           spacing: 10,
           runSpacing: 8,
           alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(
-              s.t('الهيكل التعليمي (المراحل ← الصفوف ← الفصول والشعب)',
-                  'Educational Structure (Stages -> Levels -> Classes)'),
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.t('الهيكل التعليمي', 'Educational Structure'),
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  s.t(
+                    'افتح المرحلة لعرض الصفوف، ثم افتح الصف لعرض الفصول والشعب التابعة له.',
+                    'Expand a stage to see its levels, then expand a level to see its classes and sections.',
+                  ),
+                  style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                ),
+              ],
             ),
             FilledButton.icon(
               onPressed: () => unawaited(_openUnitDialog(allUnits: units, years: years)),
               icon: const Icon(Icons.add),
-              label: Text(s.t('إضافة مرحلة / صف / فصل', 'Add Unit')),
+              label: Text(s.t('إضافة وحدة تعليمية', 'Add Unit')),
             ),
           ],
         ),
@@ -587,38 +751,14 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
               padding: const EdgeInsets.all(24),
               child: Center(
                 child: Text(s.t(
-                  'أضف المراحل والصفوف والفصول لربط الطلاب والمعلمين بها.',
-                  'Add stages, levels, and classes to organize students and teachers.',
+                  'ابدأ بإضافة مرحلة تعليمية، ثم أضف الصفوف والفصول داخلها.',
+                  'Start by adding a stage, then add the levels and classes beneath it.',
                 )),
               ),
             ),
           )
         else
-          for (final u in units)
-            Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: tokens.subtleSurface,
-                  foregroundColor: tokens.primaryNavy,
-                  child: Icon(
-                    u.unitLevel == 'stage'
-                        ? Icons.domain_outlined
-                        : (u.unitLevel == 'level' ? Icons.layers_outlined : Icons.meeting_room_outlined),
-                  ),
-                ),
-                title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(
-                  '${u.levelLabelAr}'
-                  '${u.parentId != null && byId[u.parentId!] != null ? " • ${s.t("تابع لـ", "Parent")}: ${byId[u.parentId!]!.name}" : ""}'
-                  '${u.code != null ? " • ${u.code}" : ""}',
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => unawaited(_openUnitDialog(allUnits: units, years: years, existing: u)),
-                ),
-              ),
-            ),
+          ...treeWidgets,
       ],
     );
   }

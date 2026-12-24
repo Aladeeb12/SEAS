@@ -561,8 +561,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
             children: [
               Expanded(
                 child: Text(
-                  s.t('الرسوم الدراسية للطلاب (مستقلة عن اشتراك منصة SEAS OMR)',
-                      'Student Tuition Accounts (Independent from SEAS OMR SaaS Billing)'),
+                  s.t('الرسوم الدراسية للطلاب', 'Student Tuition Fees'),
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                 ),
               ),

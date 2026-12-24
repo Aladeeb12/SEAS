@@ -17,7 +17,7 @@ import '../../../auth/domain/entities/auth_session.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../question_bank/domain/entities/question_item_entity.dart';
 
-/// Main Commercial Overview & Cloud SaaS Synchronization Dashboard for **SEAS OMR**.
+/// Main Commercial Overview and Data Synchronization Dashboard for **SEAS OMR**.
 class DashboardAndSyncTab extends ConsumerStatefulWidget {
   final AuthSession session;
   final InstitutionEntity? institution;
@@ -123,8 +123,8 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                 ),
                 label: Text(
                   widget.session.hasCloudToken
-                      ? s.t('سحابة SEAS متصلة', 'Cloud Connected')
-                      : s.t('وضع محلي مؤقت', 'Local Cache'),
+                      ? s.t('متصل', 'Connected')
+                      : s.t('يعمل دون اتصال', 'Working Offline'),
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -296,19 +296,14 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        s.t('المزامنة السحابية الآمنة (SEAS OMR Cloud SaaS)', 'SEAS OMR Cloud Sync'),
+                        s.t('حالة الاتصال والمزامنة', 'Connection & Sync Status'),
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  SupabaseEnvConfig.url,
-                  style: TextStyle(fontSize: 11.5, color: tokens.textSecondary, fontFamily: 'Inter'),
-                ),
-                const SizedBox(height: 12),
-                if (widget.session.hasCloudToken) ...[
+                const SizedBox(height: 12),\n                if (widget.session.hasCloudToken) ...[
                   Row(
                     children: [
                       Expanded(
@@ -327,7 +322,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                         onPressed: () =>
                             unawaited(ref.read(authSessionProvider.notifier).signOutToOffline()),
                         icon: const Icon(Icons.cloud_off_outlined),
-                        label: Text(s.t('فصل السحابة مؤقتاً', 'Disconnect Cloud')),
+                        label: Text(s.t('العمل دون اتصال', 'Continue Offline')),
                       ),
                     ],
                   ),
