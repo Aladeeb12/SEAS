@@ -3,8 +3,8 @@ import 'dart:io' show SocketException;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' show ClientException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' show ClientException;
 
 import '../../../../core/config/app_platform.dart';
 import '../../../../core/config/institution_category.dart';
