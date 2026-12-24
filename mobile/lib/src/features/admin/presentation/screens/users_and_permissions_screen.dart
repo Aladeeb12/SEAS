@@ -66,7 +66,11 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                   TextField(
                     controller: loginCtrl,
                     decoration: InputDecoration(
-                      labelText: s.t('البريد الإلكتروني الرسمي *', 'Official Email *'),
+                      labelText: s.t('معرّف الدخول * (اسم مستخدم أو بريد أو هاتف)', 'Login Identifier * (Username, Email or Phone)'),
+                      helperText: s.t(
+                        'لا يلزم بريد إلكتروني لكل مستخدم. استخدم اسم مستخدم محلياً، أو رقم الهاتف/البريد للحسابات المفعّل لها تسجيل الدخول السحابي.',
+                        'An email is not required for every user. Use a local username, or phone/email for accounts enabled for cloud sign-in.',
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
