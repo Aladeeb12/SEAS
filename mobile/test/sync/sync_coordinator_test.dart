@@ -1128,11 +1128,19 @@ void main() {
           final after = req.url.queryParameters['or'];
           if (after == null) {
             expect(req.url.queryParameters['updated_at'], 'gt.1970-01-01T00:00:00.000Z');
-            return http.Response(jsonEncode(remoteStudents.take(200).toList()), 200);
+            return http.Response(
+              jsonEncode(remoteStudents.take(200).toList()),
+              200,
+              headers: const {'content-type': 'application/json; charset=utf-8'},
+            );
           }
           expect(after, contains('updated_at.eq.$timestampIso'));
           expect(after, contains('id.gt.${remoteStudents[199]['id']}'));
-          return http.Response(jsonEncode(remoteStudents.skip(200).toList()), 200);
+          return http.Response(
+            jsonEncode(remoteStudents.skip(200).toList()),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
         }
         if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
           return http.Response('[]', 200);
