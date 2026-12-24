@@ -293,6 +293,7 @@ class SyncCoordinator {
               final markStatus = switch (flag) {
                 'BLANK' => 'blank',
                 'DOUBLE_MARK' => 'double_mark',
+                'WEAK_MARK' => 'weak_mark',
                 'MANUAL_OVERRIDE' => 'manual_override',
                 _ => 'valid',
               };
@@ -321,6 +322,41 @@ class SyncCoordinator {
           }
 
           final serverStatus = (response['status'] ?? '').toString();
+          final answerMaps = decodedAnswers
+              .map((raw) => Map<String, dynamic>.from(raw as Map))
+              .toList(growable: false);
+          final hasLocalManualOverrides = answerMaps.any(
+            (answer) => (answer['flag'] ?? '').toString().toUpperCase() == 'MANUAL_OVERRIDE',
+          );
+          final hasUnresolvedLocalMarks = answerMaps.any((answer) {
+            final flag = (answer['flag'] ?? '').toString().toUpperCase();
+            return flag == 'BLANK' || flag == 'DOUBLE_MARK' || flag == 'WEAK_MARK';
+          });
+
+          if (queued.operationType == 'scan' &&
+              serverStatus == 'accepted' &&
+              response['approval_status'] == 'pending_review' &&
+              hasLocalManualOverrides &&
+              !hasUnresolvedLocalMarks) {
+            // The scan token is consumed. Preserve offline teacher corrections
+            // as a separate review action instead of marking them fully synced.
+            await _db.transaction<void>(() async {
+              await (_db.update(_db.pendingOmrScans)..where((t) => t.id.equals(queued.id))).write(
+                PendingOmrScansCompanion(
+                  operationType: const Value('review'),
+                  syncStatus: const Value('pending'),
+                  retryCount: const Value(0),
+                  lastError: const Value(null),
+                  updatedAt: Value(DateTime.now().toUtc()),
+                ),
+              );
+              await (_db.update(_db.omrAssignmentCache)..where((t) => t.id.equals(queued.assignmentId))).write(
+                const OmrAssignmentCacheCompanion(assignmentStatus: Value('graded')),
+              );
+            });
+            continue;
+          }
+
           if (serverStatus == 'conflict' || serverStatus == 'quarantined') {
             conflicts++;
             await _db.transaction<void>(() async {

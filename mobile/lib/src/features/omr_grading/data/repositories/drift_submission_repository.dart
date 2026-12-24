@@ -121,7 +121,8 @@ class DriftSubmissionRepository implements SubmissionRepository {
           gradingResult.resolvedStudentCode!.trim().isEmpty ||
           gradingResult.resolvedStudentCode!.contains('?') ||
           (gradingResult.studentIdRead?.requiresIdentityReview ?? false);
-      final requiresReview = identityNeedsReview || blankCount > 0 || doubleMarkCount > 0;
+      final weakMarkCount = effectiveGrades.where((grade) => grade.flag == OmrAnswerFlag.weakMark).length;
+      final requiresReview = identityNeedsReview || blankCount > 0 || doubleMarkCount > 0 || weakMarkCount > 0;
 
       final entity = SubmissionEntity(
         id: submissionId,
@@ -221,7 +222,8 @@ class DriftSubmissionRepository implements SubmissionRepository {
                 sourceType: platform == 'android' ? 'android_camera_capture' : 'windows_scanner_batch',
                 devicePlatform: platform,
                 deviceId: 'seas-$platform-$assignmentId',
-                confidenceScore: const Value(1.0),
+                // Weak marks are intentionally below the server's 0.85 auto-accept threshold.
+                confidenceScore: Value(weakMarkCount > 0 ? 0.75 : 1.0),
                 answersJson: entity.encodeReadAnswersJson(),
                 annotatedImagePath: Value(remoteStoragePath),
                 syncStatus: const Value('pending'),
@@ -300,6 +302,8 @@ class DriftSubmissionRepository implements SubmissionRepository {
           blank++;
         } else if (g.flag == OmrAnswerFlag.doubleMark) {
           dbl++;
+        } else if (g.flag == OmrAnswerFlag.weakMark) {
+          // An unresolved weak mark is neither correct nor wrong until reviewed.
         } else if (g.isCorrect) {
           corr++;
           score += g.earnedMarks;
@@ -327,7 +331,9 @@ class DriftSubmissionRepository implements SubmissionRepository {
         wrongCount: wrong,
         blankCount: blank,
         doubleMarkCount: dbl,
-        requiresReview: blank > 0 || dbl > 0,
+        requiresReview: blank > 0 ||
+            dbl > 0 ||
+            updatedGrades.any((grade) => grade.flag == OmrAnswerFlag.weakMark),
         isManualOverride: true,
         localSheetImagePath: current.localSheetImagePath,
         remoteSheetImagePath: current.remoteSheetImagePath,
