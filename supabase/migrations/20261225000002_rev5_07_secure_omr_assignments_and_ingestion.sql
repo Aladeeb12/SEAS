@@ -155,7 +155,15 @@ begin
                    when upper(trim(coalesce(incoming.item->>'section_type', ''))) = 'TRUE_FALSE'
                      then 'ABCD'
                    else upper(trim(coalesce(incoming.item->>'option_label_style_snapshot', '1234')))
-                 end;
+                 end
+             and q.question_text_snapshot = coalesce(
+                   nullif(trim(incoming.item->>'question_text_snapshot'), ''),
+                   'سؤال ' || incoming.ordinal::text
+                 )
+             and q.options_snapshot_json = coalesce(
+                   incoming.item->'options_snapshot_json',
+                   '[]'::jsonb
+                 );
 
             if v_existing_count = v_order
                and v_matching_count = v_order
