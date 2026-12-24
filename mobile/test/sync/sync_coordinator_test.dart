@@ -272,6 +272,100 @@ void main() {
       expect(payload['requires_review'], isTrue);
     });
 
+    test('keeps separate secure submissions for two authorised attempts by the same student', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'secure_attempt_inst',
+        name: 'مدرسة المحاولات الآمنة',
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: 'ATT-001',
+        fullName: 'طالب المحاولتين',
+      );
+      final exam = await examRepo.upsertExam(
+        institutionId: inst.id,
+        title: 'اختبار المحاولات المتعددة',
+        subjectName: 'العلوم',
+        examDateIso: '2026-12-25',
+        answerKeysByVersion: const {
+          'A': [
+            SheetQuestionSpec(
+              questionNumber: 1,
+              type: OmrQuestionType.mcq,
+              correctOption: '2',
+              marks: 10.0,
+            ),
+          ],
+        },
+      );
+      OmrSheetGradingResult buildResult() => OmrSheetGradingResult(
+            engineName: 'secure-attempt-test',
+            qrPayload: null,
+            resolvedStudentCode: student.academicNumber,
+            resolvedVersionCode: 'A',
+            studentIdRead: null,
+            fiducialsDetected: true,
+            detectedFiducialPixels: null,
+            totalScore: 10,
+            maxScore: 10,
+            correctCount: 1,
+            wrongCount: 0,
+            blankCount: 0,
+            doubleMarkCount: 0,
+            requiresReview: false,
+            processingMs: 2,
+            questionGrades: const [
+              OmrQuestionGrade(
+                questionNumber: 1,
+                questionType: OmrQuestionType.mcq,
+                detectedOption: '2',
+                correctOption: '2',
+                flag: OmrAnswerFlag.ok,
+                maxMarks: 10,
+                earnedMarks: 10,
+                isCorrect: true,
+                fillRatios: {'1': 0.01, '2': 0.92, '3': 0.02, '4': 0.01},
+              ),
+            ],
+            annotatedAuditImageJpeg: null,
+            gradedAtUtc: DateTime.now().toUtc(),
+          );
+
+      const versionId = 'a1000000-0000-4000-8000-000000000001';
+      final first = await submissionRepo.saveGradingResult(
+        institutionId: inst.id,
+        examId: exam.id,
+        studentId: student.id,
+        gradingResult: buildResult(),
+        devicePlatform: 'windows',
+        assignmentId: 'a2000000-0000-4000-8000-000000000001',
+        examVersionId: versionId,
+        attemptNumber: 1,
+        tokenHash: 'a' * 64,
+      );
+      final second = await submissionRepo.saveGradingResult(
+        institutionId: inst.id,
+        examId: exam.id,
+        studentId: student.id,
+        gradingResult: buildResult(),
+        devicePlatform: 'windows',
+        assignmentId: 'a2000000-0000-4000-8000-000000000002',
+        examVersionId: versionId,
+        attemptNumber: 2,
+        tokenHash: 'b' * 64,
+      );
+
+      expect(first.id, isNot(second.id));
+      final rows = await (db.select(db.submissions)
+            ..where((t) => t.examId.equals(exam.id) & t.studentId.equals(student.id)))
+          .get();
+      expect(rows.length, 2);
+      expect(rows.map((row) => row.attemptNumber).toSet(), {1, 2});
+      final queues = await db.select(db.pendingOmrScans).get();
+      expect(queues.length, 2);
+      expect(queues.map((row) => row.id).toSet(), {first.id, second.id});
+    });
+
     test('protects local teacher manual override against remote non-override scan and logs conflict', () async {
       final inst = await studentRepo.upsertInstitution(code: 'conflict_inst', name: 'مدرسة التعارض');
       final student = await studentRepo.upsertStudent(

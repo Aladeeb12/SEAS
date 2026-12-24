@@ -198,8 +198,4 @@ class Submissions extends Table {
   @override
   Set<Column<Object>> get primaryKey => {id};
 
-  @override
-  List<Set<Column<Object>>> get uniqueKeys => [
-        {examId, studentId},
-      ];
 }

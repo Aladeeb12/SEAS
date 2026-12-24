@@ -83,7 +83,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   static QueryExecutor _openPersistentConnection() {
     // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
@@ -176,6 +176,34 @@ class AppDatabase extends _$AppDatabase {
           await m.addColumn(submissions, submissions.tokenHash);
           await m.createTable(omrAssignmentCache);
           await m.createTable(pendingOmrScans);
+        }
+        if (from < 8) {
+          // Rev7 enforced UNIQUE(exam_id, student_id), which blocked a student's
+          // later authorised attempt. Rebuild the table without that legacy
+          // uniqueness constraint while preserving every existing row/UUID.
+          await customStatement('ALTER TABLE submissions RENAME TO submissions_v7_before_attempts');
+          await m.createTable(submissions);
+          await customStatement('''
+            INSERT INTO submissions (
+              id, institution_id, exam_id, student_id, graded_by, version_code,
+              qr_payload, read_answers_json, final_score, total_marks,
+              correct_count, wrong_count, blank_count, double_mark_count,
+              requires_review, is_manual_override, local_sheet_image_path,
+              remote_sheet_image_path, device_platform, scanned_at, created_at,
+              updated_at, deleted_at, sync_status, assignment_id,
+              exam_version_id, attempt_number, token_hash
+            )
+            SELECT
+              id, institution_id, exam_id, student_id, graded_by, version_code,
+              qr_payload, read_answers_json, final_score, total_marks,
+              correct_count, wrong_count, blank_count, double_mark_count,
+              requires_review, is_manual_override, local_sheet_image_path,
+              remote_sheet_image_path, device_platform, scanned_at, created_at,
+              updated_at, deleted_at, sync_status, assignment_id,
+              exam_version_id, attempt_number, token_hash
+            FROM submissions_v7_before_attempts
+          ''');
+          await customStatement('DROP TABLE submissions_v7_before_attempts');
         }
         await _createPerformanceIndexes();
       },

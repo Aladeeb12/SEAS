@@ -61,10 +61,16 @@ class DriftSubmissionRepository implements SubmissionRepository {
     final now = DateTime.now().toUtc();
 
     return _db.transaction(() async {
-      // Idempotency: re-scanning the same student for the same exam preserves their submission UUID
-      final existing = await (_db.select(_db.submissions)
-            ..where((t) => t.examId.equals(examId) & t.studentId.equals(studentId)))
-          .getSingleOrNull();
+      // Secure sheets are idempotent by immutable assignment ID, not by
+      // (exam, student), so later authorised attempts never overwrite earlier ones.
+      final existingQuery = _db.select(_db.submissions);
+      if (assignmentId != null) {
+        existingQuery.where((t) => t.assignmentId.equals(assignmentId));
+      } else {
+        // Legacy local-only sheets keep their historical one-sheet-per-student behavior.
+        existingQuery.where((t) => t.examId.equals(examId) & t.studentId.equals(studentId));
+      }
+      final existing = await existingQuery.getSingleOrNull();
 
       final submissionId = existing?.id ?? _uuid.v4();
       final createdAt = existing?.createdAt ?? now;
