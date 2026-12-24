@@ -62,13 +62,14 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
   Future<String> _persistAuditImage({
     required String examId,
     required String studentId,
-    required String assignmentId,
+    String? assignmentId,
     required Uint8List bytes,
   }) async {
     final supportDirectory = await getApplicationSupportDirectory();
     final safeExamId = examId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final safeStudentId = studentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
-    final safeAssignmentId = assignmentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final safeAssignmentId = (assignmentId ?? 'legacy-${DateTime.now().microsecondsSinceEpoch}')
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final auditDirectory = Directory(
       p.join(
         supportDirectory.path,
