@@ -61,6 +61,19 @@ class SupabaseRestGateway {
     );
   }
 
+  /// Invokes an authenticated Supabase Edge Function via [ServerWorkflowGateway].
+  Future<Map<String, dynamic>> invokeWorkflow({
+    required String workflowName,
+    required Map<String, dynamic> payload,
+    required String accessToken,
+  }) {
+    return _backend.workflows.invokeWorkflow(
+      workflowName: workflowName,
+      payload: payload,
+      accessToken: accessToken,
+    );
+  }
+
   /// Uploads a compressed OMR visual audit JPEG into private Storage via [StorageGateway].
   Future<void> uploadAuditImage({
     required String remoteStoragePath,

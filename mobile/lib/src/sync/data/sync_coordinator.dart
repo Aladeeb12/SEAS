@@ -243,7 +243,125 @@ class SyncCoordinator {
       }
 
       // ---------------------------------------------------------------------
-      // Stage 3: Composite Keyset Pull (updated_at, id), committed page-by-page.
+      // Stage 3: Secure Rev5 OMR scan/review queue.
+      // Upload the original scan first; a later teacher correction is sent as a
+      // distinct review operation only after the initial answer sheet exists.
+      // Rows remain locally persisted as a retry/idempotency ledger.
+      // ---------------------------------------------------------------------
+      final pendingOmrScans = await (_db.select(_db.pendingOmrScans)
+            ..where((t) => t.syncStatus.equals('pending') | t.syncStatus.equals('failed'))
+            ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
+            ..limit(25))
+          .get();
+
+      for (final queued in pendingOmrScans) {
+        try {
+          final decodedAnswers = jsonDecode(queued.answersJson);
+          if (decodedAnswers is! List || decodedAnswers.isEmpty) {
+            throw StateError('OMR_QUEUE_ANSWERS_INVALID: ${queued.id}');
+          }
+
+          final Map<String, dynamic> response;
+          if (queued.operationType == 'scan') {
+            response = await _gateway.invokeWorkflow(
+              workflowName: 'omr-ingest-assignment-scan',
+              accessToken: token,
+              payload: <String, dynamic>{
+                'institution_id': queued.institutionId,
+                'sheet_id': queued.id,
+                'assignment_id': queued.assignmentId,
+                'token_hash': queued.tokenHash,
+                'source_type': queued.sourceType,
+                'device_platform': queued.devicePlatform,
+                'device_id': queued.deviceId,
+                'confidence_score': queued.confidenceScore,
+                'answers': decodedAnswers,
+                'annotated_image_path': queued.annotatedImagePath,
+              },
+            );
+          } else if (queued.operationType == 'review') {
+            final reviewAnswers = decodedAnswers.map((raw) {
+              final answer = Map<String, dynamic>.from(raw as Map);
+              final flag = (answer['flag'] ?? 'OK').toString().toUpperCase();
+              final ratios = answer['fill_ratios'] is Map
+                  ? Map<String, dynamic>.from(answer['fill_ratios'] as Map)
+                  : const <String, dynamic>{};
+              var fillRatio = 0.0;
+              for (final value in ratios.values) {
+                if (value is num && value > fillRatio) fillRatio = value.toDouble();
+              }
+              final markStatus = switch (flag) {
+                'BLANK' => 'blank',
+                'DOUBLE_MARK' => 'double_mark',
+                'MANUAL_OVERRIDE' => 'manual_override',
+                _ => 'valid',
+              };
+              return <String, dynamic>{
+                'question_order': (answer['q'] as num).toInt(),
+                'detected_option': answer['detected']?.toString(),
+                'mark_status': markStatus,
+                'fill_ratio': fillRatio,
+                'confidence': queued.confidenceScore,
+              };
+            }).toList(growable: false);
+
+            response = await _gateway.invokeWorkflow(
+              workflowName: 'results-approve-and-publish',
+              accessToken: token,
+              payload: <String, dynamic>{
+                'institution_id': queued.institutionId,
+                'action': 'resolve_review',
+                'sheet_id': queued.id,
+                'answers': reviewAnswers,
+                'reason': 'Teacher resolved OMR answers offline; review synchronized from the device.',
+              },
+            );
+          } else {
+            throw StateError('OMR_QUEUE_OPERATION_UNSUPPORTED: ${queued.operationType}');
+          }
+
+          final serverStatus = (response['status'] ?? '').toString();
+          if (serverStatus == 'conflict' || serverStatus == 'quarantined') {
+            conflicts++;
+            await (_db.update(_db.pendingOmrScans)..where((t) => t.id.equals(queued.id))).write(
+              PendingOmrScansCompanion(
+                syncStatus: const Value('conflict'),
+                retryCount: Value(queued.retryCount + 1),
+                lastError: Value((response['reason_code'] ?? serverStatus).toString()),
+                updatedAt: Value(DateTime.now().toUtc()),
+              ),
+            );
+            continue;
+          }
+
+          await _db.transaction<void>(() async {
+            await (_db.update(_db.pendingOmrScans)..where((t) => t.id.equals(queued.id))).write(
+              PendingOmrScansCompanion(
+                syncStatus: const Value('synced'),
+                lastError: const Value(null),
+                updatedAt: Value(DateTime.now().toUtc()),
+              ),
+            );
+            await (_db.update(_db.submissions)..where((t) => t.id.equals(queued.id))).write(
+              const SubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)),
+            );
+          });
+          pushed++;
+        } catch (e) {
+          failed++;
+          await (_db.update(_db.pendingOmrScans)..where((t) => t.id.equals(queued.id))).write(
+            PendingOmrScansCompanion(
+              syncStatus: const Value('failed'),
+              retryCount: Value(queued.retryCount + 1),
+              lastError: Value(e.toString()),
+              updatedAt: Value(DateTime.now().toUtc()),
+            ),
+          );
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Stage 4: Composite Keyset Pull (updated_at, id), committed page-by-page.
       // This avoids skipping rows that share the same PostgreSQL timestamp and
       // avoids relying on SQLite's millisecond-only DateTime storage.
       // ---------------------------------------------------------------------
