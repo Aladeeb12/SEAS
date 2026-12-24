@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:seas_mobile/src/core/utils/qr_payload_signer.dart';
+import 'package:seas_mobile/src/core/utils/secure_assignment_qr.dart';
 
 void main() {
   group('SecureAssignmentQrPayload (SEAS4)', () {

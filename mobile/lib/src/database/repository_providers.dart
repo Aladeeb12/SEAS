@@ -19,6 +19,7 @@ import '../features/question_bank/domain/repositories/question_bank_repository.d
 import '../features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
 import '../features/stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../infrastructure/backends/supabase/supabase_backend_adapter.dart';
+import '../features/omr_grading/data/services/omr_server_workflow_client.dart';
 import 'database_providers.dart';
 
 /// Provider-Independent Backend Abstraction (`v1.0` wired to Supabase Cloud SaaS).
@@ -62,4 +63,9 @@ final pilotOperationsRepositoryProvider = Provider<PilotOperationsRepository>((r
 
 final stage2IntegrationRepositoryProvider = Provider<Stage2IntegrationRepository>((ref) {
   return DriftStage2IntegrationRepository(ref.watch(appDatabaseProvider));
+});
+
+/// Authenticated server-authoritative OMR workflow client.
+final omrServerWorkflowClientProvider = Provider<OmrServerWorkflowClient>((ref) {
+  return OmrServerWorkflowClient(ref.watch(backendGatewayProvider));
 });
