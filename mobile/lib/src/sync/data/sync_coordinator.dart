@@ -348,9 +348,11 @@ class SyncCoordinator {
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const AnnouncementsCompanion(syncStatus: Value(SyncStateValues.synced)));
       case 'notifications':
-        await (_db.update(_db.appNotifications)
-              ..where((t) => t.id.equals(entityId) & t.createdAt.equals(expectedUpdatedAt)))
-            .write(const AppNotificationsCompanion(syncStatus: Value(SyncStateValues.synced)));
+        // AppNotifications has createdAt but no updatedAt column. The outbox
+        // timestamp equality check above already prevents acknowledging a newer edit.
+        await (_db.update(_db.appNotifications)..where((t) => t.id.equals(entityId))).write(
+          const AppNotificationsCompanion(syncStatus: Value(SyncStateValues.synced)),
+        );
       case 'teacher_profiles':
         await (_db.update(_db.teacherProfiles)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
