@@ -47,6 +47,7 @@ void main() {
           layoutSpec: spec,
           answerKey: key,
           qrPayload: qr,
+          qrVerificationSecret: 'TEST_ONLY_NON_SECRET_COMPAT',
         ),
       );
 
@@ -63,6 +64,25 @@ void main() {
       // Verify JPEG magic header 0xFF 0xD8
       expect(res.annotatedAuditImageJpeg![0], 0xFF);
       expect(res.annotatedAuditImageJpeg![1], 0xD8);
+    });
+
+    test('does not trust legacy QR identity unless its HMAC is verified', () {
+      final signed = QrPayloadSigner.signV3(
+        examId: 'exam-clean-20',
+        versionCode: 'B',
+        studentCode: '112233',
+        secret: 'institution-test-secret',
+      );
+
+      expect(QrPayloadSigner.parse(signed)?.signatureVerified, isFalse);
+      expect(
+        QrPayloadSigner.parse(signed, secret: 'wrong-secret')?.signatureVerified,
+        isFalse,
+      );
+      expect(
+        QrPayloadSigner.parse(signed, secret: 'institution-test-secret')?.signatureVerified,
+        isTrue,
+      );
     });
 
     test('recovers 100% accuracy under perspective skew AND heavy diagonal hand shadow', () async {
