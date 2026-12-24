@@ -312,6 +312,75 @@ void main() {
       expect(logs.single.entityType, 'submissions');
     });
 
+    test('preserves a pending local institution edit when an older remote row is pulled', () async {
+      final local = await studentRepo.upsertInstitution(
+        code: 'local_pending',
+        name: 'الاسم المحلي الأحدث',
+      );
+      final localBefore = await studentRepo.watchInstitution(local.id).first;
+      expect(localBefore?.syncStatus, SyncStateValues.pending);
+
+      final remoteTime = local.updatedAtUtc.subtract(const Duration(minutes: 2)).toIso8601String();
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path == '/rest/v1/institutions') {
+          return http.Response('{"message":"temporary network failure"}', 503);
+        }
+        if (req.method == 'GET' && req.url.path == '/rest/v1/institutions') {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': local.id,
+                'code': local.code,
+                'name': 'اسم سحابي أقدم',
+                'institution_type': 'SCHOOL',
+                'portal_enabled': true,
+                'created_at': local.createdAtUtc.toIso8601String(),
+                'updated_at': remoteTime,
+                'deleted_at': null,
+              },
+            ]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('[]', 200);
+        }
+        return http.Response('unexpected', 404);
+      });
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000005',
+        institutionId: local.id,
+        institutionCode: local.code,
+        institutionName: local.name,
+        fullName: 'معلم الاختبار',
+        email: 'pending-local@seas.edu',
+        role: 'teacher',
+        accessToken: 'pending-local-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.failedCount, 1);
+      expect(report.conflictsResolvedCount, 1);
+
+      final after = await studentRepo.watchInstitution(local.id).first;
+      expect(after?.name, 'الاسم المحلي الأحدث');
+      expect(after?.syncStatus, SyncStateValues.pending);
+      final conflicts = await db.select(db.syncConflictsLog).get();
+      expect(conflicts.single.entityType, 'institutions');
+      expect(conflicts.single.resolution, 'LOCAL_WON');
+      expect(await db.watchPendingOutboxCount().first, 1);
+    });
+
     test('marks pushed attendance sessions and notifications as synced only after successful upload', () async {
       final inst = await studentRepo.upsertInstitution(
         code: 'sync_states',
