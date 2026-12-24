@@ -268,6 +268,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionName: instName,
                 institutionLogoBytes: logoBytes,
                 userId: session.userId,
+                session: session,
               ),
             ),
           if (p.omrScan || p.omrReview || p.essayGrade || p.resultsApprove || p.resultsPublish)
@@ -282,6 +283,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 canManualOverride: p.omrReview,
                 canApproveResults: p.resultsApprove,
                 canPublishResults: p.resultsPublish,
+                session: session,
               ),
             ),
           if (p.viewReports)
