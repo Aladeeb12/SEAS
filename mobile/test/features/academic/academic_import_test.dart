@@ -3,21 +3,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/features/academic/data/importers/academic_excel_importer.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
+import 'package:seas_mobile/src/database/tables/core_tables.dart';
 import 'package:seas_mobile/src/features/academic/domain/entities/institutional_entities.dart';
 
 void main() {
   late AppDatabase db;
   late DriftInstitutionalRepository repo;
-  late String institutionId;
+  const institutionId = 'academic-import-test-institution';
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     repo = DriftInstitutionalRepository(db);
-    final institution = await repo.upsertInstitution(
-      code: 'academic-import-test',
-      name: 'مدرسة اختبار الاستيراد',
+    final now = DateTime.now().toUtc();
+    await db.into(db.institutions).insert(
+      InstitutionsCompanion.insert(
+        id: institutionId,
+        code: 'academic-import-test',
+        name: 'مدرسة اختبار الاستيراد',
+        createdAt: now,
+        updatedAt: now,
+      ),
     );
-    institutionId = institution.id;
   });
 
   tearDown(() async {
