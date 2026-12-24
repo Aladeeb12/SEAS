@@ -341,7 +341,7 @@ void main() {
         assignmentId: 'a2000000-0000-4000-8000-000000000001',
         examVersionId: versionId,
         attemptNumber: 1,
-        tokenHash: 'a' * 64,
+        tokenHash: List<String>.filled(64, 'a').join(),
       );
       final second = await submissionRepo.saveGradingResult(
         institutionId: inst.id,
@@ -352,7 +352,7 @@ void main() {
         assignmentId: 'a2000000-0000-4000-8000-000000000002',
         examVersionId: versionId,
         attemptNumber: 2,
-        tokenHash: 'b' * 64,
+        tokenHash: List<String>.filled(64, 'b').join(),
       );
 
       expect(first.id, isNot(second.id));
