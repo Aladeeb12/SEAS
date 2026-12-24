@@ -216,31 +216,53 @@ class SyncCoordinator {
       }
 
       // ---------------------------------------------------------------------
-      // Stage 3: Incremental Watermark Pull (`updated_at > last_pulled_at`)
+      // Stage 3: Composite Keyset Pull (updated_at, id), committed page-by-page.
+      // This avoids skipping rows that share the same PostgreSQL timestamp and
+      // avoids relying on SQLite's millisecond-only DateTime storage.
       // ---------------------------------------------------------------------
       for (final table in _pullTables) {
-        final cursor = await _db.getSyncCursor(table);
-        final remoteRows = await _gateway.pullSince(
-          table: table,
-          institutionId: session.institutionId,
-          sinceUtc: cursor,
-          accessToken: token,
-        );
-        if (remoteRows.isEmpty) continue;
+        var cursor = await _db.getSyncCursorPosition(table);
+        while (true) {
+          final remoteRows = await _gateway.pullSince(
+            table: table,
+            institutionId: session.institutionId,
+            sinceUtc: cursor.timestampUtc,
+            afterId: cursor.lastId,
+            accessToken: token,
+            limit: 200,
+          );
+          if (remoteRows.isEmpty) break;
 
-        DateTime maxWatermark = cursor;
-        await _db.transaction<void>(() async {
-          for (final row in remoteRows) {
-            final rowUpdated = DateTime.parse(row['updated_at'] as String).toUtc();
-            if (rowUpdated.isAfter(maxWatermark)) {
-              maxWatermark = rowUpdated;
+          await _db.transaction<void>(() async {
+            for (final row in remoteRows) {
+              final hadConflict = await _mergePulledRow(table, row);
+              if (hadConflict) conflicts++;
+              pulled++;
             }
-            final hadConflict = await _mergePulledRow(table, row);
-            if (hadConflict) conflicts++;
-            pulled++;
+          });
+
+          // The adapter orders by updated_at ASC, id ASC. Persist the exact
+          // server timestamp string plus id only after the whole page commits.
+          final lastRow = remoteRows.last;
+          final lastUpdatedIso = lastRow['updated_at'] as String?;
+          final lastId = lastRow['id'] as String?;
+          if (lastUpdatedIso == null || lastId == null || lastId.isEmpty) {
+            throw StateError('SYNC_CURSOR_ROW_INVALID: $table row has no updated_at/id.');
           }
-        });
-        await _db.setSyncCursor(table, maxWatermark);
+          final lastUpdated = DateTime.parse(lastUpdatedIso).toUtc();
+          await _db.setSyncCursorPosition(
+            tableNameKey: table,
+            timestampIso: lastUpdatedIso,
+            lastId: lastId,
+          );
+          cursor = SyncCursorPosition(
+            timestampUtc: lastUpdated,
+            timestampIso: lastUpdatedIso,
+            lastId: lastId,
+          );
+
+          if (remoteRows.length < 200) break;
+        }
       }
     } catch (e) {
       fatalError = e.toString().replaceFirst('Exception: ', '');
