@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -10,15 +11,22 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../../core/config/app_platform.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/secure_assignment_qr.dart';
+import '../../../../database/app_database.dart';
+import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
+import '../../../auth/domain/entities/auth_session.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../data/engine/synthetic_sheet_renderer.dart';
 import '../../domain/entities/omr_grading_models.dart';
 import '../../domain/entities/submission_entity.dart';
 import '../providers/omr_providers.dart';
+import '../../data/services/omr_server_workflow_client.dart';
+import 'secure_omr_camera_capture_screen.dart';
 import 'sheet_studio_and_omr_lab_screen.dart';
+import '../../../../sync/presentation/sync_providers.dart';
 
 /// Unified Offline-First OMR Grading Hub (Batch Desktop Scanner + Mobile Review + Manual Override).
 class GradingHubScreen extends ConsumerStatefulWidget {
@@ -27,6 +35,7 @@ class GradingHubScreen extends ConsumerStatefulWidget {
   final bool canManualOverride;
   final bool canApproveResults;
   final bool canPublishResults;
+  final AuthSession? session;
 
   const GradingHubScreen({
     super.key,
@@ -35,6 +44,7 @@ class GradingHubScreen extends ConsumerStatefulWidget {
     this.canManualOverride = true,
     this.canApproveResults = false,
     this.canPublishResults = false,
+    this.session,
   });
 
   @override
@@ -341,14 +351,36 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
   Future<void> _approveSubmission(SubmissionEntity sub) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await ref.read(stage2IntegrationRepositoryProvider).approveExamSubmission(
-            institutionId: widget.institutionId,
-            submissionId: sub.id,
-            actorUserId: widget.userId,
-            reason: 'Approved via OMR Grading Hub',
-          );
+      if (sub.assignmentId != null) {
+        final initialSession = widget.session;
+        if (initialSession == null || !initialSession.hasCloudToken) {
+          throw StateError('يلزم الاتصال بالحساب السحابي لاعتماد ورقة مرتبطة بتعيين رسمي.');
+        }
+        final syncReport = await ref.read(syncControllerProvider.notifier).runSyncNow();
+        if (syncReport.hasErrors) {
+          throw StateError('يجب مزامنة المسح والمراجعة أولاً: ${syncReport.errorMessage}');
+        }
+        final session = await ref.read(supabaseAuthServiceProvider).refreshIfNeeded(initialSession);
+        await ref.read(omrServerWorkflowClientProvider).invoke(
+          session: session,
+          workflowName: 'results-approve-and-publish',
+          payload: <String, dynamic>{
+            'action': 'approve_sheet',
+            'sheet_id': sub.id,
+            'reason': 'Approved via SEAS OMR Grading Hub',
+          },
+        );
+      } else {
+        // Backward-compatible local-only approval is retained for old legacy sheets.
+        await ref.read(stage2IntegrationRepositoryProvider).approveExamSubmission(
+              institutionId: widget.institutionId,
+              submissionId: sub.id,
+              actorUserId: widget.userId,
+              reason: 'Approved via OMR Grading Hub',
+            );
+      }
       messenger.showSnackBar(
-        const SnackBar(content: Text('تم اعتماد نتيجة الورقة وتسجيلها في سجل التدقيق ✓')),
+        const SnackBar(content: Text('تم اعتماد الورقة وتسجيل القرار في سجل الخادم ✓')),
       );
     } catch (e) {
       messenger.showSnackBar(
@@ -360,14 +392,29 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
   Future<void> _publishExamResults(ExamEntity exam) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await ref.read(stage2IntegrationRepositoryProvider).publishExamResults(
-            institutionId: widget.institutionId,
-            examId: exam.id,
-            actorUserId: widget.userId,
-            reason: 'Official exam results published',
-          );
+      final initialSession = widget.session;
+      if (initialSession == null || !initialSession.hasCloudToken) {
+        throw StateError('نشر النتائج الرسمية يتطلب الاتصال بالخادم السحابي.');
+      }
+      final syncReport = await ref.read(syncControllerProvider.notifier).runSyncNow();
+      if (syncReport.hasErrors) {
+        throw StateError('تعذرت مزامنة الأوراق والمراجعات قبل النشر: ${syncReport.errorMessage}');
+      }
+      final session = await ref.read(supabaseAuthServiceProvider).refreshIfNeeded(initialSession);
+      final response = await ref.read(omrServerWorkflowClientProvider).invoke(
+        session: session,
+        workflowName: 'results-approve-and-publish',
+        payload: <String, dynamic>{
+          'action': 'publish_exam',
+          'exam_id': exam.id,
+          'reason': 'Official exam results published from SEAS OMR.',
+        },
+      );
+      final published = response['published'] == true ||
+          response['status']?.toString() == 'published';
+      if (!published) throw StateError('الخادم لم يؤكد نشر النتائج رسمياً.');
       messenger.showSnackBar(
-        SnackBar(content: Text('تم نشر نتائج «${exam.title}» للطلاب وأولياء الأمور بتدقيق ✓')),
+        SnackBar(content: Text('تم نشر نتائج «${exam.title}» للطلاب وأولياء الأمور من الخادم ✓')),
       );
     } catch (e) {
       messenger.showSnackBar(
@@ -492,9 +539,15 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                           FilledButton.icon(
                             onPressed: _grading ? null : () => unawaited(_runBatchImageGrading(selectedExam)),
                             icon: const Icon(Icons.burst_mode),
-                            label: const Text('تصحيح دفعي لصور السكانر'),
+                            label: const Text('تصحيح دفعي لأوراق QR الآمنة'),
                             style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
                           ),
+                          if (AppPlatform.platformCode == 'android')
+                            OutlinedButton.icon(
+                              onPressed: _grading ? null : () => unawaited(_captureSecureSheetFromCamera(selectedExam)),
+                              icon: const Icon(Icons.camera_alt_outlined),
+                              label: const Text('مسح بالكاميرا'),
+                            ),
                           FilledButton.tonalIcon(
                             onPressed: _grading ? null : () => unawaited(_gradeSyntheticDemoForExam(selectedExam)),
                             icon: const Icon(Icons.auto_fix_high),
