@@ -38,6 +38,8 @@ class SyncCoordinator {
     'exams',
     'submissions',
     'attendance_sessions',
+    'daily_attendance',
+    'lesson_attendance',
     'homework_assignments',
     'homework_submissions',
     'student_notes',
@@ -66,6 +68,8 @@ class SyncCoordinator {
     'exams',
     'submissions',
     'attendance_sessions',
+    'daily_attendance',
+    'lesson_attendance',
     'homework_assignments',
     'homework_submissions',
     'student_notes',
@@ -354,6 +358,11 @@ class SyncCoordinator {
         await (_db.update(_db.attendanceSessions)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const AttendanceSessionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'daily_attendance':
+      case 'lesson_attendance':
+        await (_db.update(_db.attendanceEntries)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const AttendanceEntriesCompanion(syncStatus: Value(SyncStateValues.synced)));
       case 'homework_assignments':
         await (_db.update(_db.homeworkAssignments)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
@@ -915,6 +924,54 @@ class SyncCoordinator {
                       : DateTime.parse(remote['approved_at'] as String).toUtc(),
                 ),
                 notes: Value(remote['notes'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'daily_attendance':
+      case 'lesson_attendance':
+        final mode = table == 'daily_attendance' ? 'daily' : 'lesson';
+        final local = await (_db.select(_db.attendanceEntries)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'student_id': local.studentId,
+                'status': local.status,
+                'approval_status': local.approvalStatus,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.attendanceEntries).insertOnConflictUpdate(
+              AttendanceEntriesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                sessionId: remote['session_id'] as String,
+                attendanceMode: Value(mode),
+                timetableSlotId: Value(remote['timetable_slot_id'] as String?),
+                studentId: remote['student_id'] as String,
+                academicUnitId: remote['academic_unit_id'] as String,
+                attendanceDateIso: remote['attendance_date'] as String,
+                status: Value((remote['status'] as String?) ?? 'present'),
+                inheritedFromDaily: Value((remote['inherited_from_daily'] as bool?) ?? false),
+                reason: Value(
+                  mode == 'daily'
+                      ? remote['reason'] as String?
+                      : remote['override_reason'] as String?,
+                ),
+                recordedBy: remote['recorded_by'] as String,
+                approvalStatus: Value((remote['approval_status'] as String?) ?? 'draft'),
                 createdAt: remoteCreated,
                 updatedAt: remoteUpdated,
                 syncStatus: const Value(SyncStateValues.synced),
