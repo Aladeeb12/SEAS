@@ -177,7 +177,7 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
       if (mounted) {
         setState(() {
           _bannerMsg =
-              'اكتمل التصحيح الدفعي: نجحت $succeeded ورقة${failed > 0 ? ' وتعذرت قراءة $failed ورقة' : ''} وحُفظت جميعاً في Drift ✓';
+              'اكتمل التصحيح الدفعي: تم حفظ $succeeded ورقة بنجاح${failed > 0 ? '، وتم تجاوز $failed ورقة لعدم اكتمال بياناتها أو هوية الطالب' : ''}.';
         });
       }
     } finally {
