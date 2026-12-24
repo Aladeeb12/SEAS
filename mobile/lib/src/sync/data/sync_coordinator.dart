@@ -47,8 +47,17 @@ class SyncCoordinator {
 
   static const List<String> _pullTables = [
     'institutions',
+    'academic_years',
+    'terms',
     'academic_units',
+    'subjects',
+    'teacher_profiles',
+    'teacher_assignments',
+    'timetable_bell_schedules',
+    'timetable_slots',
     'students',
+    'guardians',
+    'student_guardians',
     'question_bank',
     'exams',
     'submissions',
@@ -480,6 +489,352 @@ class SyncCoordinator {
             );
         return local != null && local.syncStatus == SyncStateValues.pending;
 
+      case 'academic_years':
+        final local = await (_db.select(_db.academicYears)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'name': local.name,
+                'start_date': local.startDateIso,
+                'end_date': local.endDateIso,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.academicYears).insertOnConflictUpdate(
+              AcademicYearsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                name: remote['name'] as String,
+                startDateIso: (remote['start_date'] as String?) ?? '',
+                endDateIso: (remote['end_date'] as String?) ?? '',
+                isCurrent: Value((remote['is_current'] as bool?) ?? false),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'terms':
+        final local = await (_db.select(_db.academicTerms)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'name': local.name,
+                'academic_year_id': local.academicYearId,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.academicTerms).insertOnConflictUpdate(
+              AcademicTermsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicYearId: remote['academic_year_id'] as String,
+                name: remote['name'] as String,
+                termOrder: Value((remote['term_order'] as num?)?.toInt() ?? 1),
+                startDateIso: Value(remote['start_date'] as String?),
+                endDateIso: Value(remote['end_date'] as String?),
+                isCurrent: Value((remote['is_current'] as bool?) ?? false),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'subjects':
+        final local = await (_db.select(_db.subjects)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'name': local.name,
+                'code': local.code,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.subjects).insertOnConflictUpdate(
+              SubjectsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                stageUnitId: Value(remote['stage_unit_id'] as String?),
+                code: remote['code'] as String,
+                name: remote['name'] as String,
+                nameEn: Value(remote['name_en'] as String?),
+                isActive: Value((remote['is_active'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'guardians':
+        final local = await (_db.select(_db.guardians)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'full_name': local.fullName,
+                'phone': local.phone,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.guardians).insertOnConflictUpdate(
+              GuardiansCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                userId: Value(remote['user_id'] as String?),
+                fullName: remote['full_name'] as String,
+                phone: Value(remote['phone'] as String?),
+                email: Value(remote['email'] as String?),
+                isActive: Value((remote['is_active'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'student_guardians':
+        final local = await (_db.select(_db.studentGuardians)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'student_id': local.studentId,
+                'guardian_id': local.guardianId,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.studentGuardians).insertOnConflictUpdate(
+              StudentGuardiansCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                studentId: remote['student_id'] as String,
+                guardianId: remote['guardian_id'] as String,
+                relationshipType: Value((remote['relationship_type'] as String?) ?? 'parent'),
+                canViewResults: Value((remote['can_view_results'] as bool?) ?? true),
+                canViewSchedule: Value((remote['can_view_schedule'] as bool?) ?? true),
+                canReceiveAnnouncements:
+                    Value((remote['can_receive_announcements'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'teacher_profiles':
+        final local = await (_db.select(_db.teacherProfiles)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'full_name': local.fullName,
+                'employment_status': local.employmentStatus,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.teacherProfiles).insertOnConflictUpdate(
+              TeacherProfilesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                userId: Value(remote['user_id'] as String?),
+                employeeCode: Value(remote['employee_number'] as String?),
+                fullName: remote['full_name'] as String,
+                specialization: Value(remote['specialization'] as String?),
+                phone: Value(remote['phone'] as String?),
+                email: Value(remote['email'] as String?),
+                employmentStatus: Value((remote['employment_status'] as String?) ?? 'active'),
+                hireDate: Value(
+                  remote['hire_date'] == null
+                      ? null
+                      : DateTime.parse(remote['hire_date'] as String).toUtc(),
+                ),
+                notes: Value(remote['notes'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'teacher_assignments':
+        final local = await (_db.select(_db.teacherAssignments)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'teacher_id': local.teacherId,
+                'subject_id': local.subjectId,
+                'academic_unit_id': local.academicUnitId,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.teacherAssignments).insertOnConflictUpdate(
+              TeacherAssignmentsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                teacherId: remote['teacher_id'] as String,
+                subjectId: remote['subject_id'] as String,
+                academicUnitId: remote['academic_unit_id'] as String,
+                academicYearId: remote['academic_year_id'] as String,
+                termId: Value(remote['term_id'] as String?),
+                isActive: Value((remote['is_active'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'timetable_bell_schedules':
+        final local = await (_db.select(_db.timetableBellSchedules)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'label': local.label,
+                'start_time': local.startTime,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.timetableBellSchedules).insertOnConflictUpdate(
+              TimetableBellSchedulesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicYearId: remote['academic_year_id'] as String,
+                periodNumber: (remote['period_number'] as num).toInt(),
+                label: (remote['label_ar'] as String?) ??
+                    (remote['label_en'] as String?) ??
+                    'الحصة',
+                startTime: remote['start_time'] as String,
+                endTime: remote['end_time'] as String,
+                isBreak: Value((remote['is_break'] as bool?) ?? false),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'timetable_slots':
+        final local = await (_db.select(_db.timetableSlots)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'day_of_week': local.dayOfWeek,
+                'period_number': local.periodNumber,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.timetableSlots).insertOnConflictUpdate(
+              TimetableSlotsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicYearId: remote['academic_year_id'] as String,
+                termId: Value(remote['term_id'] as String?),
+                academicUnitId: remote['academic_unit_id'] as String,
+                subjectId: remote['subject_id'] as String,
+                teacherId: remote['teacher_id'] as String,
+                dayOfWeek: (remote['day_of_week'] as num).toInt(),
+                periodNumber: (remote['period_number'] as num).toInt(),
+                startTime: remote['start_time'] as String,
+                endTime: remote['end_time'] as String,
+                roomName: Value(remote['room_name'] as String?),
+                isActive: Value((remote['is_active'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
       case 'students':
         final local =
             await (_db.select(_db.students)..where((t) => t.id.equals(id))).getSingleOrNull();
@@ -653,6 +1008,30 @@ class SyncCoordinator {
         return local != null && local.syncStatus == SyncStateValues.pending;
     }
     return false;
+  }
+
+  /// Resolves one pending local mutation against an incoming server row.
+  /// Returns true when the local record is newer and must remain untouched.
+  Future<bool> _resolvePendingLocalConflict({
+    required String entityType,
+    required String entityId,
+    required String localSyncStatus,
+    required DateTime localUpdatedAt,
+    required DateTime remoteUpdatedAt,
+    required Map<String, dynamic> localSnapshot,
+    required Map<String, dynamic> remoteSnapshot,
+  }) async {
+    if (localSyncStatus != SyncStateValues.pending) return false;
+    final localWins = !remoteUpdatedAt.isAfter(localUpdatedAt.toUtc());
+    await _logConflict(
+      entityType: entityType,
+      entityId: entityId,
+      localSnapshot: localSnapshot,
+      remoteSnapshot: remoteSnapshot,
+      resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
+    );
+    if (!localWins) await _discardOutboxEntry(entityType, entityId);
+    return localWins;
   }
 
   /// Removes only the superseded local mutation after the remote row wins a conflict.
