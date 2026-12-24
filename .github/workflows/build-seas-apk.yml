@@ -47,6 +47,8 @@ jobs:
         working-directory: mobile
         run: |
           cp android_overrides/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          # Use the single-density-independent vector brand mark instead of Flutter's starter icon.
+          find android/app/src/main/res -path '*/mipmap-*/ic_launcher.png' -delete
           cp -r android_overrides/res/* android/app/src/main/res/
           # Ensure compileSdk = 36 (required by modern AndroidX dependencies) & minSdk = 24
           if [ -f android/app/build.gradle.kts ]; then
