@@ -2,6 +2,7 @@ name: Build SEAS Android APK
 
 on:
   push:
+    branches: [ main, develop ]
     paths:
       - 'mobile/**'
       - '.github/workflows/build-seas-apk.yml'
