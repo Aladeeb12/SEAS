@@ -268,13 +268,21 @@ class SupabaseBackendAdapter
     required String institutionId,
     required DateTime sinceUtc,
     required String accessToken,
+    String? afterId,
     int limit = 200,
   }) async {
     final filterColumn = table == 'institutions' ? 'id' : 'institution_id';
-    final sinceIso = Uri.encodeQueryComponent(sinceUtc.toUtc().toIso8601String());
-    final uri = Uri.parse(
-      '$_baseUrl/rest/v1/$table?$filterColumn=eq.$institutionId&updated_at=gt.$sinceIso&order=updated_at.asc&limit=$limit',
-    );
+    final sinceIso = sinceUtc.toUtc().toIso8601String();
+    final query = <String, String>{
+      filterColumn: 'eq.$institutionId',
+      'order': 'updated_at.asc,id.asc',
+      'limit': '$limit',
+      if (afterId == null)
+        'updated_at': 'gt.$sinceIso'
+      else
+        'or': '(updated_at.gt.$sinceIso,and(updated_at.eq.$sinceIso,id.gt.$afterId))',
+    };
+    final uri = Uri.parse('$_baseUrl/rest/v1/$table').replace(queryParameters: query);
     final res = await _httpClient
         .get(uri, headers: _headers(bearerToken: accessToken))
         .timeout(const Duration(seconds: 20));
