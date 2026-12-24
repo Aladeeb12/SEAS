@@ -1220,7 +1220,7 @@ class SyncCoordinator {
                 studentId: remote['student_id'] as String,
                 academicYearId: account.academicYearId,
                 categoryId: Value(remote['fee_category_id'] as String?),
-                amount: (remote['gross_amount'] as num).toDouble(),
+                amount: ((remote['net_amount'] as num?) ?? (remote['gross_amount'] as num)).toDouble(),
                 dueDateIso: Value(remote['due_date'] as String?),
                 notes: Value(remote['description'] as String?),
                 idempotencyKey: (remote['idempotency_key'] as String?) ?? id,
