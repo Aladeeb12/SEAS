@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -48,6 +50,29 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
   String? _bannerMsg;
   Uint8List? _selectedAuditPreviewBytes;
   String? _selectedSubmissionId;
+
+  Future<String> _persistAuditImage({
+    required String examId,
+    required String studentId,
+    required Uint8List bytes,
+  }) async {
+    final supportDirectory = await getApplicationSupportDirectory();
+    final safeExamId = examId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final safeStudentId = studentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final auditDirectory = Directory(
+      p.join(
+        supportDirectory.path,
+        'seas_omr',
+        'audit',
+        widget.institutionId,
+        safeExamId,
+      ),
+    );
+    await auditDirectory.create(recursive: true);
+    final auditFile = File(p.join(auditDirectory.path, '$safeStudentId.jpg'));
+    await auditFile.writeAsBytes(bytes, flush: true);
+    return auditFile.path;
+  }
 
   Future<void> _runBatchImageGrading(ExamEntity exam) async {
     final picked = await FilePicker.platform.pickFiles(
@@ -145,12 +170,11 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
           String? localAuditPath;
           if (result.annotatedAuditImageJpeg != null) {
-            final tmpDir = Directory.systemTemp;
-            final auditFile = File(
-              '${tmpDir.path}${Platform.pathSeparator}seas_audit_${exam.id.substring(0, 8)}_${student.academicNumber}.jpg',
+            localAuditPath = await _persistAuditImage(
+              examId: exam.id,
+              studentId: student.id,
+              bytes: result.annotatedAuditImageJpeg!,
             );
-            await auditFile.writeAsBytes(result.annotatedAuditImageJpeg!);
-            localAuditPath = auditFile.path;
             _selectedAuditPreviewBytes = result.annotatedAuditImageJpeg;
           }
 
@@ -241,11 +265,11 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
       String? localAuditPath;
       if (result.annotatedAuditImageJpeg != null) {
-        final auditFile = File(
-          '${Directory.systemTemp.path}${Platform.pathSeparator}seas_demo_${exam.id.substring(0, 8)}_${student.academicNumber}.jpg',
+        localAuditPath = await _persistAuditImage(
+          examId: exam.id,
+          studentId: student.id,
+          bytes: result.annotatedAuditImageJpeg!,
         );
-        await auditFile.writeAsBytes(result.annotatedAuditImageJpeg!);
-        localAuditPath = auditFile.path;
       }
 
       final saved = await subRepo.saveGradingResult(
