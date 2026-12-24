@@ -1,7 +1,7 @@
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:excel_community/excel.dart';
+import 'package:excel_community/excel_community.dart';
 
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 
