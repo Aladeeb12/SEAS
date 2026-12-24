@@ -198,8 +198,11 @@ class DriftSubmissionRepository implements SubmissionRepository {
         final priorQueue = await (_db.select(_db.pendingOmrScans)
               ..where((t) => t.id.equals(entity.id)))
             .getSingleOrNull();
-        if (priorQueue?.syncStatus == 'synced') {
-          throw StateError('ASSIGNMENT_ALREADY_UPLOADED: use manual review instead of rescanning a consumed QR.');
+        if (priorQueue != null) {
+          throw StateError(
+            'ASSIGNMENT_ALREADY_QUEUED: this assignment already has a scan in its durable queue. '
+            'Retry synchronization or issue a new authorised attempt; do not overwrite the existing scan.',
+          );
         }
         if (existing?.assignmentId != null && existing!.assignmentId != assignmentId) {
           throw StateError('SUBMISSION_ASSIGNMENT_IDENTITY_MISMATCH');
@@ -228,6 +231,14 @@ class DriftSubmissionRepository implements SubmissionRepository {
                 updatedAt: now,
               ),
             );
+        await (_db.update(_db.omrAssignmentCache)
+              ..where((t) => t.id.equals(assignmentId)))
+            .write(
+          OmrAssignmentCacheCompanion(
+            assignmentStatus: const Value('queued'),
+            updatedAt: Value(now),
+          ),
+        );
       } else {
         // Legacy local-only scans retain the backwards-compatible submissions outbox.
         await _db.enqueueOutboxChange(

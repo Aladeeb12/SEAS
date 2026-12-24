@@ -104,7 +104,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
         cached.tokenHash != parsed.tokenHash) {
       throw StateError('رمز QR لا يطابق الطالب أو الاختبار أو النسخة المقفلة المخزنة محلياً.');
     }
-    if (cached.assignmentStatus == 'graded' || cached.assignmentStatus == 'cancelled') {
+    if (cached.assignmentStatus == 'graded' ||
+        cached.assignmentStatus == 'queued' ||
+        cached.assignmentStatus == 'conflict' ||
+        cached.assignmentStatus == 'cancelled') {
       throw StateError('هذا التعيين سبق استخدامه أو إلغاؤه على هذا الجهاز.');
     }
 

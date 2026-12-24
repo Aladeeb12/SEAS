@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -13,8 +14,9 @@ class SecureOmrCameraCapture {
   });
 }
 
-/// Android camera capture that returns the exact frame containing the decoded
-/// assignment QR. The image is then sent through the same offline OMR pipeline
+/// Android camera capture that returns the complete camera frame containing the
+/// whole printed A4 sheet and its decoded assignment QR. The image is then sent
+/// through the same offline OMR pipeline
 /// used by Windows batch scanning.
 class SecureOmrCameraCaptureScreen extends StatefulWidget {
   const SecureOmrCameraCaptureScreen({super.key});
@@ -85,15 +87,26 @@ class _SecureOmrCameraCaptureScreenState extends State<SecureOmrCameraCaptureScr
         children: [
           MobileScanner(controller: _controller, onDetect: _onDetect),
           IgnorePointer(
-            child: Center(
-              child: Container(
-                width: 260,
-                height: 180,
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.white, width: 2),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // A4 portrait guide. Keep the whole physical sheet inside the
+                // captured frame; the OMR engine cannot grade a QR-only crop.
+                final width = math.min(
+                  constraints.maxWidth * 0.88,
+                  constraints.maxHeight * 0.72 * (210 / 297),
+                );
+                final height = width * (297 / 210);
+                return Center(
+                  child: Container(
+                    width: width,
+                    height: height,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.white, width: 2),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           if (_message != null)
@@ -115,7 +128,7 @@ class _SecureOmrCameraCaptureScreenState extends State<SecureOmrCameraCaptureScr
             right: 24,
             bottom: 88,
             child: Text(
-              'وجّه الكاميرا إلى رمز QR المطبوع أعلى ورقة الطالب، مع إبقاء الورقة كاملة داخل الإطار.',
+              'أبقِ ورقة A4 كاملة داخل الإطار، وتأكد من ظهور رمز QR أعلى الورقة بوضوح.',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.white, shadows: [Shadow(blurRadius: 4)]),
             ),
