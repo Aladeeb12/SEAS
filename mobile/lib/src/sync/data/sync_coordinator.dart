@@ -419,6 +419,7 @@ class SyncCoordinator {
             resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
           );
           if (localWins) return true;
+          await _discardOutboxEntry('institutions', id);
         }
         await _db.into(_db.institutions).insertOnConflictUpdate(
               InstitutionsCompanion.insert(
@@ -457,6 +458,7 @@ class SyncCoordinator {
             resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
           );
           if (localWins) return true;
+          await _discardOutboxEntry('academic_units', id);
         }
         await _db.into(_db.academicUnits).insertOnConflictUpdate(
               AcademicUnitsCompanion.insert(
@@ -486,6 +488,7 @@ class SyncCoordinator {
             resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
           );
           if (localWins) return true;
+          await _discardOutboxEntry('students', id);
         }
         await _db.into(_db.students).insertOnConflictUpdate(
               StudentsCompanion.insert(
@@ -521,6 +524,7 @@ class SyncCoordinator {
             resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
           );
           if (localWins) return true;
+          await _discardOutboxEntry('question_bank', id);
         }
         final optsJson = remote['options'] is String
             ? remote['options'] as String
@@ -559,6 +563,7 @@ class SyncCoordinator {
             resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
           );
           if (localWins) return true;
+          await _discardOutboxEntry('exams', id);
         }
         final akJson = remote['answer_key'] is String
             ? remote['answer_key'] as String
@@ -608,6 +613,7 @@ class SyncCoordinator {
             resolution: localWins ? 'LOCAL_WON' : 'REMOTE_WON',
           );
           if (localWins) return true;
+          await _discardOutboxEntry('submissions', id);
         }
         final readAnsJson = remote['read_answers'] is String
             ? remote['read_answers'] as String
@@ -642,6 +648,15 @@ class SyncCoordinator {
         return local != null && local.syncStatus == SyncStateValues.pending;
     }
     return false;
+  }
+
+  /// Removes only the superseded local mutation after the remote row wins a conflict.
+  /// Kept in the same transaction as the remote merge so stale payloads cannot be
+  /// uploaded on the next sync cycle.
+  Future<void> _discardOutboxEntry(String entityType, String entityId) async {
+    await (_db.delete(_db.syncOutboxEntries)
+          ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(entityId)))
+        .go();
   }
 
   Future<void> _logConflict({
