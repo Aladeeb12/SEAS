@@ -123,6 +123,9 @@ class OmrGradingInput {
   final String? qrPayload;
   final String? studentCodeHint;
   final String? versionCodeHint;
+
+  /// Optional institution-provisioned legacy QR HMAC secret. Never hard-code a production secret.
+  final String? qrVerificationSecret;
   final OmrEngineConfig config;
 
   const OmrGradingInput({
@@ -132,6 +135,7 @@ class OmrGradingInput {
     this.qrPayload,
     this.studentCodeHint,
     this.versionCodeHint,
+    this.qrVerificationSecret,
     this.config = const OmrEngineConfig(),
   });
 }
