@@ -214,7 +214,7 @@ begin
         v_inst_a,
         v_exam_1,
         v_approver,
-        'B',
+        'C',
         jsonb_build_array(
             jsonb_build_object(
                 'section_type', 'MCQ',
@@ -245,13 +245,13 @@ begin
         ),
         repeat('d', 64)
     );
-    if v_res->>'status' <> 'locked' or v_res->>'version_code' <> 'B' then
+    if v_res->>'status' <> 'locked' or v_res->>'version_code' <> 'C' then
         raise exception 'S3_04S1 FAILED: secure exam version was not locked: %', v_res;
     end if;
 
     select id into v_ver_b
     from public.exam_versions
-    where institution_id = v_inst_a and exam_id = v_exam_1 and version_code = 'B' and is_locked;
+    where institution_id = v_inst_a and exam_id = v_exam_1 and version_code = 'C' and is_locked;
     if v_ver_b is null then
         raise exception 'S3_04S2 FAILED: locked exam version B is missing.';
     end if;
