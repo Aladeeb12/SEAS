@@ -28,8 +28,8 @@ function canonicalQuestions(rows: AnswerQuestion[]) {
     throw new Error("INVALID_QUESTIONS: expected 1..50 questions.");
   }
   return rows.map((row, index) => {
-    const section = String(row.section_type ?? row.question_type ?? "").trim().toUpperCase();
-    const correct = String(row.mapped_correct_option ?? row.correct_answer ?? "").trim().toUpperCase();
+    const section = String(row.section_type ?? row.question_type ?? (row as Record<string, unknown>).type ?? "").trim().toUpperCase();
+    const correct = String(row.mapped_correct_option ?? row.correct_answer ?? (row as Record<string, unknown>).correct ?? "").trim().toUpperCase();
     const marks = Number(row.marks ?? row.max_marks ?? 0);
     const style = String(row.option_label_style_snapshot ?? row.option_label_style ?? "1234").trim().toUpperCase();
     if (section !== "MCQ" && section !== "TRUE_FALSE") {
