@@ -163,6 +163,44 @@ class SubjectEntity {
       };
 }
 
+/// One row in a hierarchy import workbook; each non-empty level creates or reuses a child node.
+class AcademicStructureImportDraft {
+  final int sourceRow;
+  final String? stageName;
+  final String? levelName;
+  final String? className;
+  final String? sectionName;
+  final String? validationError;
+
+  const AcademicStructureImportDraft({
+    this.sourceRow = 0,
+    this.stageName,
+    this.levelName,
+    this.className,
+    this.sectionName,
+    this.validationError,
+  });
+}
+
+/// One row in a subject directory import workbook.
+class SubjectImportDraft {
+  final int sourceRow;
+  final String code;
+  final String name;
+  final String? nameEn;
+  final String? stageName;
+  final String? validationError;
+
+  const SubjectImportDraft({
+    this.sourceRow = 0,
+    required this.code,
+    required this.name,
+    this.nameEn,
+    this.stageName,
+    this.validationError,
+  });
+}
+
 class GuardianEntity {
   final String id;
   final String institutionId;

@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +10,7 @@ import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../domain/entities/institutional_entities.dart';
+import '../../data/importers/academic_excel_importer.dart';
 
 /// Phase 3 Educational Structure Management Screen:
 /// - Tab 1: Academic Years & Terms
@@ -24,6 +28,8 @@ class AcademicStructureScreen extends ConsumerStatefulWidget {
 class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  bool _importingStructure = false;
+  bool _importingSubjects = false;
 
   @override
   void initState() {
@@ -35,6 +41,206 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
   void dispose() {
     _tabController.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveAcademicExcelTemplate({
+    required String fileName,
+    required Uint8List bytes,
+    required String dialogTitle,
+  }) async {
+    try {
+      await FilePicker.platform.saveFile(
+        dialogTitle: dialogTitle,
+        fileName: fileName,
+        bytes: bytes,
+        allowedExtensions: const ['xlsx'],
+      );
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حفظ النموذج: $error')));
+    }
+  }
+
+  Future<void> _importAcademicStructureExcel(List<AcademicYearEntity> years) async {
+    final s = SeasStrings.of(context);
+    if (years.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+        'أضف عاماً دراسياً قبل استيراد الهيكل.',
+        'Create an academic year before importing the structure.',
+      ))));
+      return;
+    }
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom, allowedExtensions: const ['xlsx'], withData: true,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+    setState(() => _importingStructure = true);
+    try {
+      final file = picked.files.single;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) bytes = await File(file.path!).readAsBytes();
+      if (bytes == null || bytes.isEmpty) throw const FormatException('ملف Excel فارغ أو لا يمكن قراءته.');
+      final parsed = await AcademicExcelImporter.parseStructure(bytes);
+      if (parsed.isEmpty) throw const FormatException('لا توجد مسارات هيكل تعليمي في الملف.');
+      final preview = <({AcademicStructureImportDraft draft, String? error})>[];
+      final valid = <AcademicStructureImportDraft>[];
+      for (final draft in parsed) {
+        final error = draft.validationError;
+        if (error == null) valid.add(draft);
+        preview.add((draft: draft, error: error));
+      }
+      if (!mounted) return;
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final dialogTokens = SeasTheme.tokensOf(ctx);
+          return AlertDialog(
+            title: Text(s.t('معاينة الهيكل التعليمي', 'Academic Structure Preview')),
+            content: SizedBox(
+              width: 620, height: 400,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(s.t(
+                    'المسارات: ${preview.length} • صالح: ${valid.length} • متجاوز: ${preview.length - valid.length}',
+                    'Paths: ${preview.length} • Valid: ${valid.length} • Skipped: ${preview.length - valid.length}',
+                  )),
+                  const SizedBox(height: 8),
+                  Expanded(child: ListView.builder(
+                    itemCount: preview.length,
+                    itemBuilder: (context, index) {
+                      final item = preview[index];
+                      final path = [item.draft.stageName,item.draft.levelName,item.draft.className,item.draft.sectionName]
+                          .whereType<String>().where((v) => v.trim().isNotEmpty).join(' › ');
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(item.error == null ? Icons.check_circle_outline : Icons.error_outline,
+                          color: item.error == null ? dialogTokens.success : dialogTokens.warning),
+                        title: Text(path.isEmpty ? '—' : path, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(item.error ?? s.t('مسار صالح، وسيُعاد استخدام الموجود', 'Valid path; existing nodes will be reused')),
+                        trailing: Text('#${item.draft.sourceRow}'),
+                      );
+                    },
+                  )),
+                  const SizedBox(height: 8),
+                  Text(s.t(
+                    'سيُعاد استخدام المرحلة والصف الموجودين، وتُنشأ الفصول والشعب الناقصة فقط.',
+                    'Existing stages and levels are reused; only missing classes and sections are created.',
+                  )),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
+              FilledButton(onPressed: valid.isEmpty ? null : () => Navigator.of(ctx).pop(true),
+                child: Text(s.t('استيراد ${valid.length} مسار', 'Import ${valid.length} Paths'))),
+            ],
+          );
+        },
+      );
+      if (proceed != true || !mounted) return;
+      final year = years.firstWhere((item) => item.isCurrent, orElse: () => years.first);
+      final created = await ref.read(institutionalRepositoryProvider).importAcademicStructureBatch(
+        institutionId: widget.institutionId, academicYearId: year.id, drafts: valid,
+      );
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+        'تم إنشاء ${created} وحدة تعليمية جديدة، مع إعادة استخدام الوحدات الموجودة ✓',
+        'Created ${created} new units and reused existing nodes ✓',
+      ))));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+        'تعذر استيراد الهيكل: $error', 'Structure import failed: $error',
+      ))));
+    } finally {
+      if (mounted) setState(() => _importingStructure = false);
+    }
+  }
+
+  Future<void> _importSubjectsExcel(List<AcademicUnitEntity> stages) async {
+    final s = SeasStrings.of(context);
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom, allowedExtensions: const ['xlsx'], withData: true,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+    setState(() => _importingSubjects = true);
+    try {
+      final file = picked.files.single;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) bytes = await File(file.path!).readAsBytes();
+      if (bytes == null || bytes.isEmpty) throw const FormatException('ملف Excel فارغ أو لا يمكن قراءته.');
+      final parsed = await AcademicExcelImporter.parseSubjects(bytes);
+      if (parsed.isEmpty) throw const FormatException('لا توجد مواد دراسية في الملف.');
+      final existing = await ref.read(institutionalRepositoryProvider).watchSubjects(widget.institutionId).first;
+      final existingCodes = existing.map((v) => v.code.trim().toUpperCase()).toSet();
+      final stageNames = stages.map((v) => v.name.trim().toLowerCase()).toSet();
+      final seen = <String>{};
+      final preview = <({SubjectImportDraft draft, String? error})>[];
+      final valid = <SubjectImportDraft>[];
+      for (final draft in parsed) {
+        String? error = draft.validationError;
+        final code = draft.code.trim().toUpperCase();
+        if (error == null && (existingCodes.contains(code) || !seen.add(code))) error = 'رمز المادة مكرر';
+        final stage = draft.stageName?.trim().toLowerCase() ?? '';
+        if (error == null && stage.isNotEmpty && !stageNames.contains(stage)) error = 'المرحلة غير موجودة';
+        if (error == null) valid.add(draft);
+        preview.add((draft: draft, error: error));
+      }
+      if (!mounted) return;
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final dialogTokens = SeasTheme.tokensOf(ctx);
+          return AlertDialog(
+            title: Text(s.t('معاينة المواد الدراسية', 'Subject Import Preview')),
+            content: SizedBox(
+              width: 600, height: 390,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(s.t(
+                    'المواد: ${preview.length} • صالح: ${valid.length} • متجاوز: ${preview.length - valid.length}',
+                    'Subjects: ${preview.length} • Valid: ${valid.length} • Skipped: ${preview.length - valid.length}',
+                  )),
+                  const SizedBox(height: 8),
+                  Expanded(child: ListView.builder(
+                    itemCount: preview.length,
+                    itemBuilder: (context, index) {
+                      final item = preview[index];
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(item.error == null ? Icons.check_circle_outline : Icons.error_outline,
+                          color: item.error == null ? dialogTokens.success : dialogTokens.warning),
+                        title: Text(item.draft.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(item.error ?? '${item.draft.code} • ${item.draft.stageName ?? s.t("جميع المراحل", "All stages")}'),
+                        trailing: Text('#${item.draft.sourceRow}'),
+                      );
+                    },
+                  )),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
+              FilledButton(onPressed: valid.isEmpty ? null : () => Navigator.of(ctx).pop(true),
+                child: Text(s.t('استيراد ${valid.length} مادة', 'Import ${valid.length} Subjects'))),
+            ],
+          );
+        },
+      );
+      if (proceed != true || !mounted) return;
+      final count = await ref.read(institutionalRepositoryProvider).importSubjectsBatch(
+        institutionId: widget.institutionId, drafts: valid,
+      );
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+        'تم استيراد ${count} مادة دراسية في معاملة واحدة ✓',
+        'Imported ${count} subjects atomically ✓',
+      ))));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+        'تعذر استيراد المواد: $error', 'Subject import failed: $error',
+      ))));
+    } finally {
+      if (mounted) setState(() => _importingSubjects = false);
+    }
   }
 
   Future<void> _openYearDialog({AcademicYearEntity? existing}) async {
@@ -742,6 +948,20 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
               icon: const Icon(Icons.add),
               label: Text(s.t('إضافة وحدة تعليمية', 'Add Unit')),
             ),
+            OutlinedButton.icon(
+              onPressed: () => unawaited(_saveAcademicExcelTemplate(
+                fileName: 'seas_academic_structure_template.xlsx',
+                bytes: AcademicExcelImporter.buildStructureTemplate(),
+                dialogTitle: s.t('حفظ نموذج الهيكل التعليمي', 'Save Academic Structure Template'),
+              )),
+              icon: const Icon(Icons.table_view_outlined),
+              label: Text(s.t('نموذج Excel', 'Excel Template')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _importingStructure ? null : () => unawaited(_importAcademicStructureExcel(years)),
+              icon: const Icon(Icons.upload_file_outlined),
+              label: Text(_importingStructure ? '...' : s.t('استيراد الهيكل', 'Import Structure')),
+            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -785,6 +1005,20 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
               onPressed: () => unawaited(_openSubjectDialog(stages: stages)),
               icon: const Icon(Icons.add),
               label: Text(s.t('إضافة مادة دراسية', 'Add Subject')),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => unawaited(_saveAcademicExcelTemplate(
+                fileName: 'seas_subjects_template.xlsx',
+                bytes: AcademicExcelImporter.buildSubjectsTemplate(),
+                dialogTitle: s.t('حفظ نموذج المواد', 'Save Subjects Template'),
+              )),
+              icon: const Icon(Icons.table_view_outlined),
+              label: Text(s.t('نموذج Excel', 'Excel Template')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _importingSubjects ? null : () => unawaited(_importSubjectsExcel(stages)),
+              icon: const Icon(Icons.upload_file_outlined),
+              label: Text(_importingSubjects ? '...' : s.t('استيراد مواد Excel', 'Import Subjects')),
             ),
           ],
         ),
