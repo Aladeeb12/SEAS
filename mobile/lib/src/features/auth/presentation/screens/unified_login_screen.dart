@@ -80,16 +80,21 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
 
   Future<void> _submitCloudSignIn() async {
     final s = SeasStrings.of(context);
-    if (_cloudEmailCtrl.text.trim().isEmpty || _cloudPassCtrl.text.isEmpty) {
+    final identifier = _cloudEmailCtrl.text.trim();
+    if (identifier.isEmpty || _cloudPassCtrl.text.isEmpty) {
       setState(() {
         _errorMsg = s.t(
-          'يرجى إدخال البريد الإلكتروني وكلمة المرور.',
-          'Please enter your official email and password.',
+          'أدخل اسم المستخدم أو البريد أو الهاتف، ثم كلمة المرور.',
+          'Enter your username, email or phone, then your password.',
         );
         _infoMsg = null;
       });
       return;
     }
+
+    final digitsOnly = identifier.replaceAll(RegExp(r'[^0-9]'), '');
+    final isEmail = identifier.contains('@');
+    final looksLikePhone = !isEmail && digitsOnly.length >= 9 && digitsOnly.length <= 15;
 
     setState(() {
       _submitting = true;
@@ -98,11 +103,20 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     });
 
     try {
-      await ref.read(authSessionProvider.notifier).signInWithCloud(
-            email: _cloudEmailCtrl.text.trim(),
-            password: _cloudPassCtrl.text,
-            rememberMe: _rememberMe,
-          );
+      if (!isEmail && !looksLikePhone) {
+        // Local usernames remain usable even while the device is online.
+        await ref.read(authSessionProvider.notifier).signInLocal(
+              emailOrUsername: identifier,
+              pinOrPassword: _cloudPassCtrl.text,
+              rememberMe: _rememberMe,
+            );
+      } else {
+        await ref.read(authSessionProvider.notifier).signInWithCloud(
+              email: identifier,
+              password: _cloudPassCtrl.text,
+              rememberMe: _rememberMe,
+            );
+      }
     } catch (e) {
       if (mounted) {
         final transportUnavailable = e is TimeoutException ||
@@ -631,8 +645,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           ),
           child: Text(
             s.t(
-              'تسجيل دخول آمن لحساب المؤسسة. استخدم البريد المسجل للحسابات التي تعتمد البريد الإلكتروني.',
-              'Secure institution account sign-in. Use the registered email for accounts configured with email credentials.',
+              'أدخل البريد أو الهاتف للحساب السحابي، أو اسم المستخدم للحساب المحلي. لا يلزم البريد الإلكتروني للحساب المحلي.',
+              'Use email or phone for cloud accounts, or a username for a local account. Local accounts do not require email.',
             ),
             style: TextStyle(fontSize: 12, color: tokens.textSecondary),
           ),
@@ -642,7 +656,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           controller: _cloudEmailCtrl,
           keyboardType: TextInputType.text,
           decoration: InputDecoration(
-            labelText: s.t('البريد الإلكتروني أو رقم الهاتف', 'Email Address or Phone Number'),
+            labelText: s.t('اسم المستخدم أو البريد الإلكتروني أو رقم الهاتف', 'Username, Email Address or Phone Number'),
             prefixIcon: const Icon(Icons.person_outline),
           ),
         ),
