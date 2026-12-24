@@ -36,10 +36,12 @@ declare
     v_double_mark_count integer;
     v_weak_mark_count integer;
 begin
-    if p_answers is null
-       or jsonb_typeof(p_answers) is distinct from 'array'
-       or jsonb_array_length(p_answers) = 0 then
-        raise exception 'INVALID_REVIEW_ANSWERS: a non-empty answers array is required.'
+    if p_answers is null or jsonb_typeof(p_answers) is distinct from 'array' then
+        raise exception 'INVALID_REVIEW_ANSWERS: answers must be a JSON array.'
+            using errcode = 'invalid_parameter_value';
+    end if;
+    if jsonb_array_length(p_answers) = 0 then
+        raise exception 'INVALID_REVIEW_ANSWERS: at least one reviewed answer is required.'
             using errcode = 'invalid_parameter_value';
     end if;
 
