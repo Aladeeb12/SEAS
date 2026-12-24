@@ -129,3 +129,23 @@ class StudentEntity {
         'deleted_at': deletedAtUtc?.toUtc().toIso8601String(),
       };
 }
+
+
+/// Validated student data staged for an atomic roster import.
+class StudentImportDraft {
+  final String academicNumber;
+  final String fullName;
+  final String? seatingNumber;
+  final String? classSection;
+  final String? academicUnitId;
+  final String? guardianPhone;
+
+  const StudentImportDraft({
+    required this.academicNumber,
+    required this.fullName,
+    this.seatingNumber,
+    this.classSection,
+    this.academicUnitId,
+    this.guardianPhone,
+  });
+}

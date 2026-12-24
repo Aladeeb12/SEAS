@@ -57,6 +57,13 @@ abstract interface class StudentRepository {
     String? qrIdentityCode,
   });
 
+  /// Inserts or updates a batch in one local transaction and one outbox transaction.
+  /// If any row fails, every row in the batch is rolled back.
+  Future<List<StudentEntity>> upsertStudentsBatch({
+    required String institutionId,
+    required List<StudentImportDraft> students,
+  });
+
   /// Archives or restores a student without destroying historical exam records.
   Future<void> setStudentEnrollmentStatus({
     required String studentId,

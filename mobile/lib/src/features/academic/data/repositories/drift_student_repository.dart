@@ -182,74 +182,127 @@ class DriftStudentRepository implements StudentRepository {
     String? qrIdentityCode,
   }) async {
     final now = DateTime.now().toUtc();
+    return _db.transaction(() => _upsertStudentInTransaction(
+          id: id,
+          institutionId: institutionId,
+          academicUnitId: academicUnitId,
+          userId: userId,
+          academicNumber: academicNumber,
+          seatingNumber: seatingNumber,
+          fullName: fullName,
+          classSection: classSection,
+          guardianPhone: guardianPhone,
+          enrollmentStatus: enrollmentStatus,
+          qrIdentityCode: qrIdentityCode,
+          now: now,
+        ));
+  }
+
+  @override
+  Future<List<StudentEntity>> upsertStudentsBatch({
+    required String institutionId,
+    required List<StudentImportDraft> students,
+  }) async {
+    if (students.isEmpty) return const <StudentEntity>[];
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      final saved = <StudentEntity>[];
+      for (final draft in students) {
+        saved.add(await _upsertStudentInTransaction(
+          institutionId: institutionId,
+          academicUnitId: draft.academicUnitId,
+          academicNumber: draft.academicNumber,
+          seatingNumber: draft.seatingNumber,
+          fullName: draft.fullName,
+          classSection: draft.classSection,
+          guardianPhone: draft.guardianPhone,
+          now: now,
+        ));
+      }
+      return saved;
+    });
+  }
+
+  Future<StudentEntity> _upsertStudentInTransaction({
+    String? id,
+    required String institutionId,
+    String? academicUnitId,
+    String? userId,
+    required String academicNumber,
+    String? seatingNumber,
+    required String fullName,
+    String? classSection,
+    String? guardianPhone,
+    String enrollmentStatus = 'active',
+    String? qrIdentityCode,
+    required DateTime now,
+  }) async {
     final cleanCode = academicNumber.trim();
     final cleanName = fullName.trim();
     final cleanSeat = seatingNumber?.trim().isEmpty ?? true ? null : seatingNumber!.trim();
 
-    return _db.transaction(() async {
-      StudentRow? existing;
-      if (id != null) {
-        existing = await (_db.select(_db.students)..where((t) => t.id.equals(id))).getSingleOrNull();
-      }
-      existing ??= await (_db.select(_db.students)
-            ..where(
-              (t) => t.institutionId.equals(institutionId) & t.academicNumber.equals(cleanCode),
-            ))
-          .getSingleOrNull();
+    StudentRow? existing;
+    if (id != null) {
+      existing = await (_db.select(_db.students)..where((t) => t.id.equals(id))).getSingleOrNull();
+    }
+    existing ??= await (_db.select(_db.students)
+          ..where(
+            (t) => t.institutionId.equals(institutionId) & t.academicNumber.equals(cleanCode),
+          ))
+        .getSingleOrNull();
 
-      final studentId = existing?.id ?? id ?? _uuid.v4();
-      final createdAt = existing?.createdAt ?? now;
-      final resolvedQr = qrIdentityCode ??
-          existing?.qrIdentityCode ??
-          'SEAS-STU-${studentId.substring(0, 8).toUpperCase()}';
+    final studentId = existing?.id ?? id ?? _uuid.v4();
+    final createdAt = existing?.createdAt ?? now;
+    final resolvedQr = qrIdentityCode ??
+        existing?.qrIdentityCode ??
+        'SEAS-STU-${studentId.substring(0, 8).toUpperCase()}';
 
-      await _db.into(_db.students).insertOnConflictUpdate(
-            StudentsCompanion.insert(
-              id: studentId,
-              institutionId: institutionId,
-              academicUnitId: Value(academicUnitId ?? existing?.academicUnitId),
-              userId: Value(userId ?? existing?.userId),
-              academicNumber: cleanCode,
-              seatingNumber: Value(cleanSeat ?? existing?.seatingNumber),
-              fullName: cleanName,
-              classSection: Value(classSection ?? existing?.classSection),
-              guardianPhone: Value(guardianPhone ?? existing?.guardianPhone),
-              enrollmentStatus: Value(enrollmentStatus),
-              qrIdentityCode: Value(resolvedQr),
-              createdAt: createdAt,
-              updatedAt: now,
-              deletedAt: const Value(null),
-              syncStatus: const Value(SyncStateValues.pending),
-            ),
-          );
+    await _db.into(_db.students).insertOnConflictUpdate(
+          StudentsCompanion.insert(
+            id: studentId,
+            institutionId: institutionId,
+            academicUnitId: Value(academicUnitId ?? existing?.academicUnitId),
+            userId: Value(userId ?? existing?.userId),
+            academicNumber: cleanCode,
+            seatingNumber: Value(cleanSeat ?? existing?.seatingNumber),
+            fullName: cleanName,
+            classSection: Value(classSection ?? existing?.classSection),
+            guardianPhone: Value(guardianPhone ?? existing?.guardianPhone),
+            enrollmentStatus: Value(enrollmentStatus),
+            qrIdentityCode: Value(resolvedQr),
+            createdAt: createdAt,
+            updatedAt: now,
+            deletedAt: const Value(null),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
 
-      final entity = StudentEntity(
-        id: studentId,
-        institutionId: institutionId,
-        academicUnitId: academicUnitId ?? existing?.academicUnitId,
-        userId: userId ?? existing?.userId,
-        academicNumber: cleanCode,
-        seatingNumber: cleanSeat ?? existing?.seatingNumber,
-        fullName: cleanName,
-        classSection: classSection ?? existing?.classSection,
-        guardianPhone: guardianPhone ?? existing?.guardianPhone,
-        enrollmentStatus: enrollmentStatus,
-        qrIdentityCode: resolvedQr,
-        createdAtUtc: createdAt.toUtc(),
-        updatedAtUtc: now,
-        syncStatus: SyncStateValues.pending,
-      );
+    final entity = StudentEntity(
+      id: studentId,
+      institutionId: institutionId,
+      academicUnitId: academicUnitId ?? existing?.academicUnitId,
+      userId: userId ?? existing?.userId,
+      academicNumber: cleanCode,
+      seatingNumber: cleanSeat ?? existing?.seatingNumber,
+      fullName: cleanName,
+      classSection: classSection ?? existing?.classSection,
+      guardianPhone: guardianPhone ?? existing?.guardianPhone,
+      enrollmentStatus: enrollmentStatus,
+      qrIdentityCode: resolvedQr,
+      createdAtUtc: createdAt.toUtc(),
+      updatedAtUtc: now,
+      syncStatus: SyncStateValues.pending,
+    );
 
-      await _db.enqueueOutboxChange(
-        entityType: 'students',
-        entityId: studentId,
-        operation: 'UPSERT',
-        timestampUtc: now,
-        supabasePayload: entity.toSupabaseJson(),
-      );
+    await _db.enqueueOutboxChange(
+      entityType: 'students',
+      entityId: studentId,
+      operation: 'UPSERT',
+      timestampUtc: now,
+      supabasePayload: entity.toSupabaseJson(),
+    );
 
-      return entity;
-    });
+    return entity;
   }
 
   @override

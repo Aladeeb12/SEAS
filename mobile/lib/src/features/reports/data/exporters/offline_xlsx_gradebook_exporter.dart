@@ -1,21 +1,28 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'package:excel_plus/excel_plus.dart';
 
 import '../../domain/entities/exam_analytics.dart';
 
 /// Parsed student row extracted from an imported UTF-8 CSV roster file.
 class ImportedStudentRow {
+  final int sourceRow;
   final String academicNumber;
   final String fullName;
+  final String? seatingNumber;
   final String? classSection;
   final String? guardianPhone;
+  final String? validationError;
 
   const ImportedStudentRow({
+    this.sourceRow = 0,
     required this.academicNumber,
     required this.fullName,
+    this.seatingNumber,
     this.classSection,
     this.guardianPhone,
+    this.validationError,
   });
 }
 
@@ -109,6 +116,114 @@ final class OfflineXlsxGradebookExporter {
     return _buildStoredZip(files);
   }
 
+  /// Creates a native XLSX student-roster template for Windows and Android.
+  static Uint8List buildStudentImportXlsxTemplate() {
+    final workbook = Excel.createExcel();
+    workbook.rename('Sheet1', 'الطلاب');
+    final sheet = workbook['الطلاب'];
+    const headers = <String>[
+      'الرقم_الأكاديمي',
+      'اسم_الطالب',
+      'رقم_الجلوس',
+      'الصف_الشعبة',
+      'جوال_ولي_الأمر',
+    ];
+    const example = <String>[
+      '240918',
+      'أحمد محمد العتيبي',
+      '918',
+      'الثالث الثانوي - أ',
+      '0500000001',
+    ];
+    for (var col = 0; col < headers.length; col++) {
+      sheet.updateCell(
+        CellIndex.indexByColumnRow(columnIndex: col, rowIndex: 0),
+        TextCellValue(headers[col]),
+      );
+      sheet.updateCell(
+        CellIndex.indexByColumnRow(columnIndex: col, rowIndex: 1),
+        TextCellValue(example[col]),
+      );
+      sheet.setColumnWidth(col, col == 1 || col == 3 ? 28 : 20);
+    }
+    sheet.setDefaultRowHeight(22);
+    final bytes = workbook.save();
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('تعذر إنشاء نموذج Excel للطلاب.');
+    }
+    return Uint8List.fromList(bytes);
+  }
+
+  /// Reads XLSX/XLS workbooks without blocking the UI and maps Arabic/English headers.
+  static Future<List<ImportedStudentRow>> parseStudentsSpreadsheet(Uint8List bytes) async {
+    final workbook = await Excel.decodeBytesAsync(bytes);
+    if (workbook.tables.isEmpty) return const <ImportedStudentRow>[];
+
+    final sheetName = workbook.tables.keys.first;
+    final rows = workbook[sheetName].rows;
+    if (rows.isEmpty) return const <ImportedStudentRow>[];
+
+    String cellText(List<dynamic> row, int index) {
+      if (index < 0 || index >= row.length) return '';
+      final cell = row[index];
+      return cell?.displayText.toString().trim() ?? '';
+    }
+
+    String normalizeHeader(String value) => value
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\\s_\\-:/().]+'), '')
+        .replaceAll('أ', 'ا')
+        .replaceAll('إ', 'ا')
+        .replaceAll('آ', 'ا')
+        .replaceAll('ة', 'ه');
+
+    final headers = rows.first.map((cell) => normalizeHeader(cell?.displayText.toString() ?? '')).toList();
+    int column(List<String> aliases, int fallback) {
+      final index = headers.indexWhere(aliases.contains);
+      return index >= 0 ? index : fallback;
+    }
+
+    final academicCol = column(
+      const ['الرقمالاكاديمي', 'رقمالطالب', 'academicnumber', 'academicid', 'studentid'],
+      0,
+    );
+    final nameCol = column(
+      const ['اسمالطالب', 'الاسم', 'الاسمكاملا', 'fullname', 'studentname', 'name'],
+      1,
+    );
+    final seatCol = column(const ['رقمالجلوس', 'seatingnumber', 'seatnumber', 'seatno'], 2);
+    final classCol = column(const ['الصفالشعبه', 'الفصلالشعبه', 'classsection', 'class', 'section'], 3);
+    final guardianCol = column(
+      const ['جوالوليالامر', 'هاتفوليالامر', 'رقمولياالامر', 'guardianphone', 'parentphone'],
+      4,
+    );
+
+    final output = <ImportedStudentRow>[];
+    for (var index = 1; index < rows.length; index++) {
+      final row = rows[index];
+      final code = cellText(row, academicCol);
+      final name = cellText(row, nameCol);
+      final seat = cellText(row, seatCol);
+      final section = cellText(row, classCol);
+      final phone = cellText(row, guardianCol);
+      if ([code, name, seat, section, phone].every((value) => value.isEmpty)) continue;
+
+      final errors = <String>[];
+      if (code.isEmpty) errors.add('الرقم الأكاديمي مفقود');
+      if (name.isEmpty) errors.add('اسم الطالب مفقود');
+      output.add(ImportedStudentRow(
+        sourceRow: index + 1,
+        academicNumber: code,
+        fullName: name,
+        seatingNumber: seat.isEmpty ? null : seat,
+        classSection: section.isEmpty ? null : section,
+        guardianPhone: phone.isEmpty ? null : phone,
+        validationError: errors.isEmpty ? null : errors.join('، '),
+      ));
+    }
+    return output;
+  }
+
   /// Generates a ready-to-fill Arabic UTF-8 BOM CSV template for bulk student import.
   static Uint8List buildStudentImportCsvTemplate() {
     const csv = 'الرقم_الاكاديمي,اسم_الطالب,الصف_الشعبة,جوال_ولي_الامر\r\n'
@@ -150,6 +265,7 @@ final class OfflineXlsxGradebookExporter {
       if (code.isEmpty || name.isEmpty) continue;
       result.add(
         ImportedStudentRow(
+          sourceRow: i + 1,
           academicNumber: code,
           fullName: name,
           classSection: cols.length > 2 && cols[2].trim().isNotEmpty ? cols[2].trim() : null,

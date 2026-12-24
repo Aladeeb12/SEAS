@@ -454,47 +454,174 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     );
   }
 
-  Future<void> _importCsvRoster() async {
+  Future<void> _saveStudentImportTemplate() async {
+    final s = SeasStrings.of(context);
+    try {
+      final bytes = OfflineXlsxGradebookExporter.buildStudentImportXlsxTemplate();
+      await FilePicker.platform.saveFile(
+        dialogTitle: s.t('حفظ نموذج استيراد الطلاب', 'Save Student Import Template'),
+        fileName: 'seas_students_template.xlsx',
+        bytes: bytes,
+        allowedExtensions: const ['xlsx'],
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تعذر إنشاء النموذج: $e', 'Could not create template: $e'))),
+        );
+      }
+    }
+  }
+
+  Future<void> _importStudentRoster() async {
     final s = SeasStrings.of(context);
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['csv', 'txt'],
+      allowedExtensions: const ['xlsx', 'xls', 'csv', 'txt'],
       withData: true,
     );
     if (picked == null || picked.files.isEmpty) return;
 
     setState(() => _importing = true);
     try {
-      final pf = picked.files.single;
-      Uint8List? bytes = pf.bytes;
-      if (bytes == null && pf.path != null) {
-        bytes = await File(pf.path!).readAsBytes();
+      final file = picked.files.single;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) {
+        bytes = await File(file.path!).readAsBytes();
       }
-      if (bytes == null) return;
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('ملف الاستيراد فارغ أو تعذر قراءته.');
+      }
 
-      final rows = OfflineXlsxGradebookExporter.parseStudentsCsv(bytes);
-      final repo = ref.read(studentRepositoryProvider);
-      var imported = 0;
-      for (final r in rows) {
-        if (r.academicNumber.isEmpty || r.fullName.isEmpty) continue;
-        await repo.upsertStudent(
-          institutionId: widget.institutionId,
-          academicNumber: r.academicNumber,
-          fullName: r.fullName,
-          classSection: r.classSection,
-          guardianPhone: r.guardianPhone,
-        );
-        imported++;
+      final extension = (file.extension ?? '').toLowerCase();
+      final parsed = extension == 'csv' || extension == 'txt'
+          ? OfflineXlsxGradebookExporter.parseStudentsCsv(bytes)
+          : await OfflineXlsxGradebookExporter.parseStudentsSpreadsheet(bytes);
+      if (parsed.isEmpty) {
+        throw const FormatException('لم نعثر على صفوف طلاب في الملف أو أن عناوين الأعمدة غير صحيحة.');
       }
+
+      final repo = ref.read(studentRepositoryProvider);
+      final existing = await repo.watchStudents(widget.institutionId, includeArchived: true).first;
+      final seen = existing.map((student) => student.academicNumber.trim().toLowerCase()).toSet();
+      final preview = <({ImportedStudentRow row, String? error})>[];
+      final validRows = <ImportedStudentRow>[];
+
+      for (final row in parsed) {
+        String? error = row.validationError;
+        final normalized = row.academicNumber.trim().toLowerCase();
+        if (error == null && normalized.isEmpty) error = 'الرقم الأكاديمي مطلوب';
+        if (error == null && row.fullName.trim().isEmpty) error = 'اسم الطالب مطلوب';
+        if (error == null && seen.contains(normalized)) {
+          error = 'الرقم الأكاديمي مكرر داخل المدرسة أو الملف';
+        }
+        if (error == null) {
+          seen.add(normalized);
+          validRows.add(row);
+        }
+        preview.add((row: row, error: error));
+      }
+
+      if (!mounted) return;
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final tokens = SeasTheme.tokensOf(ctx);
+          return AlertDialog(
+            title: Text(s.t('معاينة استيراد الطلاب', 'Student Import Preview')),
+            content: SizedBox(
+              width: 620,
+              height: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(s.t(
+                    'إجمالي الصفوف: ${preview.length} • صالح: ${validRows.length} • سيُتجاوز: ${preview.length - validRows.length}',
+                    'Rows: ${preview.length} • Valid: ${validRows.length} • Skipped: ${preview.length - validRows.length}',
+                  )),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: preview.length,
+                      itemBuilder: (context, index) {
+                        final item = preview[index];
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            item.error == null ? Icons.check_circle_outline : Icons.error_outline,
+                            color: item.error == null ? tokens.success : tokens.warning,
+                          ),
+                          title: Text(
+                            '${item.row.fullName.isEmpty ? "—" : item.row.fullName} • ${item.row.academicNumber}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(item.error ?? s.t('جاهز للاستيراد', 'Ready to import')),
+                          trailing: Text('#${item.row.sourceRow}'),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    s.t(
+                      'لن يتم حفظ أي صف قبل تأكيدك. الصفوف المكررة أو غير المكتملة ستُتجاوز.',
+                      'Nothing is saved until you confirm. Duplicate or incomplete rows will be skipped.',
+                    ),
+                    style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
+              FilledButton(
+                onPressed: validRows.isEmpty ? null : () => Navigator.of(ctx).pop(true),
+                child: Text(s.t('استيراد ${validRows.length} طالب', 'Import ${validRows.length} Students')),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (approved != true || !mounted) return;
+      final units = await ref.read(institutionalRepositoryProvider)
+          .watchAcademicUnits(widget.institutionId).first;
+      final unitByName = <String, AcademicUnitEntity>{
+        for (final unit in units) unit.name.trim().toLowerCase(): unit,
+      };
+      await repo.upsertStudentsBatch(
+        institutionId: widget.institutionId,
+        students: validRows.map((row) {
+          final section = row.classSection?.trim();
+          final unit = section == null ? null : unitByName[section.toLowerCase()];
+          return StudentImportDraft(
+            academicNumber: row.academicNumber.trim(),
+            fullName: row.fullName.trim(),
+            seatingNumber: row.seatingNumber?.trim(),
+            academicUnitId: unit?.id,
+            classSection: section,
+            guardianPhone: row.guardianPhone?.trim(),
+          );
+        }).toList(growable: false),
+      );
 
       if (mounted) {
+        final skipped = preview.length - validRows.length;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(s.t('تم استيراد $imported طالباً بنجاح ✓', 'Imported $imported students ✓'))),
+          SnackBar(
+            content: Text(s.t(
+              'تم حفظ ${validRows.length} طالب في عملية واحدة. الصفوف المتجاوزة: $skipped ✓',
+              'Saved ${validRows.length} students in one transaction. Skipped rows: $skipped ✓',
+            )),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تعذر استيراد الملف: $e', 'Import failed: $e'))),
+        );
       }
     } finally {
       if (mounted) setState(() => _importing = false);
@@ -624,9 +751,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                     label: Text(s.t('إضافة طالب', 'Add Student')),
                   ),
                   OutlinedButton.icon(
-                    onPressed: _importing ? null : () => unawaited(_importCsvRoster()),
+                    onPressed: _importing ? null : () => unawaited(_importStudentRoster()),
                     icon: const Icon(Icons.upload_file_outlined),
-                    label: Text(_importing ? '...' : s.t('استيراد CSV', 'Import CSV')),
+                    label: Text(_importing ? '...' : s.t('استيراد Excel / CSV', 'Import Excel / CSV')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _importing ? null : () => unawaited(_saveStudentImportTemplate()),
+                    icon: const Icon(Icons.table_view_outlined),
+                    label: Text(s.t('نموذج Excel', 'Excel Template')),
                   ),
                 ],
               ),
