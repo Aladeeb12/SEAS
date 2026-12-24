@@ -58,6 +58,10 @@ class SyncCoordinator {
     'students',
     'guardians',
     'student_guardians',
+    'fee_categories',
+    'student_fee_accounts',
+    'student_fee_charges',
+    'student_fee_payments',
     'question_bank',
     'exams',
     'submissions',
@@ -1101,6 +1105,181 @@ class SyncCoordinator {
                 createdAt: remoteCreated,
                 updatedAt: remoteUpdated,
                 deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'fee_categories':
+        final local = await (_db.select(_db.feeCategories)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'name': local.name,
+                'default_amount': local.defaultAmount,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.feeCategories).insertOnConflictUpdate(
+              FeeCategoriesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                name: (remote['name_ar'] as String?) ?? (remote['name'] as String? ?? ''),
+                defaultAmount: Value((remote['default_amount'] as num?)?.toDouble() ?? 0),
+                currencyCode: Value((remote['currency_code'] as String?) ?? 'YER'),
+                isActive: Value((remote['is_active'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'student_fee_accounts':
+        final local = await (_db.select(_db.studentFeeAccounts)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'student_id': local.studentId,
+                'balance_due': local.balanceDue,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.studentFeeAccounts).insertOnConflictUpdate(
+              StudentFeeAccountsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                studentId: remote['student_id'] as String,
+                academicYearId: remote['academic_year_id'] as String,
+                currencyCode: Value((remote['currency_code'] as String?) ?? 'YER'),
+                totalCharged: Value((remote['total_charged'] as num?)?.toDouble() ?? 0),
+                totalDiscounts: Value((remote['total_discounts'] as num?)?.toDouble() ?? 0),
+                totalPaid: Value((remote['total_paid'] as num?)?.toDouble() ?? 0),
+                balanceDue: Value((remote['balance_due'] as num?)?.toDouble() ?? 0),
+                accountStatus: Value((remote['account_status'] as String?) ?? 'clear'),
+                isExempted: Value((remote['is_exempted'] as bool?) ?? false),
+                exemptionReason: Value(remote['exemption_reason'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'student_fee_charges':
+        final local = await (_db.select(_db.studentFeeCharges)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'student_id': local.studentId,
+                'amount': local.amount,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        final accountId = remote['account_id'] as String;
+        final account = await (_db.select(_db.studentFeeAccounts)
+              ..where((t) => t.id.equals(accountId)))
+            .getSingleOrNull();
+        if (account == null) {
+          throw StateError(
+            'SYNC_PARENT_MISSING: student_fee_charges/$id depends on student_fee_accounts/$accountId.',
+          );
+        }
+        await _db.into(_db.studentFeeCharges).insertOnConflictUpdate(
+              StudentFeeChargesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                studentId: remote['student_id'] as String,
+                academicYearId: account.academicYearId,
+                categoryId: Value(remote['fee_category_id'] as String?),
+                amount: (remote['gross_amount'] as num).toDouble(),
+                dueDateIso: Value(remote['due_date'] as String?),
+                notes: Value(remote['description'] as String?),
+                idempotencyKey: (remote['idempotency_key'] as String?) ?? id,
+                targetScope: const Value('student'),
+                targetAcademicUnitId: const Value(null),
+                createdBy: Value(remote['created_by'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'student_fee_payments':
+        final local = await (_db.select(_db.studentFeePayments)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (local != null &&
+            await _resolvePendingLocalConflict(
+              entityType: table,
+              entityId: id,
+              localSyncStatus: local.syncStatus,
+              localUpdatedAt: local.updatedAt,
+              remoteUpdatedAt: remoteUpdated,
+              localSnapshot: {
+                'payment_status': local.paymentStatus,
+                'amount': local.amount,
+                'updated_at': local.updatedAt.toIso8601String(),
+              },
+              remoteSnapshot: remote,
+            )) {
+          return true;
+        }
+        await _db.into(_db.studentFeePayments).insertOnConflictUpdate(
+              StudentFeePaymentsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                accountId: remote['account_id'] as String,
+                studentId: remote['student_id'] as String,
+                amount: (remote['amount'] as num).toDouble(),
+                currencyCode: Value((remote['currency_code'] as String?) ?? 'YER'),
+                paymentMethod: remote['payment_method'] as String,
+                paymentStatus: Value((remote['payment_status'] as String?) ?? 'submitted'),
+                receiptNumber: Value(remote['receipt_number'] as String?),
+                bankName: Value(remote['bank_name'] as String?),
+                transferReference: Value(remote['transfer_reference'] as String?),
+                recordedBy: remote['recorded_by'] as String,
+                verifiedBy: Value(remote['verified_by'] as String?),
+                verifiedAt: Value(
+                  remote['verified_at'] == null
+                      ? null
+                      : DateTime.parse(remote['verified_at'] as String).toUtc(),
+                ),
+                rejectionReason: Value(remote['rejection_reason'] as String?),
+                idempotencyKey: Value(remote['idempotency_key'] as String?),
+                notes: Value(remote['notes'] as String?),
+                paidAt: DateTime.parse(remote['paid_at'] as String).toUtc(),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
                 syncStatus: const Value(SyncStateValues.synced),
               ),
             );
