@@ -4,6 +4,19 @@
 -- students from becoming alternate routes to the same Guardian account.
 -- ============================================================================
 
+-- A Guardian who already has an Auth account must never retain an
+-- activation token that could be mistaken for a password-reset credential.
+update public.account_activation_tokens as token
+set revoked_at = now(),
+    updated_at = now()
+from public.guardians as guardian
+where token.institution_id = guardian.institution_id
+  and token.guardian_id = guardian.id
+  and token.target_role = 'guardian'
+  and guardian.user_id is not null
+  and token.consumed_at is null
+  and token.revoked_at is null;
+
 with ranked_active_guardian_tokens as (
     select
         id,

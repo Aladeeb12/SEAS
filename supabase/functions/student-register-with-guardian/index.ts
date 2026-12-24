@@ -177,23 +177,23 @@ Deno.serve(async (req: Request) => {
           .is("revoked_at", null);
 
         const guardianRand = crypto.getRandomValues(new Uint8Array(6));
-      guardianActivationCodeOnce = Array.from(guardianRand)
-        .map((b) => (b % 36).toString(36).toUpperCase())
-        .join("");
+        guardianActivationCodeOnce = Array.from(guardianRand)
+          .map((b) => (b % 36).toString(36).toUpperCase())
+          .join("");
         const guardianTokenHash = await sha256Hex(`${institutionId}:${guardianActivationCodeOnce}`);
         const guardianExpiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
 
         const { error: guardianTokenErr } = await adminClient.from("account_activation_tokens").insert({
-        institution_id: institutionId,
-        user_id: null,
-        target_role: "guardian",
-        student_id: student.id,
-        guardian_id: guardianId,
-        invite_phone: String(guardian.phone).trim(),
-        token_hash: guardianTokenHash,
-        expires_at: guardianExpiresAt,
-        created_by: ctx.userId,
-      });
+          institution_id: institutionId,
+          user_id: null,
+          target_role: "guardian",
+          student_id: student.id,
+          guardian_id: guardianId,
+          invite_phone: String(guardian.phone).trim(),
+          token_hash: guardianTokenHash,
+          expires_at: guardianExpiresAt,
+          created_by: ctx.userId,
+        });
         if (guardianTokenErr) {
           if (guardianTokenErr.code === "23505") {
             return jsonResponse({ error: "GUARDIAN_ACTIVATION_ALREADY_ISSUED_RETRY" }, 409);
