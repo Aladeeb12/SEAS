@@ -311,5 +311,85 @@ void main() {
       expect(logs.single.resolution, 'LOCAL_WON');
       expect(logs.single.entityType, 'submissions');
     });
+
+    test('paginates more than 200 rows with identical microsecond timestamps without skipping ties', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'keyset_sync',
+        name: 'مدرسة اختبار المؤشر المركب',
+      );
+      final timestamp = DateTime.utc(2026, 12, 24, 10, 0, 0, 123, 456);
+      final timestampIso = timestamp.toIso8601String();
+      final remoteStudents = List<Map<String, dynamic>>.generate(201, (i) {
+        final suffix = (i + 1).toString().padLeft(12, '0');
+        final id = '00000000-0000-4000-8000-$suffix';
+        return <String, dynamic>{
+          'id': id,
+          'institution_id': inst.id,
+          'academic_unit_id': null,
+          'academic_number': 'K' + (i + 1).toString().padLeft(6, '0'),
+          'full_name': 'طالب اختبار $i',
+          'class_section': null,
+          'guardian_phone': null,
+          'created_at': timestampIso,
+          'updated_at': timestampIso,
+          'deleted_at': null,
+        };
+      });
+
+      var studentPageCalls = 0;
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('', 201);
+        }
+        if (req.method == 'GET' && req.url.path == '/rest/v1/students') {
+          studentPageCalls++;
+          expect(req.url.queryParameters['order'], 'updated_at.asc,id.asc');
+          expect(req.url.queryParameters['institution_id'], 'eq.' + inst.id);
+          final after = req.url.queryParameters['or'];
+          if (after == null) {
+            expect(req.url.queryParameters['updated_at'], 'gt.1970-01-01T00:00:00.000Z');
+            return http.Response(jsonEncode(remoteStudents.take(200).toList()), 200);
+          }
+          expect(after, contains('updated_at.eq.' + timestampIso));
+          expect(after, contains('id.gt.' + (remoteStudents[199]['id'] as String)));
+          return http.Response(jsonEncode(remoteStudents.skip(200).toList()), 200);
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('[]', 200);
+        }
+        return http.Response('unexpected', 404);
+      });
+
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000003',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'معلم الاختبار',
+        email: 'keyset@seas.edu',
+        role: 'teacher',
+        accessToken: 'keyset-test-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.hasErrors, isFalse);
+      expect(report.pulledRemoteCount, 201);
+      expect(studentPageCalls, 2);
+
+      final storedStudents = await db.select(db.students).get();
+      expect(storedStudents.length, 201);
+      final cursor = await db.getSyncCursorPosition('students');
+      expect(cursor.timestampIso, timestampIso);
+      expect(cursor.lastId, remoteStudents.last['id']);
+    });
   });
 }
