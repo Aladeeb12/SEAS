@@ -11,6 +11,10 @@ on:
     branches: [ main, develop, 'feature/**' ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   deno-check-edge-functions:
     name: Deno Check Supabase Edge Functions
