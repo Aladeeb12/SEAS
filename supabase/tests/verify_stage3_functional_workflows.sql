@@ -253,7 +253,7 @@ begin
     from public.exam_versions
     where institution_id = v_inst_a and exam_id = v_exam_1 and version_code = 'C' and is_locked;
     if v_ver_b is null then
-        raise exception 'S3_04S2 FAILED: locked exam version B is missing.';
+        raise exception 'S3_04S2 FAILED: locked exam version C is missing.';
     end if;
 
     v_secure_token_hash := encode(digest(v_secure_raw_token, 'sha256'), 'hex');
@@ -304,6 +304,27 @@ begin
        or v_res->>'approval_status' <> 'pending_review'
        or (v_res->>'blank_count')::integer <> 1 then
         raise exception 'S3_04S4 FAILED: secure scan was not safely flagged for review: %', v_res;
+    end if;
+
+    -- The parent answer sheet must exist before its question-level child rows.
+    if not exists (
+        select 1
+        from public.answer_sheets
+        where institution_id = v_inst_a
+          and id = v_secure_sheet
+          and assignment_id = v_secure_assignment
+          and approval_status = 'pending_review'
+    ) then
+        raise exception 'S3_04S4a FAILED: secure scan parent answer sheet was not persisted.';
+    end if;
+
+    if (
+        select count(*)
+        from public.omr_answers
+        where institution_id = v_inst_a
+          and answer_sheet_id = v_secure_sheet
+    ) <> 2 then
+        raise exception 'S3_04S4b FAILED: secure scan did not persist every question answer.';
     end if;
 
     -- Replaying the identical token/sheet pair is idempotent; changing the
@@ -374,7 +395,7 @@ begin
     );
     if v_res->>'status' <> 'reviewed'
        or (v_res->>'final_score')::numeric <> 5.00 then
-        raise exception 'S3_04S7 FAILED: secure manual review did not recompute from the locked answer key: %', v_res;
+        raise exception 'S3_04S8 FAILED: secure manual review did not recompute from the locked answer key: %', v_res;
     end if;
 
     v_res := public.omr_approve_answer_sheet_server(
