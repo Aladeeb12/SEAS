@@ -947,6 +947,151 @@ void main() {
       expect(announcements.single.isPublished, isTrue);
     });
 
+    test('pulls tuition categories, student accounts, charges and payments with parent links', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'tuition_pull',
+        name: 'مدرسة مزامنة الرسوم',
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: 'FEE-001',
+        fullName: 'طالب الرسوم',
+      );
+      final stamp = DateTime.utc(2026, 12, 24, 13, 0).toIso8601String();
+      const academicYearId = '00000000-0000-4000-8000-000000000401';
+      const accountId = '00000000-0000-4000-8000-000000000402';
+      const categoryId = '00000000-0000-4000-8000-000000000403';
+      const chargeId = '00000000-0000-4000-8000-000000000404';
+      const paymentId = '00000000-0000-4000-8000-000000000405';
+      final data = <String, List<Map<String, dynamic>>>{
+        'fee_categories': [
+          {
+            'id': categoryId,
+            'institution_id': inst.id,
+            'code': 'TUITION',
+            'name_ar': 'الرسوم الدراسية',
+            'name_en': 'Tuition',
+            'category_type': 'tuition',
+            'default_amount': 120000,
+            'currency_code': 'YER',
+            'is_active': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'student_fee_accounts': [
+          {
+            'id': accountId,
+            'institution_id': inst.id,
+            'student_id': student.id,
+            'academic_year_id': academicYearId,
+            'currency_code': 'YER',
+            'total_charged': 120000,
+            'total_discounts': 0,
+            'total_paid': 30000,
+            'balance_due': 90000,
+            'account_status': 'partial',
+            'is_exempted': false,
+            'exemption_reason': null,
+            'created_at': stamp,
+            'updated_at': stamp,
+          },
+        ],
+        'student_fee_charges': [
+          {
+            'id': chargeId,
+            'institution_id': inst.id,
+            'account_id': accountId,
+            'student_id': student.id,
+            'fee_category_id': categoryId,
+            'description': 'الرسوم الدراسية السنوية',
+            'gross_amount': 120000,
+            'discount_amount': 0,
+            'net_amount': 120000,
+            'due_date': '2026-12-31',
+            'installment_number': 1,
+            'created_by': '00000000-0000-4000-8000-000000000406',
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'student_fee_payments': [
+          {
+            'id': paymentId,
+            'institution_id': inst.id,
+            'account_id': accountId,
+            'student_id': student.id,
+            'amount': 30000,
+            'currency_code': 'YER',
+            'payment_method': 'cash',
+            'payment_status': 'verified',
+            'receipt_number': 'RCPT-401',
+            'bank_name': null,
+            'transfer_reference': null,
+            'paid_at': stamp,
+            'recorded_by': '00000000-0000-4000-8000-000000000406',
+            'verified_by': '00000000-0000-4000-8000-000000000407',
+            'verified_at': stamp,
+            'rejection_reason': null,
+            'idempotency_key': 'payment-401',
+            'notes': 'دفعة نقدية',
+            'created_at': stamp,
+            'updated_at': stamp,
+          },
+        ],
+      };
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('', 201);
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          final table = req.url.path.split('/').last;
+          return http.Response(
+            jsonEncode(data[table] ?? const <Map<String, dynamic>>[]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('unexpected', 404);
+      });
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000408',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'محاسب المدرسة',
+        email: 'tuition-pull@seas.test',
+        role: 'accountant',
+        accessToken: 'tuition-pull-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.hasErrors, isFalse);
+      expect(report.pulledRemoteCount, 4);
+
+      final feeCategory = await db.select(db.feeCategories).get();
+      expect(feeCategory.single.name, 'الرسوم الدراسية');
+      final account = await db.select(db.studentFeeAccounts).get();
+      expect(account.single.balanceDue, 90000);
+      final charge = await db.select(db.studentFeeCharges).get();
+      expect(charge.single.academicYearId, academicYearId);
+      expect(charge.single.categoryId, categoryId);
+      final payment = await db.select(db.studentFeePayments).get();
+      expect(payment.single.paymentStatus, 'verified');
+      expect(payment.single.accountId, accountId);
+    });
+
     test('paginates more than 200 rows with identical microsecond timestamps without skipping ties', () async {
       final inst = await studentRepo.upsertInstitution(
         code: 'keyset_sync',
