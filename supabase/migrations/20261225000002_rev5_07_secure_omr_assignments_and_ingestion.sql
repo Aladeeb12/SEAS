@@ -32,7 +32,8 @@ declare
     v_marks numeric(6,2);
     v_style text;
     v_options jsonb;
-    v_seen_hashes text[] := array[]::text[];
+    v_existing_count integer := 0;
+    v_matching_count integer := 0;
 begin
     if p_institution_id is null or p_exam_id is null or p_actor_id is null then
         raise exception 'INVALID_EXAM_VERSION_IDENTITY';
@@ -67,24 +68,6 @@ begin
       and exam_id = p_exam_id
       and version_code = upper(trim(p_version_code))
     for update;
-
-    if found then
-        if v_existing.is_locked = true then
-            if v_existing.snapshot_hash = p_snapshot_hash then
-                return jsonb_build_object(
-                    'status', 'already_locked',
-                    'exam_version_id', v_existing.id,
-                    'version_code', v_existing.version_code,
-                    'question_count', jsonb_array_length(p_questions),
-                    'total_marks', v_existing.version_total_marks,
-                    'snapshot_hash', v_existing.snapshot_hash
-                );
-            end if;
-            raise exception 'LOCKED_VERSION_IMMUTABLE: version % already exists with a different snapshot.',
-                upper(trim(p_version_code)) using errcode = 'check_violation';
-        end if;
-        raise exception 'UNLOCKED_VERSION_CONFLICT: contact administrator before replacing an incomplete version.';
-    end if;
 
     for v_item in select value from jsonb_array_elements(p_questions) as q(value)
     loop
@@ -124,6 +107,80 @@ begin
 
     if v_total <= 0 then
         raise exception 'INVALID_EXAM_TOTAL_MARKS';
+    end if;
+
+    -- Backward compatibility: an older server version may already be locked
+    -- without snapshot_hash. Reuse it only when every ordered answer/type/mark
+    -- matches the submitted key; never silently replace a different key.
+    select *
+    into v_existing
+    from public.exam_versions
+    where institution_id = p_institution_id
+      and exam_id = p_exam_id
+      and version_code = upper(trim(p_version_code))
+    for update;
+
+    if found then
+        if v_existing.is_locked = true then
+            if v_existing.snapshot_hash = p_snapshot_hash then
+                return jsonb_build_object(
+                    'status', 'already_locked',
+                    'exam_version_id', v_existing.id,
+                    'version_code', v_existing.version_code,
+                    'question_count', v_order,
+                    'total_marks', v_existing.version_total_marks,
+                    'snapshot_hash', v_existing.snapshot_hash
+                );
+            end if;
+
+            select count(*)
+            into v_existing_count
+            from public.exam_version_questions
+            where institution_id = p_institution_id
+              and exam_id = p_exam_id
+              and exam_version_id = v_existing.id;
+
+            select count(*)
+            into v_matching_count
+            from jsonb_array_elements(p_questions) with ordinality as incoming(item, ordinal)
+            join public.exam_version_questions q
+              on q.institution_id = p_institution_id
+             and q.exam_id = p_exam_id
+             and q.exam_version_id = v_existing.id
+             and q.question_order = incoming.ordinal::integer
+             and q.section_type = upper(trim(coalesce(incoming.item->>'section_type', '')))
+             and q.mapped_correct_option = upper(trim(coalesce(incoming.item->>'mapped_correct_option', '')))
+             and q.marks = nullif(incoming.item->>'marks', '')::numeric
+             and q.option_label_style_snapshot = case
+                   when upper(trim(coalesce(incoming.item->>'section_type', ''))) = 'TRUE_FALSE'
+                     then 'ABCD'
+                   else upper(trim(coalesce(incoming.item->>'option_label_style_snapshot', '1234')))
+                 end;
+
+            if v_existing_count = v_order
+               and v_matching_count = v_order
+               and v_existing.version_total_marks = v_total then
+                update public.exam_versions
+                set snapshot_hash = p_snapshot_hash,
+                    updated_at = now()
+                where institution_id = p_institution_id
+                  and id = v_existing.id;
+
+                return jsonb_build_object(
+                    'status', 'already_locked',
+                    'exam_version_id', v_existing.id,
+                    'version_code', v_existing.version_code,
+                    'question_count', v_order,
+                    'total_marks', v_existing.version_total_marks,
+                    'snapshot_hash', p_snapshot_hash,
+                    'reconciled_existing_snapshot', true
+                );
+            end if;
+
+            raise exception 'LOCKED_VERSION_IMMUTABLE: version % has a different question order, answer key or marks.',
+                upper(trim(p_version_code)) using errcode = 'check_violation';
+        end if;
+        raise exception 'UNLOCKED_VERSION_CONFLICT: contact administrator before replacing an incomplete version.';
     end if;
 
     insert into public.exam_versions (
