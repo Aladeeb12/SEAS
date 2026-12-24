@@ -69,7 +69,10 @@ class DriftSubmissionRepository implements SubmissionRepository {
 
       // A re-scan must never silently erase a teacher's explicit correction.
       // Carry a manual answer forward only while the question definition is unchanged.
-      final previousManualGrades = existing == null || !existing.isManualOverride
+      final requestedVersion = (gradingResult.resolvedVersionCode ?? 'A').trim().toUpperCase();
+      final previousManualGrades = existing == null ||
+              !existing.isManualOverride ||
+              existing.versionCode.trim().toUpperCase() != requestedVersion
           ? const <int, OmrQuestionGrade>{}
           : <int, OmrQuestionGrade>{
               for (final grade in SubmissionEntity.decodeReadAnswersJson(existing.readAnswersJson))
