@@ -16,6 +16,17 @@ import {
 } from "../_shared/supabase_auth.ts";
 
 const UNIFORM_FAIL_MSG = "INVALID_ACTIVATION_CREDENTIALS: Unable to verify activation details.";
+
+function normalizePhoneForAuth(raw: string): string | null {
+  const trimmed = raw.trim();
+  const digits = trimmed.replace(/\\D/g, "");
+  if (trimmed.startsWith("+") && digits.length >= 9) return `+${digits}`;
+  if (digits.startsWith("00") && digits.length >= 11) return `+${digits.slice(2)}`;
+  if (digits.startsWith("967") && digits.length === 12) return `+${digits}`;
+  if (digits.length === 10 && digits.startsWith("07")) return `+967${digits.slice(1)}`;
+  if (digits.length === 9 && digits.startsWith("7")) return `+967${digits}`;
+  return null;
+}
 const ALLOWED_INSTITUTION_ROLES = new Set([
   "institution_admin",
   "academic_manager",
@@ -40,6 +51,7 @@ Deno.serve(async (req: Request) => {
     const identifier = String(body.academic_or_seating_number ?? body.email ?? "").trim();
     const activationCode = String(body.activation_code ?? "").trim().toUpperCase();
     const newPassword = String(body.new_password ?? "");
+    const guardianPhoneInput = String(body.guardian_phone ?? "").trim();
     const fullNameInput = String(body.full_name ?? "").trim();
 
     if (!instCode || !identifier || !activationCode || newPassword.length < 8) {
@@ -60,7 +72,7 @@ Deno.serve(async (req: Request) => {
     const { data: tokenRow } = await adminClient
       .from("account_activation_tokens")
       .select(
-        "id, user_id, invitation_type, target_role, student_id, teacher_profile_id, invite_email, invite_phone, expires_at, consumed_at, revoked_at",
+        "id, user_id, invitation_type, target_role, student_id, guardian_id, teacher_profile_id, invite_email, invite_phone, expires_at, consumed_at, revoked_at",
       )
       .eq("institution_id", inst.id)
       .eq("token_hash", tokenHash)
@@ -76,7 +88,8 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
     }
 
-    // Verify identity binding depending on token type
+    // Verify student binding and keep the student row for Guardian relationship checks.
+    let linkedStudent: { id: string; academic_number: string; seating_number: string | null } | null = null;
     if (tokenRow.student_id) {
       const { data: stu } = await adminClient
         .from("students")
@@ -88,6 +101,11 @@ Deno.serve(async (req: Request) => {
       if (!stu || (stu.academic_number !== identifier && stu.seating_number !== identifier)) {
         return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
+      linkedStudent = {
+        id: String(stu.id),
+        academic_number: String(stu.academic_number),
+        seating_number: stu.seating_number == null ? null : String(stu.seating_number),
+      };
     } else if (tokenRow.invitation_type === "invitation") {
       const normalizedId = identifier.toLowerCase();
       const emailMatch = tokenRow.invite_email && String(tokenRow.invite_email).toLowerCase() === normalizedId;
@@ -95,6 +113,60 @@ Deno.serve(async (req: Request) => {
       if ((tokenRow.invite_email || tokenRow.invite_phone) && !emailMatch && !phoneMatch) {
         return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
+    }
+
+    // Guardian activation must match both the school's stored phone AND the
+    // actual student_guardians relationship; a student number alone is not enough.
+    let guardianRecord: { id: string; user_id: string | null; full_name: string; phone: string; is_active: boolean } | null = null;
+    let guardianPhoneForAuth: string | null = null;
+    if (String(tokenRow.target_role) === "guardian") {
+      if (!tokenRow.guardian_id || !linkedStudent || guardianPhoneInput.length === 0) {
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+      }
+
+      const { data: guardian } = await adminClient
+        .from("guardians")
+        .select("id, user_id, full_name, phone, is_active")
+        .eq("institution_id", inst.id)
+        .eq("id", tokenRow.guardian_id)
+        .is("deleted_at", null)
+        .maybeSingle();
+
+      const { data: studentGuardian } = await adminClient
+        .from("student_guardians")
+        .select("id")
+        .eq("institution_id", inst.id)
+        .eq("student_id", linkedStudent.id)
+        .eq("guardian_id", tokenRow.guardian_id)
+        .eq("can_view_results", true)
+        .is("deleted_at", null)
+        .maybeSingle();
+
+      const storedDigits = String(guardian?.phone ?? "").replace(/\\D/g, "");
+      const enteredDigits = guardianPhoneInput.replace(/\\D/g, "");
+      if (
+        !guardian ||
+        !guardian.is_active ||
+        !studentGuardian ||
+        storedDigits.length < 9 ||
+        enteredDigits.length < 9 ||
+        storedDigits.slice(-9) !== enteredDigits.slice(-9)
+      ) {
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+      }
+
+      if (guardian.user_id && tokenRow.user_id && String(guardian.user_id) !== String(tokenRow.user_id)) {
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+      }
+      guardianRecord = {
+        id: String(guardian.id),
+        user_id: guardian.user_id == null ? null : String(guardian.user_id),
+        full_name: String(guardian.full_name),
+        phone: String(guardian.phone),
+        is_active: Boolean(guardian.is_active),
+      };
+      guardianPhoneForAuth = normalizePhoneForAuth(guardianRecord.phone);
+      if (!guardianPhoneForAuth) return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
     }
 
     // Atomically consume single-use token BEFORE mutating credentials
@@ -113,16 +185,64 @@ Deno.serve(async (req: Request) => {
     let resolvedUserId: string | null = tokenRow.user_id ? String(tokenRow.user_id) : null;
 
     if (resolvedUserId) {
-      // Pre-provisioned account activation (Student / Guardian / Pre-created staff)
-      const { error: pwErr } = await adminClient.auth.admin.updateUserById(resolvedUserId, {
-        password: newPassword,
-      });
+      // Pre-provisioned account activation (Student / Guardian / Pre-created staff).
+      const authUpdate: Record<string, unknown> = { password: newPassword };
+      if (guardianPhoneForAuth) {
+        authUpdate.phone = guardianPhoneForAuth;
+        authUpdate.phone_confirm = true;
+      }
+      const { error: pwErr } = await adminClient.auth.admin.updateUserById(resolvedUserId, authUpdate);
       if (pwErr) {
         return jsonResponse({ error: "PASSWORD_UPDATE_FAILED: Please contact school administration." }, 500);
       }
-      await adminClient.from("users").update({ must_change_password: false }).eq("id", resolvedUserId);
+      const profileUpdate: Record<string, unknown> = { must_change_password: false };
+      if (guardianPhoneForAuth) profileUpdate.phone = guardianPhoneForAuth;
+      await adminClient.from("users").update(profileUpdate).eq("id", resolvedUserId);
+      if (guardianRecord) {
+        await adminClient.from("guardians").update({ user_id: resolvedUserId }).eq("id", guardianRecord.id).eq("institution_id", inst.id);
+      }
+    } else if (String(tokenRow.target_role) === "guardian" && guardianRecord && guardianPhoneForAuth) {
+      // Guardian can create their own Auth account by the phone verified above;
+      // no school-wide shared/default password is issued.
+      const { data: createdAuth, error: createAuthErr } = await adminClient.auth.admin.createUser({
+        phone: guardianPhoneForAuth,
+        phone_confirm: true,
+        password: newPassword,
+        user_metadata: { full_name: guardianRecord.full_name },
+      });
+      if (createAuthErr || !createdAuth?.user?.id) {
+        return jsonResponse({ error: "ACCOUNT_PROVISION_FAILED: Unable to create guardian account." }, 500);
+      }
+      resolvedUserId = createdAuth.user.id;
+
+      const { error: profileErr } = await adminClient.from("users").insert({
+        id: resolvedUserId,
+        institution_id: inst.id,
+        user_scope: "institution",
+        full_name: guardianRecord.full_name,
+        email_or_username: guardianPhoneForAuth,
+        phone: guardianPhoneForAuth,
+        role: "guardian",
+        is_active: true,
+        must_change_password: false,
+      });
+      if (profileErr) {
+        await adminClient.auth.admin.deleteUser(resolvedUserId);
+        return jsonResponse({ error: "ACCOUNT_PROVISION_FAILED: Unable to create guardian profile." }, 500);
+      }
+
+      const { error: guardianLinkErr } = await adminClient
+        .from("guardians")
+        .update({ user_id: resolvedUserId })
+        .eq("id", guardianRecord.id)
+        .eq("institution_id", inst.id)
+        .is("user_id", null);
+      if (guardianLinkErr) {
+        await adminClient.auth.admin.deleteUser(resolvedUserId);
+        return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to link guardian account." }, 500);
+      }
     } else {
-      // Teacher / Staff invitation acceptance: create or reuse auth account by email
+      // Teacher / Staff invitation acceptance: create or reuse auth account by email.
       const inviteEmail = String(tokenRow.invite_email ?? identifier).trim().toLowerCase();
       const { data: existingProfile } = await adminClient
         .from("users")
@@ -230,6 +350,7 @@ Deno.serve(async (req: Request) => {
         invitation_type: tokenRow.invitation_type,
         target_role: tokenRow.target_role,
         teacher_profile_id: tokenRow.teacher_profile_id ?? null,
+        guardian_id: tokenRow.guardian_id ?? null,
       },
     });
 

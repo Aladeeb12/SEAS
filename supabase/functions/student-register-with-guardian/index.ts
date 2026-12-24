@@ -126,8 +126,9 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 3. Optional Single-Use Activation Token (SHA-256 hash stored; plaintext returned ONCE)
+    // 3. Optional single-use student activation token.
     let activationCodeOnce: string | null = null;
+    let guardianActivationCodeOnce: string | null = null;
     if (body.issue_activation_code === true && student.user_id) {
       const rand = crypto.getRandomValues(new Uint8Array(6));
       activationCodeOnce = Array.from(rand)
@@ -147,6 +148,54 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // 4. Optional Guardian Activation: bind the token to this exact student,
+    // guardian record, and the phone already stored by the institution.
+    if (body.issue_guardian_activation_code === true && guardianId) {
+      const { data: guardian, error: guardianErr } = await adminClient
+        .from("guardians")
+        .select("id, user_id, full_name, phone, is_active")
+        .eq("institution_id", institutionId)
+        .eq("id", guardianId)
+        .is("deleted_at", null)
+        .maybeSingle();
+
+      if (guardianErr || !guardian || !guardian.is_active || !String(guardian.phone ?? "").trim()) {
+        return jsonResponse({ error: "GUARDIAN_ACTIVATION_REQUIRES_ACTIVE_GUARDIAN_PHONE" }, 400);
+      }
+
+      // Revoke previous unused codes for the same guardian/student pair.
+      await adminClient
+        .from("account_activation_tokens")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("institution_id", institutionId)
+        .eq("guardian_id", guardianId)
+        .eq("student_id", student.id)
+        .is("consumed_at", null)
+        .is("revoked_at", null);
+
+      const guardianRand = crypto.getRandomValues(new Uint8Array(6));
+      guardianActivationCodeOnce = Array.from(guardianRand)
+        .map((b) => (b % 36).toString(36).toUpperCase())
+        .join("");
+      const guardianTokenHash = await sha256Hex(`${institutionId}:${guardianActivationCodeOnce}`);
+      const guardianExpiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+
+      const { error: guardianTokenErr } = await adminClient.from("account_activation_tokens").insert({
+        institution_id: institutionId,
+        user_id: guardian.user_id ?? null,
+        target_role: "guardian",
+        student_id: student.id,
+        guardian_id: guardianId,
+        invite_phone: String(guardian.phone).trim(),
+        token_hash: guardianTokenHash,
+        expires_at: guardianExpiresAt,
+        created_by: ctx.userId,
+      });
+      if (guardianTokenErr) {
+        return jsonResponse({ error: "GUARDIAN_ACTIVATION_TOKEN_ISSUE_FAILED" }, 500);
+      }
+    }
+
     await appendAuditLog(adminClient, {
       institutionId,
       actorUserId: ctx.userId,
@@ -158,6 +207,7 @@ Deno.serve(async (req: Request) => {
         academic_number: academicNumber,
         guardian_id: guardianId,
         guardian_reused: guardianReused,
+        guardian_activation_issued: guardianActivationCodeOnce !== null,
       },
     });
 
@@ -167,6 +217,7 @@ Deno.serve(async (req: Request) => {
         guardian_id: guardianId,
         guardian_reused: guardianReused,
         activation_code_once: activationCodeOnce,
+        guardian_activation_code_once: guardianActivationCodeOnce,
       },
       201,
     );
