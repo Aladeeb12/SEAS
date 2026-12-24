@@ -522,6 +522,7 @@ declare
     v_approval text;
     v_review_reason text;
     v_conflict_id uuid;
+    v_answer_rows jsonb := '[]'::jsonb;
 begin
     if p_institution_id is null or p_sheet_id is null or p_assignment_id is null or p_actor_id is null then
         raise exception 'INVALID_SCAN_IDENTITY';
@@ -753,19 +754,20 @@ begin
         end if;
 
         v_score := v_score + v_awarded;
-        insert into public.omr_answers (
-            institution_id, answer_sheet_id, question_order,
-            detected_option, expected_option, fill_ratio, confidence,
-            mark_status, is_correct, awarded_marks,
-            reviewed_by, reviewed_at
-        )
-        values (
-            p_institution_id, p_sheet_id, v_order,
-            v_detected, v_question.mapped_correct_option, v_max_fill, p_confidence_score,
-            v_status, v_is_correct, v_awarded,
-            case when v_status = 'manual_override' then p_actor_id else null end,
-            case when v_status = 'manual_override' then now() else null end
-        );
+        -- Stage question rows until the parent answer_sheets row exists.
+        -- omr_answers.answer_sheet_id is a foreign key to answer_sheets(id).
+        v_answer_rows := v_answer_rows || jsonb_build_array(jsonb_build_object(
+            'question_order', v_order,
+            'detected_option', v_detected,
+            'expected_option', v_question.mapped_correct_option,
+            'fill_ratio', v_max_fill,
+            'confidence', p_confidence_score,
+            'mark_status', v_status,
+            'is_correct', v_is_correct,
+            'awarded_marks', v_awarded,
+            'reviewed_by', case when v_status = 'manual_override' then p_actor_id else null end,
+            'reviewed_at', case when v_status = 'manual_override' then now() else null end
+        ));
     end loop;
 
     if v_received_count <> v_expected_count then
@@ -804,6 +806,28 @@ begin
         v_exam_version.version_total_marks, p_confidence_score, v_blank, v_double,
         v_approval, v_review_reason, p_annotated_image_path
     );
+
+    -- Insert child answers only after the parent sheet has been created.
+    insert into public.omr_answers (
+        institution_id, answer_sheet_id, question_order,
+        detected_option, expected_option, fill_ratio, confidence,
+        mark_status, is_correct, awarded_marks,
+        reviewed_by, reviewed_at
+    )
+    select
+        p_institution_id,
+        p_sheet_id,
+        (a.value->>'question_order')::integer,
+        a.value->>'detected_option',
+        a.value->>'expected_option',
+        (a.value->>'fill_ratio')::numeric,
+        (a.value->>'confidence')::numeric,
+        a.value->>'mark_status',
+        (a.value->>'is_correct')::boolean,
+        (a.value->>'awarded_marks')::numeric,
+        nullif(a.value->>'reviewed_by', '')::uuid,
+        nullif(a.value->>'reviewed_at', '')::timestamptz
+    from jsonb_array_elements(v_answer_rows) as a(value);
 
     update public.assignment_tokens
     set token_state = 'consumed',
