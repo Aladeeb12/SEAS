@@ -539,6 +539,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           syncStatus: const Value(SyncStateValues.pending),
         ),
       );
+      final approvedSession = await (_db.select(_db.attendanceSessions)
+            ..where((t) => t.id.equals(sessionId)))
+          .getSingle();
+      await _enqueueAttendanceSession(approvedSession);
 
       await (_db.update(_db.attendanceEntries)..where((t) => t.sessionId.equals(sessionId))).write(
         AttendanceEntriesCompanion(
@@ -547,6 +551,18 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           syncStatus: const Value(SyncStateValues.pending),
         ),
       );
+      final approvedEntries = await (_db.select(_db.attendanceEntries)
+            ..where((t) => t.sessionId.equals(sessionId)))
+          .get();
+      for (final entry in approvedEntries) {
+        await _enqueueAttendanceEntry(
+          entry,
+          approvedSession,
+          modifiedBy: approvedBy,
+          approvedBy: approvedBy,
+          approvedAt: now,
+        );
+      }
 
       final absentRows = await (_db.select(_db.attendanceEntries)
             ..where((t) => t.sessionId.equals(sessionId) & t.status.equals('absent')))
@@ -556,7 +572,24 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       for (final row in absentRows) {
         if (sess.attendanceMode == 'daily') {
           // Propagate approved daily absence to same-day lesson attendance rows
-          await (_db.update(_db.attendanceEntries)
+          final inheritedQuery = _db.update(_db.attendanceEntries)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(sess.institutionId) &
+                  t.studentId.equals(row.studentId) &
+                  t.attendanceMode.equals('lesson') &
+                  t.attendanceDateIso.equals(sess.attendanceDateIso) &
+                  t.reason.isNull(),
+            );
+          await inheritedQuery.write(
+            AttendanceEntriesCompanion(
+              status: const Value('absent'),
+              inheritedFromDaily: const Value(true),
+              updatedAt: Value(now),
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+          final inheritedRows = await (_db.select(_db.attendanceEntries)
                 ..where(
                   (t) =>
                       t.institutionId.equals(sess.institutionId) &
@@ -565,13 +598,19 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
                       t.attendanceDateIso.equals(sess.attendanceDateIso) &
                       t.reason.isNull(),
                 ))
-              .write(
-            AttendanceEntriesCompanion(
-              status: const Value('absent'),
-              inheritedFromDaily: const Value(true),
-              updatedAt: Value(now),
-            ),
-          );
+              .get();
+          for (final inheritedRow in inheritedRows) {
+            final inheritedSession = await (_db.select(_db.attendanceSessions)
+                  ..where((t) => t.id.equals(inheritedRow.sessionId)))
+                .getSingleOrNull();
+            if (inheritedSession != null) {
+              await _enqueueAttendanceEntry(
+                inheritedRow,
+                inheritedSession,
+                modifiedBy: approvedBy,
+              );
+            }
+          }
         }
 
         final st = await (_db.select(_db.students)..where((t) => t.id.equals(row.studentId)))
@@ -609,20 +648,44 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
                 ))
               .getSingleOrNull();
           if (dup != null) continue;
+          final notificationId = _uuid.v4();
+          final notificationTitle =
+              sess.attendanceMode == 'daily' ? 'إشعار غياب يومي معتمد' : 'إشعار غياب عن حصة';
+          final notificationBody =
+              'تم اعتماد غياب الطالب $studentName بتاريخ ${sess.attendanceDateIso}.';
           await _db.into(_db.appNotifications).insert(
                 AppNotificationsCompanion.insert(
-                  id: _uuid.v4(),
+                  id: notificationId,
                   institutionId: sess.institutionId,
                   userId: uid,
                   studentId: Value(row.studentId),
                   eventType: 'attendance_absent_${sess.attendanceMode}',
-                  title: sess.attendanceMode == 'daily' ? 'إشعار غياب يومي معتمد' : 'إشعار غياب عن حصة',
-                  body: 'تم اعتماد غياب الطالب $studentName بتاريخ ${sess.attendanceDateIso}.',
+                  title: notificationTitle,
+                  body: notificationBody,
                   deepLinkRoute: const Value('/portal/attendance'),
                   dedupKey: Value(dedupKey),
                   createdAt: now,
                 ),
               );
+          await _db.enqueueOutboxChange(
+            entityType: 'notifications',
+            entityId: notificationId,
+            operation: 'UPSERT',
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': notificationId,
+              'institution_id': sess.institutionId,
+              'user_id': uid,
+              'student_id': row.studentId,
+              'event_type': 'attendance_absent_${sess.attendanceMode}',
+              'title': notificationTitle,
+              'body': notificationBody,
+              'deep_link_route': '/portal/attendance',
+              'dedup_key': dedupKey,
+              'is_read': false,
+              'created_at': now.toIso8601String(),
+            },
+          );
           notified++;
         }
       }
@@ -1546,6 +1609,88 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         roomName: r.roomName,
         isActive: r.isActive,
       );
+
+  Future<void> _enqueueAttendanceSession(AttendanceSessionRow row) {
+    return _db.enqueueOutboxChange(
+      entityType: 'attendance_sessions',
+      entityId: row.id,
+      operation: 'UPSERT',
+      timestampUtc: row.updatedAt.toUtc(),
+      supabasePayload: <String, dynamic>{
+        'id': row.id,
+        'institution_id': row.institutionId,
+        'academic_year_id': row.academicYearId,
+        'academic_unit_id': row.academicUnitId,
+        'attendance_mode': row.attendanceMode,
+        'timetable_slot_id': row.timetableSlotId,
+        'subject_id': row.subjectId,
+        'teacher_id': row.teacherId,
+        'attendance_date': row.attendanceDateIso,
+        'approval_status': row.approvalStatus,
+        'recorded_by': row.recordedBy,
+        'approved_by': row.approvedBy,
+        'approved_at': row.approvedAt?.toUtc().toIso8601String(),
+        'notes': row.notes,
+        'created_at': row.createdAt.toUtc().toIso8601String(),
+        'updated_at': row.updatedAt.toUtc().toIso8601String(),
+      },
+    );
+  }
+
+  Future<void> _enqueueAttendanceEntry(
+    AttendanceEntryRow row,
+    AttendanceSessionRow session, {
+    String? modifiedBy,
+    String? approvedBy,
+    DateTime? approvedAt,
+  }) {
+    final isLesson = row.attendanceMode == 'lesson';
+    if (isLesson &&
+        (row.timetableSlotId ?? session.timetableSlotId) == null) {
+      throw StateError('LESSON_ATTENDANCE_MISSING_SLOT: ${row.id}');
+    }
+    if (isLesson && (session.subjectId == null || session.teacherId == null)) {
+      throw StateError('LESSON_ATTENDANCE_MISSING_TEACHER_OR_SUBJECT: ${row.id}');
+    }
+
+    final entityType = isLesson ? 'lesson_attendance' : 'daily_attendance';
+    final payload = <String, dynamic>{
+      'id': row.id,
+      'institution_id': row.institutionId,
+      'session_id': row.sessionId,
+      'student_id': row.studentId,
+      'academic_unit_id': row.academicUnitId,
+      'attendance_date': row.attendanceDateIso,
+      'status': row.status,
+      'recorded_by': row.recordedBy,
+      'modified_by': modifiedBy,
+      'approval_status': row.approvalStatus,
+      'approved_by': approvedBy ?? session.approvedBy,
+      'approved_at': (approvedAt ?? session.approvedAt)?.toUtc().toIso8601String(),
+      'created_at': row.createdAt.toUtc().toIso8601String(),
+      'updated_at': row.updatedAt.toUtc().toIso8601String(),
+    };
+
+    if (isLesson) {
+      payload.addAll({
+        'timetable_slot_id': row.timetableSlotId ?? session.timetableSlotId,
+        'subject_id': session.subjectId,
+        'teacher_id': session.teacherId,
+        'inherited_from_daily': row.inheritedFromDaily,
+        'override_reason': row.reason,
+      });
+    } else {
+      payload['reason'] = row.reason;
+    }
+
+    return _db.enqueueOutboxChange(
+      entityType: entityType,
+      entityId: row.id,
+      operation: 'UPSERT',
+      timestampUtc: row.updatedAt.toUtc(),
+      supabasePayload: payload,
+    );
+  }
 
   AttendanceSessionEntity _mapSession(AttendanceSessionRow r) => AttendanceSessionEntity(
         id: r.id,
