@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'package:excel_plus/excel_plus.dart';
+import 'package:excel_community/excel.dart';
 
 import '../../domain/entities/exam_analytics.dart';
 
@@ -155,8 +155,14 @@ final class OfflineXlsxGradebookExporter {
   }
 
   /// Reads XLSX/XLS workbooks without blocking the UI and maps Arabic/English headers.
-  static Future<List<ImportedStudentRow>> parseStudentsSpreadsheet(Uint8List bytes) async {
-    final workbook = await Excel.decodeBytesAsync(bytes);
+  static Future<List<ImportedStudentRow>> parseStudentsSpreadsheet(Uint8List bytes) {
+    // Decode and map rows inside a worker isolate; only plain parsed values
+    // return to the UI isolate.
+    return Isolate.run(() => _parseStudentsSpreadsheetSync(bytes));
+  }
+
+  static List<ImportedStudentRow> _parseStudentsSpreadsheetSync(Uint8List bytes) {
+    final workbook = Excel.decodeBytes(bytes);
     if (workbook.tables.isEmpty) return const <ImportedStudentRow>[];
 
     final sheetName = workbook.tables.keys.first;

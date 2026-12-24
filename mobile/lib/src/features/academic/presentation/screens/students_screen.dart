@@ -577,7 +577,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     final s = SeasStrings.of(context);
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['xlsx', 'xls', 'csv', 'txt'],
+      allowedExtensions: const ['xlsx', 'csv', 'txt'],
       withData: true,
     );
     if (picked == null || picked.files.isEmpty) return;
