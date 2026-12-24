@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -1106,7 +1107,7 @@ void main() {
           'id': id,
           'institution_id': inst.id,
           'academic_unit_id': null,
-          'academic_number': 'K' + (i + 1).toString().padLeft(6, '0'),
+          'academic_number': 'K${(i + 1).toString().padLeft(6, '0')}',
           'full_name': 'طالب اختبار $i',
           'class_section': null,
           'guardian_phone': null,
@@ -1124,14 +1125,14 @@ void main() {
         if (req.method == 'GET' && req.url.path == '/rest/v1/students') {
           studentPageCalls++;
           expect(req.url.queryParameters['order'], 'updated_at.asc,id.asc');
-          expect(req.url.queryParameters['institution_id'], 'eq.' + inst.id);
+          expect(req.url.queryParameters['institution_id'], 'eq.${inst.id}');
           final after = req.url.queryParameters['or'];
           if (after == null) {
             expect(req.url.queryParameters['updated_at'], 'gt.1970-01-01T00:00:00.000Z');
             return http.Response(jsonEncode(remoteStudents.take(200).toList()), 200);
           }
-          expect(after, contains('updated_at.eq.' + timestampIso));
-          expect(after, contains('id.gt.' + (remoteStudents[199]['id'] as String)));
+          expect(after, contains('updated_at.eq.$timestampIso'));
+          expect(after, contains('id.gt.${remoteStudents[199]['id']}'));
           return http.Response(jsonEncode(remoteStudents.skip(200).toList()), 200);
         }
         if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
