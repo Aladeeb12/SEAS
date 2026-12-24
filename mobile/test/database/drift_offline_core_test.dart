@@ -168,6 +168,26 @@ void main() {
       expect(overridden.doubleMarkCount, 0);
       expect(overridden.requiresReview, isFalse);
       expect(overridden.isManualOverride, isTrue);
+
+      // A later re-scan of the same student/exam must preserve the teacher's explicit Q20 correction.
+      final rescanned = await submissionRepo.saveGradingResult(
+        institutionId: inst.id,
+        examId: exam.id,
+        studentId: student.id,
+        gradingResult: graded,
+        localSheetImagePath: '/tmp/audit_240918_rescan.jpg',
+        devicePlatform: 'windows',
+      );
+      expect(rescanned.id, saved.id);
+      expect(rescanned.finalScore, 40.0);
+      expect(rescanned.correctCount, 20);
+      expect(rescanned.doubleMarkCount, 0);
+      expect(rescanned.requiresReview, isFalse);
+      expect(rescanned.isManualOverride, isTrue);
+      expect(
+        rescanned.questionGrades.singleWhere((g) => g.questionNumber == 20).flag,
+        OmrAnswerFlag.manualOverride,
+      );
     });
 
     test('persists and advances UTC incremental sync cursors cleanly', () async {
