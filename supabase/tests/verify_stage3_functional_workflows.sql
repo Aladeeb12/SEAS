@@ -129,9 +129,9 @@ begin
         v_class_1, v_subj_1, v_tp_1, 'Midterm Math Group', 'October 2026'
     );
 
-    insert into public.questions (id, institution_id, question_bank_id, question_group_id, subject_id, author_teacher_id, question_type, question_text, correct_answer, max_marks, approval_status) values
-        (v_q1, v_inst_a, v_qb_1, v_qg_1, v_subj_1, v_teacher_u, 'MCQ', 'Original Q1: 3 + 3 = ?', '2', 5.0, 'approved'),
-        (v_q2, v_inst_a, v_qb_1, v_qg_1, v_subj_1, v_teacher_u, 'TRUE_FALSE', 'Original Q2: 10 > 5', 'T', 5.0, 'approved');
+    insert into public.questions (id, institution_id, question_bank_id, question_group_id, subject_id, author_teacher_id, question_type, question_text, option_label_style, correct_answer, max_marks, approval_status) values
+        (v_q1, v_inst_a, v_qb_1, v_qg_1, v_subj_1, v_teacher_u, 'MCQ', 'Original Q1: 3 + 3 = ?', '1234', '2', 5.0, 'approved'),
+        (v_q2, v_inst_a, v_qb_1, v_qg_1, v_subj_1, v_teacher_u, 'TRUE_FALSE', 'Original Q2: 10 > 5', 'ABCD', 'T', 5.0, 'approved');
 
     insert into public.questions (id, institution_id, question_bank_id, subject_id, author_teacher_id, question_type, question_text, max_marks, approval_status)
     values (v_q_essay, v_inst_a, v_qb_1, v_subj_1, v_teacher_u, 'ESSAY', 'Essay not allowed in OMR version', 10.0, 'draft');
@@ -271,6 +271,34 @@ begin
         raise exception 'S3_04f FAILED: official aggregate was not recomputed after correction (got %).', v_bal;
     end if;
     reset role;
+
+    if has_function_privilege(
+        'authenticated',
+        'public.omr_resolve_answer_sheet_review_server(uuid, uuid, uuid, text, jsonb)',
+        'EXECUTE'
+    ) or has_function_privilege(
+        'authenticated',
+        'public.omr_approve_answer_sheet_server(uuid, uuid, uuid, text)',
+        'EXECUTE'
+    ) or has_function_privilege(
+        'authenticated',
+        'public.omr_publish_exam_results_server(uuid, uuid, uuid, text)',
+        'EXECUTE'
+    ) or has_function_privilege(
+        'authenticated',
+        'public.omr_correct_approved_answer_sheet_server(uuid, uuid, uuid, numeric, text)',
+        'EXECUTE'
+    ) then
+        raise exception 'S3_04g FAILED: authenticated must not be able to execute service-role-only OMR RPCs.';
+    end if;
+
+    if not has_function_privilege(
+        'service_role',
+        'public.omr_resolve_answer_sheet_review_server(uuid, uuid, uuid, text, jsonb)',
+        'EXECUTE'
+    ) then
+        raise exception 'S3_04h FAILED: service_role must be able to execute the OMR review RPC.';
+    end if;
 
     perform set_config('request.jwt.claim.sub', v_student_u::text, true);
     perform set_config('request.jwt.claims', json_build_object('sub', v_student_u::text, 'role', 'authenticated')::text, true);
