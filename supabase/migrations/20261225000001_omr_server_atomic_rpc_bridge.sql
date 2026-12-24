@@ -181,8 +181,10 @@ begin
             using errcode = 'check_violation';
     end if;
 
-    if v_weak_mark_count > 0 then
-        raise exception 'UNRESOLVED_WEAK_MARKS_REMAIN: resolve every weak mark before completing review.'
+    if v_blank_count > 0 or v_double_mark_count > 0 or v_weak_mark_count > 0 then
+        raise exception
+            'UNRESOLVED_OMR_ANOMALIES_REMAIN: blanks %, double marks %, weak marks % must all be resolved before completing review.',
+            v_blank_count, v_double_mark_count, v_weak_mark_count
             using errcode = 'check_violation';
     end if;
 

@@ -332,6 +332,31 @@ begin
         raise exception 'S3_04S6 FAILED: raw secure QR token was stored instead of its SHA-256 digest.';
     end if;
 
+    -- An incomplete review that leaves the blank mark unresolved must fail server-side.
+    v_blocked := false;
+    begin
+        perform public.omr_resolve_answer_sheet_review_server(
+            v_inst_a,
+            v_secure_sheet,
+            v_approver,
+            'Incomplete review must not pass',
+            jsonb_build_array(
+                jsonb_build_object(
+                    'question_order', 2,
+                    'detected_option', 'T',
+                    'mark_status', 'valid',
+                    'fill_ratio', 0.95,
+                    'confidence', 1.00
+                )
+            )
+        );
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'S3_04S7 FAILED: server marked a sheet reviewed while a blank question remained unresolved.';
+    end if;
+
     v_res := public.omr_resolve_answer_sheet_review_server(
         v_inst_a,
         v_secure_sheet,
