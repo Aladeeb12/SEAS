@@ -19,7 +19,7 @@ const UNIFORM_FAIL_MSG = "INVALID_ACTIVATION_CREDENTIALS: Unable to verify activ
 
 function normalizePhoneForAuth(raw: string): string | null {
   const trimmed = raw.trim();
-  const digits = trimmed.replace(/\\D/g, "");
+  const digits = trimmed.replace(/\D/g, "");
   if (trimmed.startsWith("+") && digits.length >= 9) return `+${digits}`;
   if (digits.startsWith("00") && digits.length >= 11) return `+${digits.slice(2)}`;
   if (digits.startsWith("967") && digits.length === 12) return `+${digits}`;
@@ -142,8 +142,8 @@ Deno.serve(async (req: Request) => {
         .is("deleted_at", null)
         .maybeSingle();
 
-      const storedDigits = String(guardian?.phone ?? "").replace(/\\D/g, "");
-      const enteredDigits = guardianPhoneInput.replace(/\\D/g, "");
+      const storedDigits = String(guardian?.phone ?? "").replace(/\D/g, "");
+      const enteredDigits = guardianPhoneInput.replace(/\D/g, "");
       if (
         !guardian ||
         !guardian.is_active ||
@@ -182,7 +182,9 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
     }
 
-    let resolvedUserId: string | null = tokenRow.user_id ? String(tokenRow.user_id) : null;
+    let resolvedUserId: string | null = tokenRow.user_id
+      ? String(tokenRow.user_id)
+      : (guardianRecord?.user_id ?? null);
 
     if (resolvedUserId) {
       // Pre-provisioned account activation (Student / Guardian / Pre-created staff).
@@ -240,6 +242,46 @@ Deno.serve(async (req: Request) => {
       if (guardianLinkErr) {
         await adminClient.auth.admin.deleteUser(resolvedUserId);
         return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to link guardian account." }, 500);
+      }
+
+      const { error: membershipErr } = await adminClient.from("institution_memberships").upsert(
+        {
+          user_id: resolvedUserId,
+          institution_id: inst.id,
+          membership_status: "active",
+          is_default: true,
+        },
+        { onConflict: "user_id,institution_id" },
+      );
+      if (membershipErr) {
+        await adminClient.auth.admin.deleteUser(resolvedUserId);
+        return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to activate guardian membership." }, 500);
+      }
+
+      const { data: guardianRole } = await adminClient
+        .from("user_roles")
+        .select("id, is_active")
+        .eq("user_id", resolvedUserId)
+        .eq("institution_id", inst.id)
+        .eq("role_scope", "institution")
+        .eq("role_code", "guardian")
+        .maybeSingle();
+      if (guardianRole?.id) {
+        if (!guardianRole.is_active) {
+          await adminClient.from("user_roles").update({ is_active: true }).eq("id", guardianRole.id);
+        }
+      } else {
+        const { error: guardianRoleErr } = await adminClient.from("user_roles").insert({
+          user_id: resolvedUserId,
+          role_code: "guardian",
+          role_scope: "institution",
+          institution_id: inst.id,
+          is_active: true,
+        });
+        if (guardianRoleErr) {
+          await adminClient.auth.admin.deleteUser(resolvedUserId);
+          return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to activate guardian role." }, 500);
+        }
       }
     } else {
       // Teacher / Staff invitation acceptance: create or reuse auth account by email.

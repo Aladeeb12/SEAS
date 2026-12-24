@@ -57,18 +57,32 @@ class SupabaseBackendAdapter
   // AuthGateway
   // --------------------------------------------------------------------------
 
+  String _normalizePhoneForAuth(String raw) {
+    final trimmed = raw.trim();
+    final digits = trimmed.replaceAll(RegExp(r'\D'), '');
+    if (trimmed.startsWith('+') && digits.length >= 9) return '+$digits';
+    if (digits.startsWith('00') && digits.length >= 11) return '+${digits.substring(2)}';
+    if (digits.startsWith('967') && digits.length == 12) return '+$digits';
+    if (digits.length == 10 && digits.startsWith('07')) return '+967${digits.substring(1)}';
+    if (digits.length == 9 && digits.startsWith('7')) return '+967$digits';
+    return trimmed;
+  }
+
   @override
   Future<CloudAuthTokens> signInWithEmailPassword({
     required String email,
     required String password,
   }) async {
+    final identifier = email.trim();
+    final isEmail = identifier.contains('@');
+    final authPhone = isEmail ? null : _normalizePhoneForAuth(identifier);
     final uri = Uri.parse('$_baseUrl/auth/v1/token?grant_type=password');
     final res = await _httpClient
         .post(
           uri,
           headers: _headers(),
           body: jsonEncode(<String, dynamic>{
-            if (email.trim().contains('@')) 'email': email.trim() else 'phone': email.trim(),
+            if (isEmail) 'email': identifier else 'phone': authPhone,
             'password': password,
           }),
         )
