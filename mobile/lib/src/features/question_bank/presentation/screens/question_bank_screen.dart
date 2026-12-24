@@ -437,7 +437,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم حفظ ${imported} سؤال في عملية واحدة داخل قاعدة البيانات ✓')),
+          SnackBar(content: Text('تم حفظ $imported سؤال في عملية واحدة داخل قاعدة البيانات ✓')),
         );
       }
     } catch (e) {
