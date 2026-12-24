@@ -129,6 +129,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
     final tokens = SeasTheme.tokensOf(context);
     final session = widget.session;
     final pendingCount = ref.watch(pendingSyncCountProvider).valueOrNull ?? 0;
+    // Keep the connectivity listener alive throughout the authenticated app session.
+    ref.watch(syncControllerProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
 
     return StreamBuilder<InstitutionEntity?>(
