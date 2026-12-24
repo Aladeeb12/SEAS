@@ -376,7 +376,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
   }) {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final cardWidth = screenWidth < 480
-        ? ((screenWidth - 56) / 2).clamp(142.0, 210.0)
+        ? ((screenWidth - 56) / 2).clamp(142.0, 210.0).toDouble()
         : 210.0;
     return SizedBox(
       width: cardWidth,
