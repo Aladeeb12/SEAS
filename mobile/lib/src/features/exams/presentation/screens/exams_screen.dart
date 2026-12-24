@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
@@ -12,10 +11,10 @@ import '../../../../core/utils/secure_assignment_qr.dart';
 import '../../../../database/app_database.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
-import '../../../auth/domain/entities/auth_session.dart';
-import '../../../academic/domain/entities/student_entity.dart';
-import '../../../omr_grading/presentation/providers/omr_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
+import '../../../academic/domain/entities/student_entity.dart';
+import '../../../auth/domain/entities/auth_session.dart';
+import '../../../omr_grading/presentation/providers/omr_providers.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/exam_entity.dart';

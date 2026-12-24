@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart' hide Column;
 import 'package:file_picker/file_picker.dart';
@@ -15,6 +14,7 @@ import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/secure_assignment_qr.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
+import '../../../../sync/presentation/sync_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../auth/domain/entities/auth_session.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
@@ -25,7 +25,6 @@ import '../../domain/entities/submission_entity.dart';
 import '../providers/omr_providers.dart';
 import 'secure_omr_camera_capture_screen.dart';
 import 'sheet_studio_and_omr_lab_screen.dart';
-import '../../../../sync/presentation/sync_providers.dart';
 
 /// Unified Offline-First OMR Grading Hub (Batch Desktop Scanner + Mobile Review + Manual Override).
 class GradingHubScreen extends ConsumerStatefulWidget {

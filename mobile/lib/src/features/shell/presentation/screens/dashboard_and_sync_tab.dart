@@ -302,7 +302,8 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                   ],
                 ),
                 const SizedBox(height: 4),
-                const SizedBox(height: 12),\n                if (widget.session.hasCloudToken) ...[
+                const SizedBox(height: 12),
+                if (widget.session.hasCloudToken) ...[
                   Row(
                     children: [
                       Expanded(
