@@ -5,10 +5,13 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
+import '../../../auth/domain/entities/auth_session.dart';
+import '../../../omr_grading/data/services/omr_server_workflow_client.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../domain/entities/institutional_entities.dart';
 import '../../domain/entities/student_entity.dart';
@@ -19,10 +22,12 @@ import 'student_360_screen.dart';
 /// - Tab 2: Guardians & Multi-Student Links (M:N relationships with per-link result/schedule/announcement permissions)
 class StudentsScreen extends ConsumerStatefulWidget {
   final String institutionId;
+  final AuthSession session;
 
   const StudentsScreen({
     super.key,
     required this.institutionId,
+    required this.session,
   });
 
   @override
@@ -294,7 +299,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
               TextField(
                 controller: phoneCtrl,
                 keyboardType: TextInputType.phone,
-                decoration: InputDecoration(labelText: s.t('رقم الجوال', 'Phone')),
+                decoration: InputDecoration(labelText: s.t('رقم جوال ولي الأمر *', 'Guardian Phone *')),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -309,7 +314,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
           TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
           FilledButton(
             onPressed: () async {
-              if (nameCtrl.text.trim().isEmpty) return;
+              if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(s.t('اسم ولي الأمر ورقم هاتفه مطلوبان.', 'Guardian name and phone are required.'))),
+                );
+                return;
+              }
               await ref.read(institutionalRepositoryProvider).upsertGuardian(
                     id: existing?.id,
                     institutionId: widget.institutionId,
@@ -328,6 +338,96 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     nameCtrl.dispose();
     phoneCtrl.dispose();
     emailCtrl.dispose();
+  }
+
+  Future<void> _issueGuardianActivation({
+    required GuardianEntity guardian,
+    required StudentEntity student,
+  }) async {
+    final s = SeasStrings.of(context);
+    if (!widget.session.hasCloudToken) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.t(
+          'يلزم الاتصال بخادم المدرسة لإصدار رمز التفعيل. يمكنك إعادة المحاولة عند عودة الاتصال.',
+          'Connect to the school server to issue an activation code. Retry when connected.',
+        ))),
+      );
+      return;
+    }
+    if ((guardian.phone ?? '').trim().isEmpty || !guardian.isActive) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.t(
+          'أضف رقم هاتف صحيحاً وفعّل سجل ولي الأمر أولاً.',
+          'Add a valid guardian phone and activate the guardian record first.',
+        ))),
+      );
+      return;
+    }
+    try {
+      final response = await ref.read(omrServerWorkflowClientProvider).invoke(
+        session: widget.session,
+        workflowName: 'guardian-issue-activation-code',
+        payload: <String, dynamic>{'guardian_id': guardian.id, 'student_id': student.id},
+      );
+      final code = (response['activation_code_once'] ?? '').toString();
+      final expiresAt = DateTime.tryParse((response['expires_at'] ?? '').toString())?.toLocal();
+      if (code.isEmpty) throw StateError('لم يُرجع الخادم رمز التفعيل.');
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.t('رمز تفعيل ولي الأمر', 'Guardian Activation Code')),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(s.t(
+                  'سلّم هذا الرمز لولي الأمر. لن يظهر مرة أخرى بعد إغلاق النافذة.',
+                  'Give this code to the guardian. It will not be shown again after closing this dialog.',
+                )),
+                const SizedBox(height: 16),
+                SelectableText(
+                  code,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, letterSpacing: 3),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  expiresAt == null
+                      ? s.t('صالح لمدة 72 ساعة.', 'Valid for 72 hours.')
+                      : s.t('ينتهي في: ${expiresAt.toString()}', 'Expires: ${expiresAt.toString()}'),
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(s.t('تم نسخ الرمز. احفظه قبل إغلاق التنبيه.', 'Code copied. Save it before dismissing the message.'))),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy),
+              label: Text(s.t('نسخ الرمز', 'Copy Code')),
+            ),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.t('تم', 'Done'))),
+          ],
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final message = error.toString().replaceFirst('Exception: ', '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.t('تعذر إصدار رمز التفعيل: $message', 'Could not issue activation code: $message'))),
+      );
+    }
   }
 
   Future<void> _showLinkStudentGuardianDialog({
@@ -956,14 +1056,23 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       runSpacing: 6,
                       children: [
                         for (final lk in links.where((l) => l.guardianId == g.id))
-                          InputChip(
-                            avatar: const Icon(Icons.school, size: 15),
-                            label: Text(
-                              '${studentById[lk.studentId]?.fullName ?? lk.studentId} (${lk.relationshipType})',
-                            ),
-                            onDeleted: () => unawaited(
-                              ref.read(institutionalRepositoryProvider).removeStudentGuardianLink(lk.id),
-                            ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InputChip(
+                                avatar: const Icon(Icons.school, size: 15),
+                                label: Text('${studentById[lk.studentId]?.fullName ?? lk.studentId} (${lk.relationshipType})'),
+                                onDeleted: () => unawaited(ref.read(institutionalRepositoryProvider).removeStudentGuardianLink(lk.id)),
+                              ),
+                              IconButton(
+                                tooltip: s.t('إصدار رمز تفعيل ولي الأمر لهذا الطالب', 'Issue guardian activation code for this student'),
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.key_outlined, size: 18),
+                                onPressed: lk.canViewResults && studentById[lk.studentId] != null && g.isActive
+                                    ? () => unawaited(_issueGuardianActivation(guardian: g, student: studentById[lk.studentId]!))
+                                    : null,
+                              ),
+                            ],
                           ),
                       ],
                     ),

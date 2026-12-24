@@ -167,7 +167,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               label: s.navStudents,
               icon: Icons.groups_outlined,
               selectedIcon: Icons.groups,
-              builder: () => StudentsScreen(institutionId: session.institutionId),
+              builder: () => StudentsScreen(institutionId: session.institutionId, session: session),
             ),
           if (p.manageTeachers || p.manageInstitution)
             _NavItem(
