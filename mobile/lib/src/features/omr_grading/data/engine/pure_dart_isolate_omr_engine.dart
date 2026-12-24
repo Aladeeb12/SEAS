@@ -132,8 +132,12 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
   StudentIdReadResult? studentIdRead;
 
   if (input.qrPayload != null && input.qrPayload!.trim().isNotEmpty) {
-    final parsed = QrPayloadSigner.parse(input.qrPayload!);
-    if (parsed != null) {
+    final parsed = QrPayloadSigner.parse(
+      input.qrPayload!,
+      secret: input.qrVerificationSecret,
+    );
+    // Legacy QR content is identity metadata only after a real HMAC verification.
+    if (parsed != null && parsed.signatureVerified) {
       resolvedStudentCode ??= parsed.studentCode;
       resolvedVersionCode ??= parsed.versionCode;
     }
