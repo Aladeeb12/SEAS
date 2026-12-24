@@ -62,11 +62,13 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
   Future<String> _persistAuditImage({
     required String examId,
     required String studentId,
+    required String assignmentId,
     required Uint8List bytes,
   }) async {
     final supportDirectory = await getApplicationSupportDirectory();
     final safeExamId = examId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final safeStudentId = studentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final safeAssignmentId = assignmentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final auditDirectory = Directory(
       p.join(
         supportDirectory.path,
@@ -77,7 +79,8 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
       ),
     );
     await auditDirectory.create(recursive: true);
-    final auditFile = File(p.join(auditDirectory.path, '$safeStudentId.jpg'));
+    // Keep every authorised attempt's evidence separate; student-only names overwrite prior scans.
+    final auditFile = File(p.join(auditDirectory.path, '$safeStudentId-$safeAssignmentId.jpg'));
     await auditFile.writeAsBytes(bytes, flush: true);
     return auditFile.path;
   }
@@ -163,6 +166,7 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
       auditPath = await _persistAuditImage(
         examId: exam.id,
         studentId: student.id,
+        assignmentId: cached.id,
         bytes: result.annotatedAuditImageJpeg!,
       );
     }
