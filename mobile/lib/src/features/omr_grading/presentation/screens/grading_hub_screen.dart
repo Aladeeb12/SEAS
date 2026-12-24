@@ -69,6 +69,9 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
     try {
       final key = exam.answerKeyForVersion('A');
+      if (key.isEmpty) {
+        throw StateError('لا يوجد مفتاح إجابة صالح لهذا الاختبار.');
+      }
       final spec = OmrSheetLayoutSpec.forQuestionCount(
         key.length,
         identityMode: exam.defaultIdentityMode,
@@ -81,7 +84,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
         if (bytes == null && pf.path != null) {
           bytes = await File(pf.path!).readAsBytes();
         }
-        if (bytes == null) continue;
+        if (bytes == null) {
+          failed++;
+          continue;
+        }
         inputs.add(OmrGradingInput(imageBytes: bytes, layoutSpec: spec, answerKey: key));
         names.add(pf.name);
       }
@@ -92,21 +98,50 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
       for (var i = 0; i < inputs.length; i++) {
         try {
-          final result = await engine.gradeSheet(inputs[i]);
-          final studentCode =
-              (result.resolvedStudentCode != null && !result.resolvedStudentCode!.contains('?'))
-                  ? result.resolvedStudentCode!
-                  : 'SCAN_${DateTime.now().millisecondsSinceEpoch % 100000}_$i';
+          var result = await engine.gradeSheet(inputs[i]);
 
-          var student = await studentRepo.findByAcademicNumber(
+          // The version bubble is read by the first pass. Re-grade against that version's
+          // frozen answer key instead of silently applying version A to every sheet.
+          final detectedVersion = result.resolvedVersionCode?.trim().toUpperCase();
+          if (detectedVersion != null && detectedVersion.isNotEmpty && detectedVersion != 'A') {
+            final versionKey = exam.answerKeyForVersion(detectedVersion);
+            if (versionKey.isEmpty || !exam.answerKeysByVersion.containsKey(detectedVersion)) {
+              throw StateError('نموذج الإجابة $detectedVersion غير موجود لهذا الاختبار.');
+            }
+            result = await engine.gradeSheet(
+              OmrGradingInput(
+                imageBytes: inputs[i].imageBytes,
+                layoutSpec: OmrSheetLayoutSpec.forQuestionCount(
+                  versionKey.length,
+                  identityMode: exam.defaultIdentityMode,
+                ),
+                answerKey: versionKey,
+                studentCodeHint: result.resolvedStudentCode,
+                versionCodeHint: detectedVersion,
+              ),
+            );
+          }
+
+          final studentCode = result.resolvedStudentCode?.trim();
+          if (studentCode == null ||
+              studentCode.isEmpty ||
+              studentCode.contains('?') ||
+              (result.studentIdRead?.requiresIdentityReview ?? false)) {
+            // Never manufacture a student identity from a scan filename or timestamp.
+            // Keep the sheet out of official grades until a human resolves its identity.
+            failed++;
+            continue;
+          }
+
+          final student = await studentRepo.findByAcademicNumber(
             institutionId: widget.institutionId,
             academicNumber: studentCode,
           );
-          student ??= await studentRepo.upsertStudent(
-            institutionId: widget.institutionId,
-            academicNumber: studentCode,
-            fullName: 'طالب ($studentCode - ${names[i]})',
-          );
+          if (student == null) {
+            // A scan is not permission to create a student record.
+            failed++;
+            continue;
+          }
 
           String? localAuditPath;
           if (result.annotatedAuditImageJpeg != null) {
