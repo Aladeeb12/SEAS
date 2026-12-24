@@ -312,6 +312,99 @@ void main() {
       expect(logs.single.entityType, 'submissions');
     });
 
+    test('removes a superseded student outbox payload when the newer remote row wins', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'remote_wins',
+        name: 'مدرسة التعارض السحابي',
+      );
+      final localStudent = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: 'RW-1001',
+        fullName: 'اسم محلي قديم',
+      );
+      var returnRemoteStudent = true;
+      var failPush = true;
+      final pushedTables = <String>[];
+      final remoteUpdated = DateTime.now().toUtc().add(const Duration(minutes: 5));
+      final remoteUpdatedIso = remoteUpdated.toIso8601String();
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          final table = req.url.path.split('/').last;
+          pushedTables.add(table);
+          return failPush
+              ? http.Response('{"message":"offline during push"}', 503)
+              : http.Response('', 201);
+        }
+        if (req.method == 'GET' && req.url.path == '/rest/v1/students') {
+          if (!returnRemoteStudent) return http.Response('[]', 200);
+          returnRemoteStudent = false;
+          return http.Response(
+            jsonEncode([
+              {
+                'id': localStudent.id,
+                'institution_id': inst.id,
+                'academic_unit_id': null,
+                'academic_number': localStudent.academicNumber,
+                'full_name': 'اسم سحابي أحدث',
+                'class_section': null,
+                'guardian_phone': null,
+                'created_at': localStudent.createdAtUtc.toIso8601String(),
+                'updated_at': remoteUpdatedIso,
+                'deleted_at': null,
+              },
+            ]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('[]', 200);
+        }
+        return http.Response('unexpected', 404);
+      });
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000006',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'معلم الاختبار',
+        email: 'remote-wins@seas.edu',
+        role: 'teacher',
+        accessToken: 'remote-wins-token',
+        isOfflineMode: false,
+      );
+
+      final firstReport = await coordinator.syncAll(session);
+      expect(firstReport.failedCount, 2);
+      final afterRemoteMerge = await studentRepo.findByAcademicNumber(
+        institutionId: inst.id,
+        academicNumber: localStudent.academicNumber,
+      );
+      expect(afterRemoteMerge?.fullName, 'اسم سحابي أحدث');
+      expect(afterRemoteMerge?.syncStatus, SyncStateValues.synced);
+
+      final staleOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((t) => t.entityType.equals('students') & t.entityId.equals(localStudent.id)))
+          .get();
+      expect(staleOutbox, isEmpty);
+      final conflictRows = await db.select(db.syncConflictsLog).get();
+      expect(conflictRows.any((r) => r.entityType == 'students' && r.resolution == 'REMOTE_WON'), isTrue);
+
+      failPush = false;
+      pushedTables.clear();
+      final secondReport = await coordinator.syncAll(session);
+      expect(secondReport.hasErrors, isFalse);
+      expect(pushedTables.contains('students'), isFalse);
+    });
+
     test('preserves a pending local institution edit when an older remote row is pulled', () async {
       final local = await studentRepo.upsertInstitution(
         code: 'local_pending',
