@@ -48,6 +48,7 @@ class SupabaseRestGateway {
     required String institutionId,
     required DateTime sinceUtc,
     required String accessToken,
+    String? afterId,
     int limit = 200,
   }) {
     return _backend.data.pullSince(
@@ -55,6 +56,7 @@ class SupabaseRestGateway {
       institutionId: institutionId,
       sinceUtc: sinceUtc,
       accessToken: accessToken,
+      afterId: afterId,
       limit: limit,
     );
   }
