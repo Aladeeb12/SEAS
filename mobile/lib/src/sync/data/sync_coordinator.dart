@@ -323,14 +323,21 @@ class SyncCoordinator {
           final serverStatus = (response['status'] ?? '').toString();
           if (serverStatus == 'conflict' || serverStatus == 'quarantined') {
             conflicts++;
-            await (_db.update(_db.pendingOmrScans)..where((t) => t.id.equals(queued.id))).write(
-              PendingOmrScansCompanion(
-                syncStatus: const Value('conflict'),
-                retryCount: Value(queued.retryCount + 1),
-                lastError: Value((response['reason_code'] ?? serverStatus).toString()),
-                updatedAt: Value(DateTime.now().toUtc()),
-              ),
-            );
+            await _db.transaction<void>(() async {
+              await (_db.update(_db.pendingOmrScans)..where((t) => t.id.equals(queued.id))).write(
+                PendingOmrScansCompanion(
+                  syncStatus: const Value('conflict'),
+                  retryCount: Value(queued.retryCount + 1),
+                  lastError: Value((response['reason_code'] ?? serverStatus).toString()),
+                  updatedAt: Value(DateTime.now().toUtc()),
+                ),
+              );
+              if (queued.operationType == 'scan') {
+                await (_db.update(_db.omrAssignmentCache)..where((t) => t.id.equals(queued.assignmentId))).write(
+                  const OmrAssignmentCacheCompanion(assignmentStatus: Value('conflict')),
+                );
+              }
+            });
             continue;
           }
 
@@ -345,6 +352,11 @@ class SyncCoordinator {
             await (_db.update(_db.submissions)..where((t) => t.id.equals(queued.id))).write(
               const SubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)),
             );
+            if (queued.operationType == 'scan') {
+              await (_db.update(_db.omrAssignmentCache)..where((t) => t.id.equals(queued.assignmentId))).write(
+                const OmrAssignmentCacheCompanion(assignmentStatus: Value('graded')),
+              );
+            }
           });
           pushed++;
         } catch (e) {

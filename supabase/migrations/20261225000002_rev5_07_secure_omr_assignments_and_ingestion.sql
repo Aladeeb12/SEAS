@@ -294,19 +294,9 @@ begin
             raise exception 'STUDENT_NOT_FOUND_OR_DELETED: %', v_student_id;
         end if;
 
-        if exists (
-            select 1
-            from public.exam_target_classes tc
-            where tc.institution_id = p_institution_id
-              and tc.exam_id = p_exam_id
-        ) and not exists (
-            select 1
-            from public.exam_target_classes tc
-            where tc.institution_id = p_institution_id
-              and tc.exam_id = p_exam_id
-              and tc.academic_unit_id = v_student.academic_unit_id
-        ) then
-            raise exception 'STUDENT_OUTSIDE_EXAM_TARGET_CLASSES: %', v_student_id;
+        if v_exam.academic_unit_id is not null
+           and v_student.academic_unit_id is distinct from v_exam.academic_unit_id then
+            raise exception 'STUDENT_OUTSIDE_EXAM_ACADEMIC_UNIT: %', v_student_id;
         end if;
 
         select *

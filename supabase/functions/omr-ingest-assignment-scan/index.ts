@@ -63,7 +63,8 @@ Deno.serve(async (req: Request) => {
     });
     if (error) return jsonResponse({ error: `OMR_SCAN_INGEST_FAILED: ${error.message}` }, 400);
     const status = String(data?.status ?? "");
-    if (status === "conflict" || status === "quarantined") return jsonResponse(data, 409);
+    // A quarantined/duplicate token is a resolved server-side conflict, not a transport failure.
+    // Return 200 with a typed status so the offline client can persist it without retry-storms.
     return jsonResponse(data ?? { status: "accepted", answer_sheet_id: sheetId }, 200);
   } catch (err) {
     return jsonResponse({ error: `INTERNAL_ERROR: ${String(err)}` }, 500);
