@@ -74,6 +74,106 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     return auditFile.path;
   }
 
+  Future<void> _processSecureAssignmentImage({
+    required ExamEntity exam,
+    required Uint8List imageBytes,
+    String? qrPayload,
+  }) async {
+    final rawQr = qrPayload ?? const SecureOmrQrImageDecoder().decode(imageBytes);
+    final parsed = SecureAssignmentQrPayload.parse(rawQr);
+    final db = ref.read(appDatabaseProvider);
+    final cached = await (db.select(db.omrAssignmentCache)
+          ..where((t) =>
+              t.id.equals(parsed.assignmentId) &
+              t.institutionId.equals(widget.institutionId)))
+        .getSingleOrNull();
+    if (cached == null) {
+      throw StateError('هذا الرمز غير موجود في سجل التعيينات المحفوظ على هذا الجهاز.');
+    }
+    if (cached.examId != exam.id ||
+        cached.examVersionId != parsed.examVersionId ||
+        cached.tokenHash != parsed.tokenHash) {
+      throw StateError('رمز QR لا يطابق الطالب أو الاختبار أو النسخة المقفلة المخزنة محلياً.');
+    }
+    if (cached.assignmentStatus == 'graded' || cached.assignmentStatus == 'cancelled') {
+      throw StateError('هذا التعيين سبق استخدامه أو إلغاؤه على هذا الجهاز.');
+    }
+
+    final snapshot = await (db.select(db.examVersionSnapshots)
+          ..where((t) =>
+              t.id.equals(cached.examVersionId) &
+              t.institutionId.equals(widget.institutionId) &
+              t.examId.equals(exam.id)))
+        .getSingleOrNull();
+    if (snapshot == null || !snapshot.isLocked) {
+      throw StateError('النسخة المقفلة غير موجودة محلياً. لا يمكن التصحيح باستخدام مفتاح غير موثّق.');
+    }
+
+    final rawQuestions = jsonDecode(snapshot.questionsSnapshotJson);
+    if (rawQuestions is! List || rawQuestions.isEmpty) {
+      throw StateError('Snapshot الأسئلة المقفلة غير صالح.');
+    }
+    final questions = rawQuestions.map((raw) {
+      final row = Map<String, dynamic>.from(raw as Map);
+      return SheetQuestionSpec(
+        questionNumber: (row['question_order'] as num).toInt(),
+        type: OmrQuestionType.fromWire(row['section_type'] as String),
+        correctOption: row['mapped_correct_option'] as String,
+        marks: (row['marks'] as num).toDouble(),
+      );
+    }).toList(growable: false);
+
+    final student = await ref.read(studentRepositoryProvider).findByAcademicNumber(
+          institutionId: widget.institutionId,
+          academicNumber: cached.academicNumber,
+        );
+    if (student == null || student.id != cached.studentId) {
+      throw StateError('تعذر مطابقة الطالب المحلي مع التعيين المطبوع. لم تُنشأ أي نتيجة.');
+    }
+
+    final spec = OmrSheetLayoutSpec.forQuestionCount(
+      questions.length,
+      identityMode: SheetIdentityMode.qrCode,
+    );
+    final result = await ref.read(omrEngineProvider).gradeSheet(
+          OmrGradingInput(
+            imageBytes: imageBytes,
+            layoutSpec: spec,
+            answerKey: questions,
+            studentCodeHint: cached.academicNumber,
+            versionCodeHint: cached.versionCode,
+            // The plaintext SEAS4 token is never copied into a grading record.
+            qrPayload: null,
+          ),
+        );
+
+    String? auditPath;
+    if (result.annotatedAuditImageJpeg != null) {
+      auditPath = await _persistAuditImage(
+        examId: exam.id,
+        studentId: student.id,
+        bytes: result.annotatedAuditImageJpeg!,
+      );
+    }
+    final platform = AppPlatform.platformCode == 'android' ? 'android' : 'windows';
+    final saved = await ref.read(submissionRepositoryProvider).saveGradingResult(
+          institutionId: widget.institutionId,
+          examId: exam.id,
+          studentId: student.id,
+          gradedBy: widget.userId,
+          gradingResult: result,
+          localSheetImagePath: auditPath,
+          devicePlatform: platform,
+          assignmentId: cached.id,
+          examVersionId: cached.examVersionId,
+          attemptNumber: cached.attemptNumber,
+          tokenHash: cached.tokenHash,
+        );
+
+    _selectedSubmissionId = saved.id;
+    _selectedAuditPreviewBytes = result.annotatedAuditImageJpeg;
+  }
+
   Future<void> _runBatchImageGrading(ExamEntity exam) async {
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.image,
@@ -86,123 +186,63 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
       _grading = true;
       _batchDone = 0;
       _batchTotal = picked.files.length;
-      _bannerMsg = 'جاري التصحيح الدفعي لـ ${picked.files.length} ورقة داخل Worker Isolates...';
+      _bannerMsg = 'جاري قراءة رموز التعيين وتصحيح ${picked.files.length} ورقة...';
     });
 
     var succeeded = 0;
     var failed = 0;
-
+    String? firstError;
     try {
-      final key = exam.answerKeyForVersion('A');
-      if (key.isEmpty) {
-        throw StateError('لا يوجد مفتاح إجابة صالح لهذا الاختبار.');
-      }
-      final spec = OmrSheetLayoutSpec.forQuestionCount(
-        key.length,
-        identityMode: exam.defaultIdentityMode,
-      );
-      final inputs = <OmrGradingInput>[];
-      final names = <String>[];
-
-      for (final pf in picked.files) {
-        Uint8List? bytes = pf.bytes;
-        if (bytes == null && pf.path != null) {
-          bytes = await File(pf.path!).readAsBytes();
-        }
-        if (bytes == null) {
-          failed++;
-          continue;
-        }
-        inputs.add(OmrGradingInput(imageBytes: bytes, layoutSpec: spec, answerKey: key));
-        names.add(pf.name);
-      }
-
-      final engine = ref.read(omrEngineProvider);
-      final studentRepo = ref.read(studentRepositoryProvider);
-      final subRepo = ref.read(submissionRepositoryProvider);
-
-      for (var i = 0; i < inputs.length; i++) {
+      for (var i = 0; i < picked.files.length; i++) {
+        final file = picked.files[i];
         try {
-          var result = await engine.gradeSheet(inputs[i]);
-
-          // The version bubble is read by the first pass. Re-grade against that version's
-          // frozen answer key instead of silently applying version A to every sheet.
-          final detectedVersion = result.resolvedVersionCode?.trim().toUpperCase();
-          if (detectedVersion != null && detectedVersion.isNotEmpty && detectedVersion != 'A') {
-            final versionKey = exam.answerKeyForVersion(detectedVersion);
-            if (versionKey.isEmpty || !exam.answerKeysByVersion.containsKey(detectedVersion)) {
-              throw StateError('نموذج الإجابة $detectedVersion غير موجود لهذا الاختبار.');
-            }
-            result = await engine.gradeSheet(
-              OmrGradingInput(
-                imageBytes: inputs[i].imageBytes,
-                layoutSpec: OmrSheetLayoutSpec.forQuestionCount(
-                  versionKey.length,
-                  identityMode: exam.defaultIdentityMode,
-                ),
-                answerKey: versionKey,
-                studentCodeHint: result.resolvedStudentCode,
-                versionCodeHint: detectedVersion,
-              ),
-            );
+          Uint8List? bytes = file.bytes;
+          if (bytes == null && file.path != null) {
+            bytes = await File(file.path!).readAsBytes();
           }
-
-          final studentCode = result.resolvedStudentCode?.trim();
-          if (studentCode == null ||
-              studentCode.isEmpty ||
-              studentCode.contains('?') ||
-              (result.studentIdRead?.requiresIdentityReview ?? false)) {
-            // Never manufacture a student identity from a scan filename or timestamp.
-            // Keep the sheet out of official grades until a human resolves its identity.
-            failed++;
-            continue;
-          }
-
-          final student = await studentRepo.findByAcademicNumber(
-            institutionId: widget.institutionId,
-            academicNumber: studentCode,
-          );
-          if (student == null) {
-            // A scan is not permission to create a student record.
-            failed++;
-            continue;
-          }
-
-          String? localAuditPath;
-          if (result.annotatedAuditImageJpeg != null) {
-            localAuditPath = await _persistAuditImage(
-              examId: exam.id,
-              studentId: student.id,
-              bytes: result.annotatedAuditImageJpeg!,
-            );
-            _selectedAuditPreviewBytes = result.annotatedAuditImageJpeg;
-          }
-
-          final saved = await subRepo.saveGradingResult(
-            institutionId: widget.institutionId,
-            examId: exam.id,
-            studentId: student.id,
-            gradedBy: widget.userId,
-            gradingResult: result,
-            localSheetImagePath: localAuditPath,
-            devicePlatform: AppPlatform.platformCode,
-          );
-          _selectedSubmissionId = saved.id;
+          if (bytes == null) throw StateError('تعذر قراءة ملف الصورة.');
+          await _processSecureAssignmentImage(exam: exam, imageBytes: bytes);
           succeeded++;
-        } catch (_) {
+        } catch (e) {
           failed++;
+          firstError ??= e.toString().replaceFirst('Bad state: ', '');
         }
-
-        if (mounted) {
-          setState(() => _batchDone = i + 1);
-        }
+        if (mounted) setState(() => _batchDone = i + 1);
       }
-
       if (mounted) {
         setState(() {
-          _bannerMsg =
-              'اكتمل التصحيح الدفعي: تم حفظ $succeeded ورقة بنجاح${failed > 0 ? '، وتم تجاوز $failed ورقة لعدم اكتمال بياناتها أو هوية الطالب' : ''}.';
+          _bannerMsg = 'اكتمل المسح: حُفظت $succeeded ورقة في الطابور الآمن، وتم رفض $failed ورقة غير المطابقة.'
+              '${firstError == null ? '' : ' أول سبب: $firstError'}';
         });
+      }
+    } finally {
+      if (mounted) setState(() => _grading = false);
+    }
+  }
+
+  Future<void> _captureSecureSheetFromCamera(ExamEntity exam) async {
+    final capture = await Navigator.of(context).push<SecureOmrCameraCapture>(
+      MaterialPageRoute<SecureOmrCameraCapture>(
+        builder: (_) => const SecureOmrCameraCaptureScreen(),
+      ),
+    );
+    if (capture == null || !mounted) return;
+    setState(() {
+      _grading = true;
+      _bannerMsg = 'جاري تصحيح الورقة والتحقق من تعيينها...';
+    });
+    try {
+      await _processSecureAssignmentImage(
+        exam: exam,
+        imageBytes: capture.imageBytes,
+        qrPayload: capture.qrPayload,
+      );
+      if (mounted) {
+        setState(() => _bannerMsg = 'تم تصحيح الورقة وحفظها محلياً في طابور المزامنة الآمن.');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _bannerMsg = 'تعذر تصحيح الورقة: ${e.toString().replaceFirst('Bad state: ', '')}');
       }
     } finally {
       if (mounted) setState(() => _grading = false);
