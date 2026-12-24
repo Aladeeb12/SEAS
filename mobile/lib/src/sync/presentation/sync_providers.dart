@@ -107,12 +107,14 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     required String institutionCode,
     required String academicOrSeatingNumber,
     required String activationCode,
+    String guardianPhone = '',
     required String newPassword,
   }) async {
     return ref.read(supabaseAuthServiceProvider).activatePortalAccount(
           institutionCode: institutionCode,
           academicOrSeatingNumber: academicOrSeatingNumber,
           activationCode: activationCode,
+          guardianPhone: guardianPhone,
           newPassword: newPassword,
         );
   }

@@ -68,7 +68,7 @@ class SupabaseBackendAdapter
           uri,
           headers: _headers(),
           body: jsonEncode(<String, dynamic>{
-            'email': email.trim(),
+            if (email.trim().contains('@')) 'email': email.trim() else 'phone': email.trim(),
             'password': password,
           }),
         )
@@ -93,7 +93,7 @@ class SupabaseBackendAdapter
 
     return CloudAuthTokens(
       userId: userId,
-      email: (userObj['email'] as String?) ?? email.trim(),
+      email: (userObj['email'] as String?) ?? (userObj['phone'] as String?) ?? email.trim(),
       accessToken: accessToken,
       refreshToken: refreshToken,
       expiresAtUtc: DateTime.now().toUtc().add(Duration(seconds: expiresIn)),

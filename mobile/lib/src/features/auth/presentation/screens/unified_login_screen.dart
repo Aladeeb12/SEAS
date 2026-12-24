@@ -240,6 +240,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     final s = SeasStrings.of(context);
     final instCodeCtrl = TextEditingController();
     final acadNumCtrl = TextEditingController();
+    final guardianPhoneCtrl = TextEditingController();
     final actCodeCtrl = TextEditingController();
     final newPassCtrl = TextEditingController();
     String? err;
@@ -259,8 +260,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                 children: [
                   Text(
                     s.t(
-                      'أدخل رمز المؤسسة والرقم الأكاديمي (أو رقم الجلوس) مع رمز التفعيل المؤقت الصادر من المدرسة لتعيين كلمة مرورك الشخصية.',
-                      'Enter your institution code, academic/seating number, and one-time activation code to set your personal password.',
+                      'أدخل رمز المؤسسة ورقم الطالب. إذا كنت ولي أمر فأدخل رقم الهاتف المسجل لدى المدرسة ورمز التفعيل المؤقت، ثم عيّن كلمة مرورك الشخصية.',
+                      'Enter the institution code and student number. Guardians must also enter their phone registered with the school and the one-time activation code, then choose a personal password.',
                     ),
                     style: const TextStyle(fontSize: 12),
                   ),
@@ -274,6 +275,15 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                     controller: acadNumCtrl,
                     decoration: InputDecoration(
                       labelText: s.t('الرقم الأكاديمي أو رقم الجلوس *', 'Academic / Seating Number *'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: guardianPhoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: s.t('هاتف ولي الأمر المسجل لدى المدرسة (لولي الأمر)', 'Guardian Phone Registered With School'),
+                      prefixIcon: const Icon(Icons.phone_outlined),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -314,6 +324,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                               institutionCode: instCodeCtrl.text.trim(),
                               academicOrSeatingNumber: acadNumCtrl.text.trim(),
                               activationCode: actCodeCtrl.text.trim(),
+                              guardianPhone: guardianPhoneCtrl.text.trim(),
                               newPassword: newPassCtrl.text,
                             );
                         if (ctx.mounted) Navigator.of(ctx).pop();
@@ -340,6 +351,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     );
     instCodeCtrl.dispose();
     acadNumCtrl.dispose();
+    guardianPhoneCtrl.dispose();
     actCodeCtrl.dispose();
     newPassCtrl.dispose();
   }
@@ -628,10 +640,10 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
         const SizedBox(height: 14),
         TextField(
           controller: _cloudEmailCtrl,
-          keyboardType: TextInputType.emailAddress,
+          keyboardType: TextInputType.text,
           decoration: InputDecoration(
-            labelText: s.t('البريد الإلكتروني للحساب', 'Account Email'),
-            prefixIcon: const Icon(Icons.email_outlined),
+            labelText: s.t('البريد الإلكتروني أو رقم الهاتف', 'Email Address or Phone Number'),
+            prefixIcon: const Icon(Icons.person_outline),
           ),
         ),
         const SizedBox(height: 12),
