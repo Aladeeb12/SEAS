@@ -2,7 +2,7 @@ name: SEAS OMR CI (Analyze, Test & Windows Desktop)
 
 on:
   push:
-    branches: [ main, develop, 'verify/**', 'feature/**' ]
+    branches: [ main, develop, 'verify/**', 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
       - 'supabase/functions/**'
