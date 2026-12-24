@@ -315,6 +315,17 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     required String attendanceDateIso,
     required String recordedBy,
   }) async {
+    if (attendanceMode != 'daily' && attendanceMode != 'lesson') {
+      throw ArgumentError.value(attendanceMode, 'attendanceMode', 'يجب أن يكون daily أو lesson.');
+    }
+    if (attendanceMode == 'lesson' &&
+        (timetableSlotId == null || subjectId == null || teacherId == null)) {
+      throw ArgumentError('جلسة الحصة تتطلب الجدول والمادة والمعلم قبل حفظ الحضور.');
+    }
+    if (attendanceMode == 'daily' && timetableSlotId != null) {
+      throw ArgumentError('جلسة الحضور اليومي لا ترتبط بحصة محددة.');
+    }
+
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
       final existing = await (_db.select(_db.attendanceSessions)
@@ -351,6 +362,11 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             ),
           );
 
+      final createdSession = await (_db.select(_db.attendanceSessions)
+            ..where((t) => t.id.equals(sessId)))
+          .getSingle();
+      await _enqueueAttendanceSession(createdSession);
+
       // Pre-populate students of this class; if lesson mode and student is approved daily absent -> inherit absent!
       final classStudents = await (_db.select(_db.students)
             ..where(
@@ -382,9 +398,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             inherited = true;
           }
         }
+        final entryId = _uuid.v4();
         await _db.into(_db.attendanceEntries).insert(
               AttendanceEntriesCompanion.insert(
-                id: _uuid.v4(),
+                id: entryId,
                 institutionId: institutionId,
                 sessionId: sessId,
                 attendanceMode: Value(attendanceMode),
@@ -400,6 +417,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
                 syncStatus: const Value(SyncStateValues.pending),
               ),
             );
+        final createdEntry = await (_db.select(_db.attendanceEntries)
+              ..where((t) => t.id.equals(entryId)))
+            .getSingle();
+        await _enqueueAttendanceEntry(createdEntry, createdSession);
       }
 
       return AttendanceSessionEntity(
