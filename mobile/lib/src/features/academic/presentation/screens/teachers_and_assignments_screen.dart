@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,6 +12,7 @@ import '../../../../database/repository_providers.dart';
 import '../../../auth/domain/entities/user_account_entity.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/institutional_entities.dart';
+import '../../data/importers/teacher_excel_importer.dart';
 import 'teacher_360_screen.dart';
 
 /// Stage 3 Unified **Teacher Profiles & Multi-Class Assignments** Screen.
@@ -37,6 +41,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
   late final TabController _tabCtrl;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
+  bool _importingTeachers = false;
 
   @override
   void initState() {
@@ -177,6 +182,143 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     specCtrl.dispose();
     phoneCtrl.dispose();
     emailCtrl.dispose();
+  }
+
+  Future<void> _downloadTeacherExcelTemplate() async {
+    final s = SeasStrings.of(context);
+    try {
+      final bytes = TeacherExcelImporter.buildTemplate();
+      await FilePicker.platform.saveFile(
+        dialogTitle: s.t('حفظ نموذج استيراد المعلمين', 'Save Teacher Import Template'),
+        fileName: 'seas_teachers_template.xlsx',
+        bytes: bytes,
+        allowedExtensions: const ['xlsx'],
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إنشاء النموذج: $error')));
+      }
+    }
+  }
+
+  Future<void> _importTeachersExcel() async {
+    final s = SeasStrings.of(context);
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['xlsx'],
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+    setState(() => _importingTeachers = true);
+    try {
+      final file = picked.files.single;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) bytes = await File(file.path!).readAsBytes();
+      if (bytes == null || bytes.isEmpty) throw const FormatException('ملف Excel فارغ أو لا يمكن قراءته.');
+
+      final parsed = await TeacherExcelImporter.parse(bytes);
+      if (parsed.isEmpty) throw const FormatException('لم نعثر على ملفات معلمين في ورقة Excel.');
+      final existing = await ref.read(stage2IntegrationRepositoryProvider).listTeacherProfiles(widget.institutionId);
+      final existingCodes = existing.map((t) => (t.employeeCode ?? '').trim().toLowerCase()).where((v) => v.isNotEmpty).toSet();
+      final existingEmails = existing.map((t) => (t.email ?? '').trim().toLowerCase()).where((v) => v.isNotEmpty).toSet();
+      final existingPhones = existing.map((t) => (t.phone ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase()).where((v) => v.isNotEmpty).toSet();
+      final seenCodes = <String>{};
+      final seenEmails = <String>{};
+      final seenPhones = <String>{};
+      final preview = <({TeacherProfileImportDraft draft, String? error})>[];
+      final valid = <TeacherProfileImportDraft>[];
+      for (final draft in parsed) {
+        String? error = draft.validationError;
+        final code = (draft.employeeCode ?? '').trim().toLowerCase();
+        final email = (draft.email ?? '').trim().toLowerCase();
+        final phone = (draft.phone ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+        if (error == null && code.isNotEmpty && (existingCodes.contains(code) || !seenCodes.add(code))) {
+          error = 'الرقم الوظيفي مكرر';
+        }
+        if (error == null && email.isNotEmpty && (existingEmails.contains(email) || !seenEmails.add(email))) {
+          error = 'البريد الإلكتروني مكرر';
+        }
+        if (error == null && phone.isNotEmpty && (existingPhones.contains(phone) || !seenPhones.add(phone))) {
+          error = 'رقم الهاتف مكرر';
+        }
+        if (error == null) valid.add(draft);
+        preview.add((draft: draft, error: error));
+      }
+
+      if (!mounted) return;
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.t('معاينة استيراد المعلمين', 'Teacher Import Preview')),
+          content: SizedBox(
+            width: 620,
+            height: 410,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(s.t(
+                  'الصفوف: ${preview.length} • صالح: ${valid.length} • متجاوز: ${preview.length - valid.length}',
+                  'Rows: ${preview.length} • Valid: ${valid.length} • Skipped: ${preview.length - valid.length}',
+                )),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: preview.length,
+                    itemBuilder: (context, index) {
+                      final item = preview[index];
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          item.error == null ? Icons.check_circle_outline : Icons.error_outline,
+                          color: item.error == null ? SeasTheme.successGreen : SeasTheme.warningAmber,
+                        ),
+                        title: Text(item.draft.fullName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(item.error ?? '${item.draft.employeeCode ?? "—"} • ${item.draft.specialization ?? "عام"}'),
+                        trailing: Text('#${item.draft.sourceRow}'),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(s.t(
+                  'لن تُنشأ حسابات دخول للمعلمين أثناء الاستيراد. ستُنشأ ملفاتهم فقط.',
+                  'Import creates teacher profiles only; no login accounts are created.',
+                )),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: valid.isEmpty ? null : () => Navigator.of(ctx).pop(true),
+              child: Text(s.t('استيراد ${valid.length} معلم', 'Import ${valid.length} Teachers')),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+
+      final saved = await ref.read(stage2IntegrationRepositoryProvider).createTeacherProfilesBatch(
+        institutionId: widget.institutionId,
+        drafts: valid,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t(
+            'تم حفظ ${saved.length} ملف معلم في معاملة واحدة ✓',
+            'Saved ${saved.length} teacher profiles atomically ✓',
+          ))),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تعذر استيراد المعلمين: $error', 'Teacher import failed: $error'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _importingTeachers = false);
+    }
   }
 
   Future<void> _openAssignDialog({
@@ -399,6 +541,16 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                 onPressed: () => unawaited(_openCreateOrEditTeacherDialog()),
                                                 icon: const Icon(Icons.person_add_alt_1),
                                                 label: Text(s.t('إضافة معلم جديد', 'Add Teacher')),
+                                              ),
+                                              OutlinedButton.icon(
+                                                onPressed: () => unawaited(_downloadTeacherExcelTemplate()),
+                                                icon: const Icon(Icons.table_view_outlined),
+                                                label: Text(s.t('نموذج Excel', 'Excel Template')),
+                                              ),
+                                              OutlinedButton.icon(
+                                                onPressed: _importingTeachers ? null : () => unawaited(_importTeachersExcel()),
+                                                icon: const Icon(Icons.upload_file_outlined),
+                                                label: Text(_importingTeachers ? '...' : s.t('استيراد Excel', 'Import Excel')),
                                               ),
                                             ],
                                           ),

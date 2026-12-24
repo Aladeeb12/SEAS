@@ -8,9 +8,13 @@ import 'package:http/testing.dart';
 import 'package:seas_mobile/src/core/security/secure_token_store.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/academic/data/importers/teacher_excel_importer.dart';
 import 'package:seas_mobile/src/features/auth/data/supabase_auth_service.dart';
 import 'package:seas_mobile/src/features/auth/domain/entities/auth_session.dart';
 import 'package:seas_mobile/src/features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
+import 'package:seas_mobile/src/features/question_bank/data/repositories/drift_question_bank_repository.dart';
+import 'package:seas_mobile/src/features/question_bank/domain/entities/question_item_entity.dart';
+import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
 import 'package:seas_mobile/src/infrastructure/backends/supabase/supabase_backend_adapter.dart';
 
 void main() {
@@ -24,6 +28,102 @@ void main() {
 
   tearDown(() async {
     await db.close();
+  });
+
+  test('Question bank Excel template round-trips MCQ and True/False rows', () async {
+    final bytes = DriftQuestionBankRepository.buildQuestionsXlsxTemplate();
+    expect(bytes.take(2).toList(), [0x50, 0x4B]);
+    final parsed = await DriftQuestionBankRepository.parseQuestionsSpreadsheet(bytes);
+    expect(parsed, hasLength(2));
+    expect(parsed.first.questionType, OmrQuestionType.mcq);
+    expect(parsed.first.correctOption, '2');
+    expect(parsed[1].questionType, OmrQuestionType.trueFalse);
+    expect(parsed[1].correctOption, 'T');
+    expect(parsed.every((row) => row.validationError == null), isTrue);
+  });
+
+  test('Question bank batch import is atomic and rejects duplicate questions', () async {
+    final questionRepo = DriftQuestionBankRepository(db);
+    final saved = await questionRepo.importQuestionsBatch(
+      institutionId: 'inst-qb-batch',
+      drafts: const [
+        ImportedQuestionDraft(
+          subjectName: 'الرياضيات',
+          questionText: 'ما ناتج ٢ + ٢؟',
+          questionType: OmrQuestionType.mcq,
+          options: ['1', '2', '3', '4'],
+          correctOption: '2',
+        ),
+        ImportedQuestionDraft(
+          subjectName: 'العلوم',
+          questionText: 'الماء مركب من الهيدروجين والأكسجين.',
+          questionType: OmrQuestionType.trueFalse,
+          options: ['صحيح', 'خطأ'],
+          correctOption: 'T',
+        ),
+      ],
+    );
+    expect(saved, 2);
+    expect((await questionRepo.watchQuestions('inst-qb-batch').first), hasLength(2));
+
+    await expectLater(
+      questionRepo.importQuestionsBatch(
+        institutionId: 'inst-qb-batch',
+        drafts: const [
+          ImportedQuestionDraft(
+            subjectName: 'الرياضيات',
+            questionText: 'سؤال مكرر',
+            questionType: OmrQuestionType.mcq,
+            options: ['1', '2', '3', '4'],
+            correctOption: '1',
+          ),
+          ImportedQuestionDraft(
+            subjectName: 'الرياضيات',
+            questionText: 'سؤال مكرر',
+            questionType: OmrQuestionType.mcq,
+            options: ['1', '2', '3', '4'],
+            correctOption: '2',
+          ),
+        ],
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect((await questionRepo.watchQuestions('inst-qb-batch').first), hasLength(2));
+  });
+
+  test('Teacher Excel template round-trips teacher profile fields without login account', () async {
+    final bytes = TeacherExcelImporter.buildTemplate();
+    expect(bytes.take(2).toList(), [0x50, 0x4B]);
+    final parsed = await TeacherExcelImporter.parse(bytes);
+    expect(parsed, hasLength(1));
+    expect(parsed.single.fullName, 'أ. أحمد محمد');
+    expect(parsed.single.employeeCode, 'T-1001');
+    expect(parsed.single.email, isNull);
+    expect(parsed.single.validationError, isNull);
+  });
+
+  test('Teacher profile batch rejects duplicate employee/email/phone before saving', () async {
+    final saved = await repo.createTeacherProfilesBatch(
+      institutionId: 'inst-teacher-batch',
+      drafts: const [
+        TeacherProfileImportDraft(fullName: 'أحمد سالم', employeeCode: 'T-1', phone: '777100100'),
+        TeacherProfileImportDraft(fullName: 'سارة محمد', employeeCode: 'T-2', phone: '777100200'),
+      ],
+    );
+    expect(saved, hasLength(2));
+    expect((await repo.listTeacherProfiles('inst-teacher-batch')), hasLength(2));
+
+    await expectLater(
+      repo.createTeacherProfilesBatch(
+        institutionId: 'inst-teacher-batch',
+        drafts: const [
+          TeacherProfileImportDraft(fullName: 'مروان علي', employeeCode: 'T-3'),
+          TeacherProfileImportDraft(fullName: 'خالد أحمد', employeeCode: 'T-3'),
+        ],
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect((await repo.listTeacherProfiles('inst-teacher-batch')), hasLength(2));
   });
 
   test('Decoupled TeacherProfile created without account, linked later without duplicates', () async {

@@ -83,6 +83,7 @@ class QuestionItemEntity {
 
 /// Draft row parsed from automated CSV/TXT Question Bank import before saving to Drift.
 class ImportedQuestionDraft {
+  final int sourceRow;
   final String subjectName;
   final String? topic;
   final String questionText;
@@ -91,8 +92,10 @@ class ImportedQuestionDraft {
   final String correctOption;
   final double marks;
   final String difficulty;
+  final String? validationError;
 
   const ImportedQuestionDraft({
+    this.sourceRow = 0,
     required this.subjectName,
     this.topic,
     required this.questionText,
@@ -101,5 +104,6 @@ class ImportedQuestionDraft {
     required this.correctOption,
     this.marks = 1.0,
     this.difficulty = 'medium',
+    this.validationError,
   });
 }

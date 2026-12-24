@@ -324,61 +324,124 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
     }
   }
 
-  Future<void> _downloadCsvTemplate() async {
+  Future<void> _downloadXlsxTemplate() async {
     try {
-      final bytes = DriftQuestionBankRepository.buildQuestionsCsvTemplate();
+      final bytes = DriftQuestionBankRepository.buildQuestionsXlsxTemplate();
       final savePath = await FilePicker.platform.saveFile(
-        dialogTitle: 'حفظ قالب استيراد الأسئلة الآلي CSV',
-        fileName: 'seas_question_bank_template.csv',
+        dialogTitle: 'حفظ نموذج بنك الأسئلة Excel',
+        fileName: 'seas_question_bank_template.xlsx',
         bytes: bytes,
+        allowedExtensions: const ['xlsx'],
       );
-      if (savePath != null && !Platform.isAndroid && !Platform.isIOS) {
-        await File(savePath).writeAsBytes(bytes);
-      }
       if (mounted && savePath != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم حفظ قالب الأسئلة الآلي في: $savePath')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حفظ نموذج Excel ✓')));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حفظ القالب: $e')));
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حفظ النموذج: $e')));
     }
   }
 
-  Future<void> _importQuestionsCsv() async {
+  Future<void> _importQuestionsFile() async {
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['csv', 'txt'],
+      allowedExtensions: const ['xlsx', 'csv', 'txt'],
       withData: true,
     );
     if (picked == null || picked.files.isEmpty) return;
-
     setState(() => _importing = true);
     try {
-      final pf = picked.files.single;
-      Uint8List? bytes = pf.bytes;
-      if (bytes == null && pf.path != null) {
-        bytes = await File(pf.path!).readAsBytes();
-      }
-      if (bytes == null) return;
+      final file = picked.files.single;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) bytes = await File(file.path!).readAsBytes();
+      if (bytes == null || bytes.isEmpty) throw const FormatException('الملف فارغ أو لا يمكن قراءته.');
 
-      final drafts = DriftQuestionBankRepository.parseQuestionsCsv(bytes);
+      final extension = (file.extension ?? '').toLowerCase();
+      final parsed = extension == 'csv' || extension == 'txt'
+          ? DriftQuestionBankRepository.parseQuestionsCsv(bytes)
+          : await DriftQuestionBankRepository.parseQuestionsSpreadsheet(bytes);
+      if (parsed.isEmpty) throw const FormatException('لم نعثر على أسئلة في الملف.');
+
+      final existing = await ref.read(questionBankRepositoryProvider).watchQuestions(widget.institutionId).first;
+      final seen = <String>{};
+      final existingKeys = existing
+          .map((q) => '${q.subjectName.trim().toLowerCase()}|${q.questionText.trim().toLowerCase()}')
+          .toSet();
+      final preview = <({ImportedQuestionDraft draft, String? error})>[];
+      final valid = <ImportedQuestionDraft>[];
+      for (var i = 0; i < parsed.length; i++) {
+        final draft = parsed[i];
+        String? error = draft.validationError;
+        final key = '${draft.subjectName.trim().toLowerCase()}|${draft.questionText.trim().toLowerCase()}';
+        if (error == null && (draft.subjectName.trim().isEmpty || draft.questionText.trim().isEmpty)) {
+          error = 'المادة ونص السؤال مطلوبان';
+        }
+        if (error == null && existingKeys.contains(key)) error = 'السؤال موجود مسبقاً في البنك';
+        if (error == null && !seen.add(key)) error = 'السؤال مكرر داخل الملف';
+        if (error == null) valid.add(draft);
+        preview.add((draft: draft, error: error));
+      }
+
+      if (!mounted) return;
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('معاينة استيراد بنك الأسئلة'),
+          content: SizedBox(
+            width: 650,
+            height: 420,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('عدد الصفوف: ${preview.length} • صالح: ${valid.length} • متجاوز: ${preview.length - valid.length}'),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: preview.length,
+                    itemBuilder: (context, index) {
+                      final item = preview[index];
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(item.error == null ? Icons.check_circle_outline : Icons.error_outline,
+                            color: item.error == null ? SeasTheme.successGreen : SeasTheme.warningAmber),
+                        title: Text(
+                          item.draft.questionText.isEmpty ? 'سؤال بلا نص' : item.draft.questionText,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(item.error ?? '${item.draft.subjectName} • ${item.draft.questionType.wireValue}'),
+                        trailing: Text('#${item.draft.sourceRow == 0 ? index + 1 : item.draft.sourceRow}'),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text('لن يُحفظ أي سؤال قبل التأكيد. الصفوف المكررة أو غير المكتملة ستُتجاوز.'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: valid.isEmpty ? null : () => Navigator.of(ctx).pop(true),
+              child: Text('استيراد ${valid.length} سؤال'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+
       final imported = await ref.read(questionBankRepositoryProvider).importQuestionsBatch(
-            institutionId: widget.institutionId,
-            createdBy: widget.userId,
-            drafts: drafts,
-          );
+        institutionId: widget.institutionId,
+        createdBy: widget.userId,
+        drafts: valid,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم رفع $imported سؤالاً آلياً إلى بنك الأسئلة بنجاح ✓')),
+          SnackBar(content: Text('تم حفظ ${imported} سؤال في عملية واحدة داخل قاعدة البيانات ✓')),
         );
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر استيراد الأسئلة: $e')));
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر استيراد الأسئلة: $e')));
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -432,14 +495,14 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                         label: const Text('مجموعة أسئلة'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: () => unawaited(_downloadCsvTemplate()),
-                        icon: const Icon(Icons.download, size: 18),
-                        label: const Text('قالب CSV'),
+                        onPressed: () => unawaited(_downloadXlsxTemplate()),
+                        icon: const Icon(Icons.table_view_outlined, size: 18),
+                        label: const Text('نموذج Excel'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: _importing ? null : () => unawaited(_importQuestionsCsv()),
+                        onPressed: _importing ? null : () => unawaited(_importQuestionsFile()),
                         icon: const Icon(Icons.upload_file, size: 18),
-                        label: Text(_importing ? 'جاري الرفع...' : 'رفع أسئلة آلياً (CSV)'),
+                        label: Text(_importing ? 'جاري الاستيراد...' : 'استيراد Excel / CSV'),
                       ),
                       FilledButton.icon(
                         onPressed: () => unawaited(_openManualQuestionDialog()),
