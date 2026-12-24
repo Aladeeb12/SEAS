@@ -246,19 +246,6 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to link guardian account." }, 500);
       }
 
-      const { error: otherTokensError } = await adminClient
-        .from("account_activation_tokens")
-        .update({ revoked_at: new Date().toISOString() })
-        .eq("institution_id", inst.id)
-        .eq("guardian_id", guardianRecord.id)
-        .eq("target_role", "guardian")
-        .neq("id", tokenRow.id)
-        .is("consumed_at", null)
-        .is("revoked_at", null);
-      if (otherTokensError) {
-        return jsonResponse({ error: "ACCOUNT_LINK_FAILED: Unable to revoke previous activation codes." }, 500);
-      }
-
       const { error: membershipErr } = await adminClient.from("institution_memberships").upsert(
         {
           user_id: resolvedUserId,

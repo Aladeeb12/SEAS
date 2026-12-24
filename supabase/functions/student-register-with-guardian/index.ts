@@ -163,26 +163,29 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "GUARDIAN_ACTIVATION_REQUIRES_ACTIVE_GUARDIAN_PHONE" }, 400);
       }
 
-      // Revoke previous unused codes for the same guardian/student pair.
-      await adminClient
-        .from("account_activation_tokens")
-        .update({ revoked_at: new Date().toISOString() })
-        .eq("institution_id", institutionId)
-        .eq("guardian_id", guardianId)
-        .eq("student_id", student.id)
-        .is("consumed_at", null)
-        .is("revoked_at", null);
+      // A guardian can activate only once. If already linked to an Auth user,
+      // do not issue a new token that could act as a password-reset bypass.
+      if (!guardian.user_id) {
+        // Revoke any earlier unused code for this guardian, regardless of student.
+        await adminClient
+          .from("account_activation_tokens")
+          .update({ revoked_at: new Date().toISOString() })
+          .eq("institution_id", institutionId)
+          .eq("guardian_id", guardianId)
+          .eq("target_role", "guardian")
+          .is("consumed_at", null)
+          .is("revoked_at", null);
 
-      const guardianRand = crypto.getRandomValues(new Uint8Array(6));
+        const guardianRand = crypto.getRandomValues(new Uint8Array(6));
       guardianActivationCodeOnce = Array.from(guardianRand)
         .map((b) => (b % 36).toString(36).toUpperCase())
         .join("");
-      const guardianTokenHash = await sha256Hex(`${institutionId}:${guardianActivationCodeOnce}`);
-      const guardianExpiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+        const guardianTokenHash = await sha256Hex(`${institutionId}:${guardianActivationCodeOnce}`);
+        const guardianExpiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
 
-      const { error: guardianTokenErr } = await adminClient.from("account_activation_tokens").insert({
+        const { error: guardianTokenErr } = await adminClient.from("account_activation_tokens").insert({
         institution_id: institutionId,
-        user_id: guardian.user_id ?? null,
+        user_id: null,
         target_role: "guardian",
         student_id: student.id,
         guardian_id: guardianId,
@@ -191,8 +194,12 @@ Deno.serve(async (req: Request) => {
         expires_at: guardianExpiresAt,
         created_by: ctx.userId,
       });
-      if (guardianTokenErr) {
-        return jsonResponse({ error: "GUARDIAN_ACTIVATION_TOKEN_ISSUE_FAILED" }, 500);
+        if (guardianTokenErr) {
+          if (guardianTokenErr.code === "23505") {
+            return jsonResponse({ error: "GUARDIAN_ACTIVATION_ALREADY_ISSUED_RETRY" }, 409);
+          }
+          return jsonResponse({ error: "GUARDIAN_ACTIVATION_TOKEN_ISSUE_FAILED" }, 500);
+        }
       }
     }
 

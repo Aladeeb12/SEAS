@@ -51,6 +51,17 @@ declare
     v_charge_id  uuid;
     v_blocked    boolean;
 begin
+    -- The Guardian activation index must enforce at most one outstanding
+    -- activation code per guardian across all linked students.
+    if not exists (
+        select 1
+        from pg_indexes
+        where schemaname = 'public'
+          and indexname = 'uq_guardian_active_activation_token'
+    ) then
+        raise exception 'S2_GUARDIAN_TOKEN_INDEX FAILED: active Guardian activation uniqueness index is missing.';
+    end if;
+
     -- ========================================================================
     -- SEED: 3 Institutions, 3 Users, Academic Units, Subjects, Students
     -- ========================================================================

@@ -89,7 +89,12 @@ Deno.serve(async (req: Request) => {
       expires_at: expiresAt,
       created_by: ctx.userId,
     });
-    if (insertError) return jsonResponse({ error: "GUARDIAN_ACTIVATION_TOKEN_ISSUE_FAILED" }, 500);
+    if (insertError) {
+      if (insertError.code === "23505") {
+        return jsonResponse({ error: "GUARDIAN_ACTIVATION_ALREADY_ISSUED_RETRY" }, 409);
+      }
+      return jsonResponse({ error: "GUARDIAN_ACTIVATION_TOKEN_ISSUE_FAILED" }, 500);
+    }
 
     await appendAuditLog(adminClient, {
       institutionId,
