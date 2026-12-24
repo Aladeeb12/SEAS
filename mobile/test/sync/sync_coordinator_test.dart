@@ -579,6 +579,212 @@ void main() {
       expect(await db.watchPendingOutboxCount().first, 0);
     });
 
+    test('pulls linked institutional structure, guardian, teacher and timetable records', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'institutional_pull',
+        name: 'مدرسة الترابط',
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: 'IP-001',
+        fullName: 'طالب اختبار الترابط',
+      );
+      final timestamp = DateTime.utc(2026, 12, 24, 11, 30);
+      final stamp = timestamp.toIso8601String();
+      const teacherUserId = '00000000-0000-4000-8000-000000000101';
+      final data = <String, List<Map<String, dynamic>>>{
+        'academic_years': [
+          {
+            'id': '00000000-0000-4000-8000-000000000201',
+            'institution_id': inst.id,
+            'name': '2026-2027',
+            'start_date': '2026-09-01',
+            'end_date': '2027-06-30',
+            'is_current': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'terms': [
+          {
+            'id': '00000000-0000-4000-8000-000000000202',
+            'institution_id': inst.id,
+            'academic_year_id': '00000000-0000-4000-8000-000000000201',
+            'name': 'الفصل الأول',
+            'term_order': 1,
+            'start_date': '2026-09-01',
+            'end_date': '2027-01-15',
+            'is_current': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'subjects': [
+          {
+            'id': '00000000-0000-4000-8000-000000000203',
+            'institution_id': inst.id,
+            'stage_unit_id': null,
+            'code': 'MATH-01',
+            'name': 'الرياضيات',
+            'name_en': 'Mathematics',
+            'is_active': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'teacher_profiles': [
+          {
+            'id': '00000000-0000-4000-8000-000000000204',
+            'institution_id': inst.id,
+            'user_id': teacherUserId,
+            'employee_number': 'T-101',
+            'full_name': 'المعلم التجريبي',
+            'specialization': 'رياضيات',
+            'phone': null,
+            'email': 'teacher101@seas.test',
+            'employment_status': 'active',
+            'hire_date': '2026-09-01',
+            'notes': null,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'teacher_assignments': [
+          {
+            'id': '00000000-0000-4000-8000-000000000205',
+            'institution_id': inst.id,
+            'teacher_id': teacherUserId,
+            'subject_id': '00000000-0000-4000-8000-000000000203',
+            'academic_unit_id': '00000000-0000-4000-8000-000000000206',
+            'academic_year_id': '00000000-0000-4000-8000-000000000201',
+            'term_id': '00000000-0000-4000-8000-000000000202',
+            'is_active': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'timetable_bell_schedules': [
+          {
+            'id': '00000000-0000-4000-8000-000000000207',
+            'institution_id': inst.id,
+            'academic_year_id': '00000000-0000-4000-8000-000000000201',
+            'period_number': 1,
+            'label_ar': 'الحصة الأولى',
+            'label_en': 'Period 1',
+            'start_time': '07:30:00',
+            'end_time': '08:15:00',
+            'is_break': false,
+            'created_at': stamp,
+            'updated_at': stamp,
+          },
+        ],
+        'timetable_slots': [
+          {
+            'id': '00000000-0000-4000-8000-000000000208',
+            'institution_id': inst.id,
+            'academic_year_id': '00000000-0000-4000-8000-000000000201',
+            'term_id': '00000000-0000-4000-8000-000000000202',
+            'academic_unit_id': '00000000-0000-4000-8000-000000000206',
+            'subject_id': '00000000-0000-4000-8000-000000000203',
+            'teacher_id': teacherUserId,
+            'day_of_week': 1,
+            'period_number': 1,
+            'start_time': '07:30:00',
+            'end_time': '08:15:00',
+            'room_name': 'قاعة 1',
+            'is_active': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'guardians': [
+          {
+            'id': '00000000-0000-4000-8000-000000000209',
+            'institution_id': inst.id,
+            'user_id': null,
+            'full_name': 'ولي الأمر التجريبي',
+            'phone': '700000101',
+            'email': null,
+            'is_active': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'student_guardians': [
+          {
+            'id': '00000000-0000-4000-8000-000000000210',
+            'institution_id': inst.id,
+            'student_id': student.id,
+            'guardian_id': '00000000-0000-4000-8000-000000000209',
+            'relationship_type': 'father',
+            'can_view_results': true,
+            'can_view_schedule': true,
+            'can_receive_announcements': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+      };
+
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('', 201);
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          final table = req.url.path.split('/').last;
+          expect(req.url.queryParameters['order'], 'updated_at.asc,id.asc');
+          return http.Response(
+            jsonEncode(data[table] ?? const <Map<String, dynamic>>[]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('unexpected', 404);
+      });
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000102',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'مدير المدرسة',
+        email: 'institutional-pull@seas.test',
+        role: 'institution_admin',
+        accessToken: 'institutional-pull-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.hasErrors, isFalse);
+      expect(report.pulledRemoteCount, 9);
+
+      expect((await db.select(db.academicYears).get()).single.name, '2026-2027');
+      expect((await db.select(db.academicTerms).get()).single.academicYearId,
+          '00000000-0000-4000-8000-000000000201');
+      expect((await db.select(db.subjects).get()).single.name, 'الرياضيات');
+      expect((await db.select(db.teacherProfiles).get()).single.employeeCode, 'T-101');
+      expect((await db.select(db.teacherAssignments).get()).single.teacherId, teacherUserId);
+      expect((await db.select(db.timetableBellSchedules).get()).single.label, 'الحصة الأولى');
+      expect((await db.select(db.timetableSlots).get()).single.roomName, 'قاعة 1');
+      expect((await db.select(db.guardians).get()).single.fullName, 'ولي الأمر التجريبي');
+      expect((await db.select(db.studentGuardians).get()).single.studentId, student.id);
+    });
+
     test('paginates more than 200 rows with identical microsecond timestamps without skipping ties', () async {
       final inst = await studentRepo.upsertInstitution(
         code: 'keyset_sync',
