@@ -785,6 +785,168 @@ void main() {
       expect((await db.select(db.studentGuardians).get()).single.studentId, student.id);
     });
 
+    test('pulls attendance, homework, student notes and announcements into Drift', () async {
+      final inst = await studentRepo.upsertInstitution(
+        code: 'school_ops_pull',
+        name: 'مدرسة عمليات المدرسة',
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: inst.id,
+        academicNumber: 'SOP-001',
+        fullName: 'طالب العمليات',
+      );
+      final stamp = DateTime.utc(2026, 12, 24, 12, 0).toIso8601String();
+      final data = <String, List<Map<String, dynamic>>>{
+        'attendance_sessions': [
+          {
+            'id': '00000000-0000-4000-8000-000000000301',
+            'institution_id': inst.id,
+            'academic_year_id': '00000000-0000-4000-8000-000000000201',
+            'academic_unit_id': '00000000-0000-4000-8000-000000000206',
+            'attendance_mode': 'daily',
+            'timetable_slot_id': null,
+            'subject_id': null,
+            'teacher_id': null,
+            'attendance_date': '2026-12-24',
+            'approval_status': 'approved',
+            'recorded_by': '00000000-0000-4000-8000-000000000101',
+            'approved_by': '00000000-0000-4000-8000-000000000101',
+            'approved_at': stamp,
+            'notes': 'تم اعتماد الحضور',
+            'created_at': stamp,
+            'updated_at': stamp,
+          },
+        ],
+        'homework_assignments': [
+          {
+            'id': '00000000-0000-4000-8000-000000000302',
+            'institution_id': inst.id,
+            'academic_year_id': '00000000-0000-4000-8000-000000000201',
+            'term_id': null,
+            'academic_unit_id': '00000000-0000-4000-8000-000000000206',
+            'subject_id': '00000000-0000-4000-8000-000000000203',
+            'teacher_id': '00000000-0000-4000-8000-000000000101',
+            'title': 'واجب الرياضيات',
+            'description': 'حل الأسئلة المرفقة',
+            'homework_type': 'electronic',
+            'questions_json': [
+              {'question': '1+1', 'correct_option': '2', 'marks': 1}
+            ],
+            'max_score': 10,
+            'due_at': stamp,
+            'allow_late_submission': true,
+            'require_grade_approval': true,
+            'is_published': true,
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'homework_submissions': [
+          {
+            'id': '00000000-0000-4000-8000-000000000303',
+            'institution_id': inst.id,
+            'homework_id': '00000000-0000-4000-8000-000000000302',
+            'student_id': student.id,
+            'completion_status': 'submitted',
+            'grading_status': 'pending_review',
+            'answers_json': {'1': '2'},
+            'attachment_storage_path': null,
+            'submitted_at': stamp,
+            'awarded_score': null,
+            'auto_graded_score': 1,
+            'teacher_feedback': null,
+            'graded_by': null,
+            'graded_at': null,
+            'approved_by': null,
+            'approved_at': null,
+            'created_at': stamp,
+            'updated_at': stamp,
+          },
+        ],
+        'student_notes': [
+          {
+            'id': '00000000-0000-4000-8000-000000000304',
+            'institution_id': inst.id,
+            'student_id': student.id,
+            'author_user_id': '00000000-0000-4000-8000-000000000101',
+            'note_type': 'educational',
+            'privacy_level': 'guardian_visible',
+            'title': 'ملاحظة متابعة',
+            'body': 'تحسن مستوى الطالب',
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+        'announcements': [
+          {
+            'id': '00000000-0000-4000-8000-000000000305',
+            'institution_id': inst.id,
+            'target_academic_unit_id': null,
+            'audience': 'all',
+            'title': 'إعلان اختبار',
+            'body': 'موعد الاختبار يوم الخميس',
+            'is_published': true,
+            'published_at': stamp,
+            'created_by': '00000000-0000-4000-8000-000000000101',
+            'created_at': stamp,
+            'updated_at': stamp,
+            'deleted_at': null,
+          },
+        ],
+      };
+      final mockClient = MockClient((http.Request req) async {
+        if (req.method == 'POST' && req.url.path.startsWith('/rest/v1/')) {
+          return http.Response('', 201);
+        }
+        if (req.method == 'GET' && req.url.path.startsWith('/rest/v1/')) {
+          final table = req.url.path.split('/').last;
+          return http.Response(
+            jsonEncode(data[table] ?? const <Map<String, dynamic>>[]),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('unexpected', 404);
+      });
+      final coordinator = SyncCoordinator(
+        db: db,
+        gateway: SupabaseRestGateway(
+          httpClient: mockClient,
+          baseUrl: 'https://test.supabase.co',
+          publishableKey: 'sb_publishable_test',
+        ),
+      );
+      final session = AuthSession(
+        userId: '00000000-0000-4000-8000-000000000306',
+        institutionId: inst.id,
+        institutionCode: inst.code,
+        institutionName: inst.name,
+        fullName: 'مدير المدرسة',
+        email: 'school-ops-pull@seas.test',
+        role: 'institution_admin',
+        accessToken: 'school-ops-pull-token',
+        isOfflineMode: false,
+      );
+
+      final report = await coordinator.syncAll(session);
+      expect(report.hasErrors, isFalse);
+      expect(report.pulledRemoteCount, 5);
+
+      final attendance = await db.select(db.attendanceSessions).get();
+      expect(attendance.single.approvalStatus, 'approved');
+      final homework = await db.select(db.homeworkAssignments).get();
+      expect(homework.single.title, 'واجب الرياضيات');
+      final submissions = await db.select(db.homeworkSubmissions).get();
+      expect(submissions.single.awardedScore, isNull);
+      expect(submissions.single.gradingStatus, 'pending_review');
+      final notes = await db.select(db.studentNotes).get();
+      expect(notes.single.privacyLevel, 'guardian_visible');
+      final announcements = await db.select(db.announcements).get();
+      expect(announcements.single.isPublished, isTrue);
+    });
+
     test('paginates more than 200 rows with identical microsecond timestamps without skipping ties', () async {
       final inst = await studentRepo.upsertInstitution(
         code: 'keyset_sync',
