@@ -58,6 +58,18 @@ part 'app_database.g.dart';
     SyncConflictsLog,
   ],
 )
+class SyncCursorPosition {
+  final DateTime timestampUtc;
+  final String timestampIso;
+  final String? lastId;
+
+  const SyncCursorPosition({
+    required this.timestampUtc,
+    required this.timestampIso,
+    required this.lastId,
+  });
+}
+
 class AppDatabase extends _$AppDatabase {
   static const Uuid _uuid = Uuid();
 
@@ -68,7 +80,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   static QueryExecutor _openPersistentConnection() {
     // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
@@ -144,6 +156,15 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(studentFeeCharges);
           await m.createTable(questionGroups);
           await m.createTable(examVersionSnapshots);
+        }
+        if (from < 6) {
+          await m.addColumn(syncCursors, syncCursors.lastPulledAtIso);
+          await m.addColumn(syncCursors, syncCursors.lastPulledId);
+
+          // Old cursors stored only millisecond timestamps. Reset ONLY the cursor
+          // metadata once so the first v6 sync safely replays rows from the server.
+          // Entity upserts are idempotent; no local or remote business data is deleted.
+          await customStatement('DELETE FROM sync_cursors');
         }
         await _createPerformanceIndexes();
       },
@@ -287,19 +308,53 @@ class AppDatabase extends _$AppDatabase {
     return query.watchSingle().map((row) => row.read(countExp) ?? 0);
   }
 
-  /// Reads the incremental pull watermark (`last_pulled_at`) for a synced table.
-  Future<DateTime> getSyncCursor(String tableNameKey) async {
+  /// Reads the exact composite incremental watermark for a synced table.
+  Future<SyncCursorPosition> getSyncCursorPosition(String tableNameKey) async {
     final row = await (select(syncCursors)..where((t) => t.tableNameKey.equals(tableNameKey)))
         .getSingleOrNull();
-    return row?.lastPulledAtUtc ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final timestamp = row?.lastPulledAtIso == null
+        ? (row?.lastPulledAtUtc ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)).toUtc()
+        : DateTime.parse(row!.lastPulledAtIso!).toUtc();
+    return SyncCursorPosition(
+      timestampUtc: timestamp,
+      timestampIso: row?.lastPulledAtIso ?? timestamp.toIso8601String(),
+      lastId: row?.lastPulledId,
+    );
   }
 
-  /// Advances the incremental pull watermark (`last_pulled_at`) for a synced table.
-  Future<void> setSyncCursor(String tableNameKey, DateTime cursorUtc) async {
+  /// Backwards-compatible timestamp accessor used by existing UI/tests.
+  Future<DateTime> getSyncCursor(String tableNameKey) async {
+    return (await getSyncCursorPosition(tableNameKey)).timestampUtc;
+  }
+
+  /// Advances the exact timestamp + stable id keyset after a page is committed locally.
+  Future<void> setSyncCursorPosition({
+    required String tableNameKey,
+    required DateTime timestampUtc,
+    required String timestampIso,
+    required String lastId,
+  }) async {
+    final exactUtc = DateTime.parse(timestampIso).toUtc();
     await into(syncCursors).insertOnConflictUpdate(
       SyncCursorsCompanion.insert(
         tableNameKey: tableNameKey,
-        lastPulledAtUtc: cursorUtc.toUtc(),
+        lastPulledAtUtc: exactUtc,
+        lastPulledAtIso: Value(timestampIso),
+        lastPulledId: Value(lastId),
+      ),
+    );
+  }
+
+  /// Backwards-compatible timestamp setter. A null id uses the timestamp-only
+  /// predicate until the first composite page is committed.
+  Future<void> setSyncCursor(String tableNameKey, DateTime cursorUtc) async {
+    final exact = cursorUtc.toUtc();
+    await into(syncCursors).insertOnConflictUpdate(
+      SyncCursorsCompanion.insert(
+        tableNameKey: tableNameKey,
+        lastPulledAtUtc: exact,
+        lastPulledAtIso: Value(exact.toIso8601String()),
+        lastPulledId: const Value(null),
       ),
     );
   }
