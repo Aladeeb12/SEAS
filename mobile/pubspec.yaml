@@ -33,6 +33,7 @@ dependencies:
   image: ^4.3.0
   file_picker: ^8.3.6
   path: ^1.9.0
+  path_provider: ^2.1.5
   connectivity_plus: ^6.1.1
 
   # Mobile Camera Capture & HTTP Transport
