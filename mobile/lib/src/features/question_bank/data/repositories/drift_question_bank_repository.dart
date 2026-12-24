@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:excel_community/excel_community.dart';
@@ -75,7 +74,7 @@ class DriftQuestionBankRepository implements QuestionBankRepository {
     final cleanSubject = subjectName.trim();
     final cleanText = questionText.trim();
     if (cleanSubject.isEmpty || cleanText.isEmpty) {
-      throw FormatException('المادة ونص السؤال مطلوبان.');
+      throw const FormatException('المادة ونص السؤال مطلوبان.');
     }
     if (questionType != OmrQuestionType.mcq && questionType != OmrQuestionType.trueFalse) {
       throw FormatException('نوع السؤال غير مدعوم في بنك أسئلة OMR.');
@@ -333,7 +332,9 @@ class DriftQuestionBankRepository implements QuestionBankRepository {
         cell(row, option1Col), cell(row, option2Col), cell(row, option3Col), cell(row, option4Col),
       ];
       if ([subject, topic, typeToken, text, rawCorrect, rawMarks, difficulty, ...rawOptions]
-          .every((value) => value.isEmpty)) continue;
+          .every((value) => value.isEmpty)) {
+        continue;
+      }
 
       final errors = <String>[];
       final isTrueFalse = typeToken == 'TRUE_FALSE' || typeToken == 'TF' ||
