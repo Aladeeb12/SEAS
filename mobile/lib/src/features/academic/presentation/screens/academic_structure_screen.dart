@@ -611,8 +611,8 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
         subtitleParts.add(unit.code!);
       }
       if (unit.academicYearId != null) {
-        final year = years.where((item) => item.id == unit.academicYearId).firstOrNull;
-        if (year != null) subtitleParts.add(year.name);
+        final matchingYears = years.where((item) => item.id == unit.academicYearId).toList(growable: false);
+        if (matchingYears.isNotEmpty) subtitleParts.add(matchingYears.first.name);
       }
 
       final title = Row(

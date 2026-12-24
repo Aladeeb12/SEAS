@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/config/app_platform.dart';
-import '../../../../core/config/supabase_config.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
@@ -283,7 +282,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         ),
         const SizedBox(height: 16),
 
-        // Cloud SaaS Sync Panel
+        // Connection and Synchronization Panel
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
