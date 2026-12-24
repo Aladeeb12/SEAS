@@ -9,8 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
-import '../../domain/entities/institutional_entities.dart';
 import '../../data/importers/academic_excel_importer.dart';
+import '../../domain/entities/institutional_entities.dart';
 
 /// Phase 3 Educational Structure Management Screen:
 /// - Tab 1: Academic Years & Terms
@@ -142,16 +142,22 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
       final created = await ref.read(institutionalRepositoryProvider).importAcademicStructureBatch(
         institutionId: widget.institutionId, academicYearId: year.id, drafts: valid,
       );
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
-        'تم إنشاء ${created} وحدة تعليمية جديدة، مع إعادة استخدام الوحدات الموجودة ✓',
-        'Created ${created} new units and reused existing nodes ✓',
-      ))));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+          'تم إنشاء $created وحدة تعليمية جديدة، مع إعادة استخدام الوحدات الموجودة ✓',
+          'Created $created new units and reused existing nodes ✓',
+        ))));
+      }
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
-        'تعذر استيراد الهيكل: $error', 'Structure import failed: $error',
-      ))));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+          'تعذر استيراد الهيكل: $error', 'Structure import failed: $error',
+        ))));
+      }
     } finally {
-      if (mounted) setState(() => _importingStructure = false);
+      if (mounted) {
+        setState(() => _importingStructure = false);
+      }
     }
   }
 
@@ -230,16 +236,22 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
       final count = await ref.read(institutionalRepositoryProvider).importSubjectsBatch(
         institutionId: widget.institutionId, drafts: valid,
       );
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
-        'تم استيراد ${count} مادة دراسية في معاملة واحدة ✓',
-        'Imported ${count} subjects atomically ✓',
-      ))));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+          'تم استيراد $count مادة دراسية في معاملة واحدة ✓',
+          'Imported $count subjects atomically ✓',
+        ))));
+      }
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
-        'تعذر استيراد المواد: $error', 'Subject import failed: $error',
-      ))));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t(
+          'تعذر استيراد المواد: $error', 'Subject import failed: $error',
+        ))));
+      }
     } finally {
-      if (mounted) setState(() => _importingSubjects = false);
+      if (mounted) {
+        setState(() => _importingSubjects = false);
+      }
     }
   }
 
