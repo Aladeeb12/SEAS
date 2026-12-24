@@ -454,6 +454,20 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
   }) async {
     final now = DateTime.now().toUtc();
     await _db.transaction<void>(() async {
+      final session = await (_db.select(_db.attendanceSessions)
+            ..where((t) => t.id.equals(sessionId) & t.institutionId.equals(institutionId)))
+          .getSingleOrNull();
+      if (session == null) throw StateError('جلسة الحضور غير موجودة في المؤسسة المحددة.');
+      if (session.attendanceMode != attendanceMode ||
+          session.attendanceDateIso != attendanceDateIso ||
+          session.academicUnitId != academicUnitId) {
+        throw StateError('بيانات سجل الحضور لا تطابق الجلسة المحددة.');
+      }
+      if (attendanceMode == 'lesson' &&
+          (session.timetableSlotId == null || session.subjectId == null || session.teacherId == null)) {
+        throw StateError('لا يمكن مزامنة حضور الحصة دون تحديد الجدول والمادة والمعلم في الجلسة.');
+      }
+
       final existing = await (_db.select(_db.attendanceEntries)
             ..where((t) => t.sessionId.equals(sessionId) & t.studentId.equals(studentId)))
           .getSingleOrNull();
@@ -478,6 +492,15 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               syncStatus: const Value(SyncStateValues.pending),
             ),
           );
+
+      final savedEntry = await (_db.select(_db.attendanceEntries)
+            ..where((t) => t.id.equals(entryId)))
+          .getSingle();
+      await _enqueueAttendanceEntry(
+        savedEntry,
+        session,
+        modifiedBy: existing == null ? null : recordedBy,
+      );
 
       await _db.appendAuditLog(
         institutionId: institutionId,
