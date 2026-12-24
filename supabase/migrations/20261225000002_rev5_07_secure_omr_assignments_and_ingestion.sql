@@ -309,6 +309,9 @@ begin
         for update;
 
         if found then
+            if v_assignment.assignment_status = 'cancelled' then
+                raise exception 'ASSIGNMENT_CANCELLED: a cancelled assignment cannot be reissued.';
+            end if;
             if v_assignment.exam_version_id <> p_exam_version_id then
                 raise exception 'ATTEMPT_ALREADY_ASSIGNED_TO_ANOTHER_EXAM_VERSION: %', v_student_id;
             end if;
@@ -471,30 +474,8 @@ begin
         raise exception 'INVALID_SCAN_ANSWERS';
     end if;
 
-    -- Idempotency is checked before token state because a successful first scan consumes the token.
-    select *
-    into v_existing
-    from public.answer_sheets
-    where institution_id = p_institution_id
-      and (id = p_sheet_id or idempotency_key = p_sheet_id)
-    for update;
-
-    if found then
-        if v_existing.id <> p_sheet_id
-           or v_existing.assignment_id <> p_assignment_id
-           or v_existing.token_id is null then
-            raise exception 'SCAN_IDEMPOTENCY_KEY_REUSE_MISMATCH';
-        end if;
-        return jsonb_build_object(
-            'status', 'idempotent_ok',
-            'answer_sheet_id', v_existing.id,
-            'approval_status', v_existing.approval_status,
-            'final_score', v_existing.final_score,
-            'total_marks', v_existing.total_marks
-        );
-    end if;
-
-    -- Lock parent assignment first, then its token. This serializes duplicate scans and rotations.
+    -- Lock parent assignment first, then the submitted token. This serializes
+    -- duplicate scans and reissue operations even when the scan is retried.
     select *
     into v_assignment
     from public.student_exam_assignments
@@ -526,6 +507,32 @@ begin
         )
         returning id into v_conflict_id;
         return jsonb_build_object('status', 'quarantined', 'reason_code', 'UNRECOGNIZED_QR', 'conflict_id', v_conflict_id);
+    end if;
+
+    -- A consumed token is replay-safe only for the exact original sheet and assignment.
+    -- A different hash, sheet ID or assignment cannot use idempotency to bypass token validation.
+    select *
+    into v_existing
+    from public.answer_sheets
+    where institution_id = p_institution_id
+      and (id = p_sheet_id or idempotency_key = p_sheet_id)
+    for update;
+
+    if found then
+        if v_existing.id <> p_sheet_id
+           or v_existing.assignment_id <> p_assignment_id
+           or v_existing.token_id <> v_token.id
+           or v_token.token_state <> 'consumed'
+           or v_token.consumed_by_sheet_id <> p_sheet_id then
+            raise exception 'SCAN_IDEMPOTENCY_KEY_REUSE_MISMATCH';
+        end if;
+        return jsonb_build_object(
+            'status', 'idempotent_ok',
+            'answer_sheet_id', v_existing.id,
+            'approval_status', v_existing.approval_status,
+            'final_score', v_existing.final_score,
+            'total_marks', v_existing.total_marks
+        );
     end if;
 
     if v_assignment.assignment_status = 'cancelled' then
