@@ -427,7 +427,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                   'max_marks': q.marks,
                 })
             .toList(),
-        versionCount: 4,
+        versionCount: 1,
         actorUserId: widget.userId,
       );
       versions = await stage2

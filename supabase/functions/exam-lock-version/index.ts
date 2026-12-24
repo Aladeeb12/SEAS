@@ -99,7 +99,11 @@ Deno.serve(async (req: Request) => {
     const baseRows = Array.isArray(versions?.A) ? versions!.A as AnswerQuestion[] : [];
     if (baseRows.length === 0) return jsonResponse({ error: "EXAM_HAS_NO_SERVER_ANSWER_KEY" }, 409);
 
-    const requestedRows = Array.isArray(body.questions) ? body.questions as AnswerQuestion[] : baseRows;
+    // Version A is always locked from the server-stored answer key. Client input
+    // can only request an additional shuffled variant and never replace A.
+    const requestedRows = versionCode === "A"
+      ? baseRows
+      : (Array.isArray(body.questions) ? body.questions as AnswerQuestion[] : baseRows);
     const canonical = canonicalQuestions(requestedRows);
     if (versionCode !== "A") {
       const base = canonicalQuestions(baseRows);
