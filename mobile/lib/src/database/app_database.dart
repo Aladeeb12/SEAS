@@ -330,7 +330,6 @@ class AppDatabase extends _$AppDatabase {
   /// Advances the exact timestamp + stable id keyset after a page is committed locally.
   Future<void> setSyncCursorPosition({
     required String tableNameKey,
-    required DateTime timestampUtc,
     required String timestampIso,
     required String lastId,
   }) async {
