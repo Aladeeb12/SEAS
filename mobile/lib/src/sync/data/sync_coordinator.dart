@@ -287,6 +287,26 @@ class SyncCoordinator {
         await (_db.update(_db.institutions)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const InstitutionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'academic_years':
+        await (_db.update(_db.academicYears)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const AcademicYearsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'terms':
+        await (_db.update(_db.academicTerms)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const AcademicTermsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'subjects':
+        await (_db.update(_db.subjects)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const SubjectsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'guardians':
+        await (_db.update(_db.guardians)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const GuardiansCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'student_guardians':
+        await (_db.update(_db.studentGuardians)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentGuardiansCompanion(syncStatus: Value(SyncStateValues.synced)));
       case 'academic_units':
         await (_db.update(_db.academicUnits)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
@@ -307,6 +327,30 @@ class SyncCoordinator {
         await (_db.update(_db.submissions)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const SubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'attendance_sessions':
+        await (_db.update(_db.attendanceSessions)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const AttendanceSessionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'homework_assignments':
+        await (_db.update(_db.homeworkAssignments)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const HomeworkAssignmentsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'homework_submissions':
+        await (_db.update(_db.homeworkSubmissions)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const HomeworkSubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'student_notes':
+        await (_db.update(_db.studentNotes)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentNotesCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'announcements':
+        await (_db.update(_db.announcements)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const AnnouncementsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'notifications':
+        await (_db.update(_db.appNotifications)
+              ..where((t) => t.id.equals(entityId) & t.createdAt.equals(expectedUpdatedAt)))
+            .write(const AppNotificationsCompanion(syncStatus: Value(SyncStateValues.synced)));
       case 'teacher_profiles':
         await (_db.update(_db.teacherProfiles)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
