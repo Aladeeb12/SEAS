@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io' show SocketException;
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' show ClientException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/config/app_platform.dart';
@@ -28,7 +31,9 @@ class UnifiedLoginScreen extends ConsumerStatefulWidget {
 }
 
 class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
-  int _authMode = 0; // 0: Cloud Sign-In, 1: Offline Local Unlock
+  bool _offlineMode = false;
+  bool _connectionChecked = false;
+  bool _checkingConnection = false;
 
   final TextEditingController _cloudEmailCtrl = TextEditingController();
   final TextEditingController _cloudPassCtrl = TextEditingController();
@@ -41,6 +46,28 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
   bool _rememberMe = true;
   String? _errorMsg;
   String? _infoMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_detectConnection());
+  }
+
+  Future<void> _detectConnection() async {
+    if (mounted) setState(() => _checkingConnection = true);
+    try {
+      final results = await Connectivity().checkConnectivity();
+      if (!mounted) return;
+      setState(() {
+        _offlineMode = results.contains(ConnectivityResult.none);
+        _connectionChecked = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _connectionChecked = true);
+    } finally {
+      if (mounted) setState(() => _checkingConnection = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -78,7 +105,21 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           );
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
+        final transportUnavailable = e is TimeoutException ||
+            e is ClientException ||
+            e is SocketException;
+        setState(() {
+          if (transportUnavailable) {
+            _offlineMode = true;
+            _connectionChecked = true;
+            _errorMsg = s.t(
+              'تعذر الوصول إلى خادم المؤسسة. يمكنك المتابعة بحساب سبق تفعيله على هذا الجهاز باستخدام اسم المستخدم ورمز الدخول المحلي.',
+              'The institution server is unreachable. You can continue with an account already activated on this device using its local username and PIN.',
+            );
+          } else {
+            _errorMsg = e.toString().replaceFirst('Exception: ', '');
+          }
+        });
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -308,7 +349,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     final instNameCtrl = TextEditingController();
     final instCodeCtrl = TextEditingController();
     final adminNameCtrl = TextEditingController();
-    final adminEmailCtrl = TextEditingController();
+    final adminIdentifierCtrl = TextEditingController();
     final pinCtrl = TextEditingController();
     var category = InstitutionCategory.school;
     String? dialogError;
@@ -365,10 +406,10 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                   ),
                   const SizedBox(height: 10),
                   TextField(
-                    controller: adminEmailCtrl,
-                    keyboardType: TextInputType.emailAddress,
+                    controller: adminIdentifierCtrl,
                     decoration: InputDecoration(
-                      labelText: s.t('البريد الإلكتروني لمدير المؤسسة', 'Administrator Email'),
+                      labelText: s.t('اسم المستخدم لمدير المؤسسة', 'Administrator Username'),
+                      hintText: 'admin',
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -403,7 +444,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                 if (instNameCtrl.text.trim().isEmpty ||
                     instCodeCtrl.text.trim().isEmpty ||
                     adminNameCtrl.text.trim().isEmpty ||
-                    adminEmailCtrl.text.trim().isEmpty ||
+                    adminIdentifierCtrl.text.trim().isEmpty ||
                     pinCtrl.text.trim().length < 6) {
                   setDialogState(() {
                     dialogError = s.t(
@@ -418,7 +459,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       institutionCode: instCodeCtrl.text.trim(),
                       institutionType: category.wireValue,
                       adminFullName: adminNameCtrl.text.trim(),
-                      adminEmail: adminEmailCtrl.text.trim(),
+                      adminIdentifier: adminIdentifierCtrl.text.trim(),
                       strongPin: pinCtrl.text.trim(),
                     );
                 if (ctx.mounted) Navigator.of(ctx).pop();
@@ -433,7 +474,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     instNameCtrl.dispose();
     instCodeCtrl.dispose();
     adminNameCtrl.dispose();
-    adminEmailCtrl.dispose();
+    adminIdentifierCtrl.dispose();
     pinCtrl.dispose();
   }
 
@@ -488,28 +529,40 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                     ),
                     const SizedBox(height: 18),
-                    SegmentedButton<int>(
-                      segments: [
-                        ButtonSegment<int>(
-                          value: 0,
-                          icon: const Icon(Icons.cloud_done_outlined),
-                          label: Text(s.t('دخول سحابي موحّد', 'Cloud Sign In')),
+                    if (_connectionChecked) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: tokens.subtleSurface,
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                        ButtonSegment<int>(
-                          value: 1,
-                          icon: const Icon(Icons.offline_bolt_outlined),
-                          label: Text(s.t('جلسة محلية (أوفلاين)', 'Offline Unlock')),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _offlineMode ? Icons.wifi_off_rounded : Icons.wifi_rounded,
+                              color: _offlineMode ? tokens.warning : tokens.success,
+                              size: 19,
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                _offlineMode
+                                    ? s.t('لا يوجد اتصال بالخادم — تسجيل الدخول المحلي متاح للحسابات المحفوظة.', 'Server unavailable — local sign-in is available for saved accounts.')
+                                    : s.t('أدخل بيانات حساب المؤسسة للمتابعة.', 'Enter your institution account to continue.'),
+                                style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                      selected: <int>{_authMode},
-                      onSelectionChanged: (sel) => setState(() {
-                        _authMode = sel.first;
-                        _errorMsg = null;
-                        _infoMsg = null;
-                      }),
-                    ),
-                    const SizedBox(height: 16),
-                    if (_authMode == 0) _buildCloudForm(s, tokens) else _buildOfflineForm(s, tokens),
+                      ),
+                      const SizedBox(height: 16),
+                      if (_offlineMode) _buildOfflineForm(s, tokens) else _buildCloudForm(s, tokens),
+                    ] else ...[
+                      const SizedBox(height: 28),
+                      const Center(child: CircularProgressIndicator()),
+                      const SizedBox(height: 12),
+                      Center(child: Text(s.t('جارٍ التحقق من الاتصال...', 'Checking connection...'))),
+                    ],
                     if (_infoMsg != null) ...[
                       const SizedBox(height: 12),
                       Container(
@@ -566,8 +619,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           ),
           child: Text(
             s.t(
-              'تسجيل دخول موثّق عبر Supabase Auth لجميع الأدوار: الإدارة، المعلمين، المحاسب، المصححين، الطالب، وولي الأمر.',
-              'Authenticated Supabase Auth sign-in for Administration, Teachers, Accountant, Examiners, Students & Guardians.',
+              'تسجيل دخول آمن لحساب المؤسسة. استخدم البريد المسجل للحسابات التي تعتمد البريد الإلكتروني.',
+              'Secure institution account sign-in. Use the registered email for accounts configured with email credentials.',
             ),
             style: TextStyle(fontSize: 12, color: tokens.textSecondary),
           ),
@@ -577,7 +630,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           controller: _cloudEmailCtrl,
           keyboardType: TextInputType.emailAddress,
           decoration: InputDecoration(
-            labelText: s.emailLabel,
+            labelText: s.t('البريد الإلكتروني للحساب', 'Account Email'),
             prefixIcon: const Icon(Icons.email_outlined),
           ),
         ),
@@ -639,7 +692,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
         TextField(
           controller: _localUserCtrl,
           decoration: InputDecoration(
-            labelText: s.t('البريد الإلكتروني / اسم المستخدم المحفوظ', 'Cached Email / Username'),
+            labelText: s.t('اسم المستخدم المحفوظ على هذا الجهاز', 'Username saved on this device'),
             prefixIcon: const Icon(Icons.person_outline),
           ),
         ),
@@ -654,6 +707,12 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           onSubmitted: (_) => unawaited(_submitLocalUnlock()),
         ),
         const SizedBox(height: 16),
+        OutlinedButton.icon(
+          onPressed: _checkingConnection ? null : () => unawaited(_detectConnection()),
+          icon: const Icon(Icons.refresh),
+          label: Text(s.t('إعادة فحص الاتصال', 'Check Connection Again')),
+        ),
+        const SizedBox(height: 8),
         FilledButton.icon(
           onPressed: _submitting ? null : () => unawaited(_submitLocalUnlock()),
           icon: const Icon(Icons.lock_open_outlined),

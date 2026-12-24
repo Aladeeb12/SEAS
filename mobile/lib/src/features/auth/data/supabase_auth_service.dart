@@ -123,7 +123,7 @@ class SupabaseAuthService {
     required String institutionCode,
     required String institutionType,
     required String adminFullName,
-    required String adminEmail,
+    required String adminIdentifier,
     required String strongPin,
     required StudentRepository studentRepo,
     required UserManagementRepository userRepo,
@@ -143,7 +143,7 @@ class SupabaseAuthService {
     final user = await userRepo.upsertUser(
       institutionId: inst.id,
       fullName: adminFullName.trim(),
-      emailOrUsername: adminEmail.trim(),
+      emailOrUsername: adminIdentifier.trim(),
       role: AppRole.institutionOwner,
       permissions: UserPermissions.fullAdmin,
       newLocalPin: strongPin.trim(),

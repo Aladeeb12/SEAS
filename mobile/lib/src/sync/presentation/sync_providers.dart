@@ -122,7 +122,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     required String institutionCode,
     required String institutionType,
     required String adminFullName,
-    required String adminEmail,
+    required String adminIdentifier,
     required String strongPin,
   }) async {
     final auth = ref.read(supabaseAuthServiceProvider);
@@ -133,7 +133,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
       institutionCode: institutionCode,
       institutionType: institutionType,
       adminFullName: adminFullName,
-      adminEmail: adminEmail,
+      adminIdentifier: adminIdentifier,
       strongPin: strongPin,
       studentRepo: studentRepo,
       userRepo: userRepo,
