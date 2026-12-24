@@ -11,8 +11,8 @@ import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../auth/domain/entities/user_account_entity.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
-import '../../domain/entities/institutional_entities.dart';
 import '../../data/importers/teacher_excel_importer.dart';
+import '../../domain/entities/institutional_entities.dart';
 import 'teacher_360_screen.dart';
 
 /// Stage 3 Unified **Teacher Profiles & Multi-Class Assignments** Screen.
