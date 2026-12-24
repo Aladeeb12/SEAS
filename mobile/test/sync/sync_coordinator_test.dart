@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
@@ -1162,7 +1161,7 @@ void main() {
       );
 
       final report = await coordinator.syncAll(session);
-      expect(report.hasErrors, isFalse);
+      expect(report.hasErrors, isFalse, reason: report.errorMessage ?? 'failedCount=${report.failedCount}');
       expect(report.pulledRemoteCount, 201);
       expect(studentPageCalls, 2);
 
