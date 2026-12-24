@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
@@ -13,6 +13,7 @@ import '../../../../database/app_database.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../auth/domain/entities/auth_session.dart';
+import '../../../academic/domain/entities/student_entity.dart';
 import '../../../omr_grading/presentation/providers/omr_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
@@ -523,7 +524,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   Future<void> _cacheIssuedAssignments({
     required String examId,
     required List<dynamic> rows,
-    required Map<String, dynamic> studentById,
+    required Map<String, StudentEntity> studentById,
   }) async {
     final db = ref.read(appDatabaseProvider);
     final now = DateTime.now().toUtc();
@@ -599,7 +600,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       }
 
       // Assign each student to exactly one locked version for this attempt.
-      final groups = List.generate(serverVersions.length, (_) => <dynamic>[]);
+      final groups = List<List<StudentEntity>>.generate(serverVersions.length, (_) => <StudentEntity>[]);
       for (var i = 0; i < students.length; i++) {
         groups[i % groups.length].add(students[i]);
       }
@@ -622,14 +623,14 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
               'exam_id': exam.id,
               'exam_version_id': versionId,
               'attempt_number': 1,
-              'student_ids': chunk.map((s) => s.id as String).toList(),
+              'student_ids': chunk.map((s) => s.id).toList(),
             },
           );
           final assignments = issued['assignments'];
           if (assignments is! List || assignments.length != chunk.length) {
             throw StateError('لم يصدر الخادم تعييناً ورمزاً لكل طالب في الدفعة.');
           }
-          final byStudent = <String, dynamic>{for (final student in chunk) student.id as String: student};
+          final byStudent = <String, StudentEntity>{for (final student in chunk) student.id: student};
           await _cacheIssuedAssignments(
             examId: exam.id,
             rows: assignments,
@@ -639,6 +640,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
           for (final raw in assignments) {
             final assignment = Map<String, dynamic>.from(raw as Map);
             final student = byStudent[assignment['student_id'].toString()];
+            if (student == null) throw StateError('تعيين طالب غير موجود في الدفعة الحالية.');
             final rawToken = assignment['raw_token']?.toString() ?? '';
             if (rawToken.length != 64) {
               throw StateError('الخادم لم يُرجع رمز الطباعة المؤقت للطالب.');
