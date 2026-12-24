@@ -166,6 +166,20 @@ void main() {
       expect(parsed[1].academicNumber, '240919');
     });
 
+    test('builds and reads an Arabic XLSX student roster template', () async {
+      final bytes = OfflineXlsxGradebookExporter.buildStudentImportXlsxTemplate();
+      expect(bytes.length, greaterThan(500));
+      expect(bytes.take(2).toList(), [0x50, 0x4B]);
+
+      final parsed = await OfflineXlsxGradebookExporter.parseStudentsSpreadsheet(bytes);
+      expect(parsed, hasLength(1));
+      expect(parsed.single.academicNumber, '240918');
+      expect(parsed.single.fullName, 'أحمد محمد العتيبي');
+      expect(parsed.single.seatingNumber, '918');
+      expect(parsed.single.classSection, 'الثالث الثانوي - أ');
+      expect(parsed.single.validationError, isNull);
+    });
+
     test('exports official Arabic RTL PDF gradebook & psychometric report in background Isolate', () async {
       final report = _buildSampleReport();
       final pdfExporter = OfflinePdfGradebookExporter(fontLoader: _loadDiskFonts);

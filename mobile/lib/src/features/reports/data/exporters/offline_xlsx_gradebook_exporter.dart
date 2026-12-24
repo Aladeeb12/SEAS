@@ -169,15 +169,14 @@ final class OfflineXlsxGradebookExporter {
       return cell?.displayText.toString().trim() ?? '';
     }
 
-    String normalizeHeader(String value) => value
-        .toLowerCase()
-        .replaceAll(RegExp(r'[\s_\-:/().]+'), '')
-        .replaceAll('أ', 'ا')
-        .replaceAll('إ', 'ا')
-        .replaceAll('آ', 'ا')
-        .replaceAll('ة', 'ه');
+    final normalizeHeader = _normalizeImportHeader;
 
     final headers = rows.first.map((cell) => normalizeHeader(cell?.displayText.toString() ?? '')).toList();
+    const recognizedHeaders = <String>{
+      'الرقمالاكاديمي', 'رقمالطالب', 'academicnumber', 'academicid', 'studentid',
+      'اسمالطالب', 'الاسم', 'fullname', 'studentname', 'name',
+    };
+    final hasHeader = headers.any(recognizedHeaders.contains);
     int column(List<String> aliases, int fallback) {
       final index = headers.indexWhere(aliases.contains);
       return index >= 0 ? index : fallback;
@@ -199,7 +198,7 @@ final class OfflineXlsxGradebookExporter {
     );
 
     final output = <ImportedStudentRow>[];
-    for (var index = 1; index < rows.length; index++) {
+    for (var index = hasHeader ? 1 : 0; index < rows.length; index++) {
       final row = rows[index];
       final code = cellText(row, academicCol);
       final name = cellText(row, nameCol);
@@ -239,42 +238,56 @@ final class OfflineXlsxGradebookExporter {
       content = content.substring(1);
     }
 
-    final lines = const LineSplitter()
-        .convert(content)
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    if (lines.isEmpty) return const [];
+    final lines = const LineSplitter().convert(content);
+    final firstDataLine = lines.indexWhere((line) => line.trim().isNotEmpty);
+    if (firstDataLine < 0) return const <ImportedStudentRow>[];
 
-    final delimiter = lines.first.contains(';') && !lines.first.contains(',') ? ';' : ',';
+    final firstCells = _splitCsvLine(
+      lines[firstDataLine],
+      lines[firstDataLine].contains(';') && !lines[firstDataLine].contains(',') ? ';' : ',',
+    );
+    final firstCode = firstCells.isNotEmpty ? _normalizeImportHeader(firstCells.first) : '';
+    final hasHeader = firstCode.contains('الرقمالاكاديمي') ||
+        firstCode.contains('رقمالطالب') ||
+        firstCode.contains('academicnumber') ||
+        firstCode == 'studentid' ||
+        firstCode == 'id';
+    final delimiter = lines[firstDataLine].contains(';') && !lines[firstDataLine].contains(',') ? ';' : ',';
     final result = <ImportedStudentRow>[];
 
     for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trim().isEmpty || (hasHeader && i == firstDataLine)) continue;
       final cols = _splitCsvLine(lines[i], delimiter);
-      if (cols.length < 2) continue;
-      final code = cols[0].trim();
-      final name = cols[1].trim();
-      // Skip header line automatically
-      if (i == 0 &&
-          (code.contains('الرقم') ||
-              code.toLowerCase().contains('id') ||
-              code.toLowerCase().contains('code') ||
-              code.toLowerCase().contains('academic'))) {
-        continue;
-      }
-      if (code.isEmpty || name.isEmpty) continue;
-      result.add(
-        ImportedStudentRow(
-          sourceRow: i + 1,
-          academicNumber: code,
-          fullName: name,
-          classSection: cols.length > 2 && cols[2].trim().isNotEmpty ? cols[2].trim() : null,
-          guardianPhone: cols.length > 3 && cols[3].trim().isNotEmpty ? cols[3].trim() : null,
-        ),
-      );
+      final code = cols.isNotEmpty ? cols[0].trim() : '';
+      final name = cols.length > 1 ? cols[1].trim() : '';
+      final hasSeatColumn = cols.length >= 5;
+      final seat = hasSeatColumn && cols[2].trim().isNotEmpty ? cols[2].trim() : null;
+      final classValue = hasSeatColumn ? (cols.length > 3 ? cols[3].trim() : '') : (cols.length > 2 ? cols[2].trim() : '');
+      final guardianValue = hasSeatColumn ? (cols.length > 4 ? cols[4].trim() : '') : (cols.length > 3 ? cols[3].trim() : '');
+      final errors = <String>[];
+      if (code.isEmpty) errors.add('الرقم الأكاديمي مفقود');
+      if (name.isEmpty) errors.add('اسم الطالب مفقود');
+
+      result.add(ImportedStudentRow(
+        sourceRow: i + 1,
+        academicNumber: code,
+        fullName: name,
+        seatingNumber: seat,
+        classSection: classValue.isEmpty ? null : classValue,
+        guardianPhone: guardianValue.isEmpty ? null : guardianValue,
+        validationError: errors.isEmpty ? null : errors.join('، '),
+      ));
     }
     return result;
   }
+
+  static String _normalizeImportHeader(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s_\-:/().]+'), '')
+      .replaceAll('أ', 'ا')
+      .replaceAll('إ', 'ا')
+      .replaceAll('آ', 'ا')
+      .replaceAll('ة', 'ه');
 
   static List<String> _splitCsvLine(String line, String delimiter) {
     final fields = <String>[];
