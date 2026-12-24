@@ -139,7 +139,7 @@ class SyncCoordinator {
       // Stage 1: Push Outbox Queue in Strict Foreign-Key Dependency Order
       // ---------------------------------------------------------------------
       for (final entityType in _pushOrder) {
-        final entries = await (_db.select(_db.syncOutboxEntries)
+        final pendingEntries = await (_db.select(_db.syncOutboxEntries)
               ..where((t) => t.entityType.equals(entityType))
               // Give never-attempted rows priority so a permanently failing early
               // batch cannot starve later records of the same entity type.
@@ -147,8 +147,15 @@ class SyncCoordinator {
                 (t) => OrderingTerm.asc(t.retryCount),
                 (t) => OrderingTerm.asc(t.createdAt),
               ])
-              ..limit(50))
+            )
             .get();
+        // One local database may hold cached data for more than one institution.
+        // Never push another tenant's outbox rows using the currently active session.
+        final entries = pendingEntries.where((entry) {
+          final row = jsonDecode(entry.payloadJson) as Map<String, dynamic>;
+          final rowInstitutionId = entityType == 'institutions' ? row['id'] : row['institution_id'];
+          return rowInstitutionId?.toString() == session.institutionId;
+        }).take(50).toList(growable: false);
 
         if (entries.isEmpty) continue;
 
@@ -193,7 +200,9 @@ class SyncCoordinator {
       // Stage 2: Upload Decoupled Compressed Audit JPEGs (`media_upload_queue`)
       // ---------------------------------------------------------------------
       final pendingMedia = await (_db.select(_db.mediaUploadQueue)
-            ..where((t) => t.uploadStatus.equals('pending') | t.uploadStatus.equals('failed'))
+            ..where((t) =>
+                (t.uploadStatus.equals('pending') | t.uploadStatus.equals('failed')) &
+                t.remoteStoragePath.like('${session.institutionId}/%'))
             ..limit(20))
           .get();
 
@@ -249,7 +258,9 @@ class SyncCoordinator {
       // Rows remain locally persisted as a retry/idempotency ledger.
       // ---------------------------------------------------------------------
       final pendingOmrScans = await (_db.select(_db.pendingOmrScans)
-            ..where((t) => t.syncStatus.equals('pending') | t.syncStatus.equals('failed'))
+            ..where((t) =>
+                t.institutionId.equals(session.institutionId) &
+                (t.syncStatus.equals('pending') | t.syncStatus.equals('failed')))
             ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
             ..limit(25))
           .get();
@@ -414,7 +425,8 @@ class SyncCoordinator {
       // avoids relying on SQLite's millisecond-only DateTime storage.
       // ---------------------------------------------------------------------
       for (final table in _pullTables) {
-        var cursor = await _db.getSyncCursorPosition(table);
+        final cursorKey = '${session.institutionId}:$table';
+        var cursor = await _db.getSyncCursorPosition(cursorKey);
         while (true) {
           final remoteRows = await _gateway.pullSince(
             table: table,
@@ -444,7 +456,7 @@ class SyncCoordinator {
           }
           final lastUpdated = DateTime.parse(lastUpdatedIso).toUtc();
           await _db.setSyncCursorPosition(
-            tableNameKey: table,
+            tableNameKey: cursorKey,
             timestampIso: lastUpdatedIso,
             lastId: lastId,
           );
