@@ -45,10 +45,12 @@ void main() {
     expect(created, 9);
     final units = await repo.watchAcademicUnits(institutionId).first;
     expect(units.where((unit) => unit.unitLevel == 'stage'), hasLength(2));
-    final sectionA = units.firstWhere((unit) => unit.unitLevel == 'section' && unit.name == 'أ');
-    final parentClass = units.firstWhere((unit) => unit.id == sectionA.parentId);
-    expect(parentClass.unitLevel, 'class');
-    expect(parentClass.name, 'الفصل 3');
+    final classThree = units.firstWhere((unit) => unit.unitLevel == 'class' && unit.name == 'الفصل 3');
+    final sectionA = units.firstWhere(
+      (unit) => unit.unitLevel == 'section' && unit.name == 'أ' && unit.parentId == classThree.id,
+    );
+    expect(sectionA.parentId, classThree.id);
+    expect(classThree.parentId, isNotNull);
 
     final secondImport = await repo.importAcademicStructureBatch(
       institutionId: institutionId,
