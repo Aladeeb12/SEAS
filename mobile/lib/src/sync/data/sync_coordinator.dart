@@ -119,7 +119,12 @@ class SyncCoordinator {
       for (final entityType in _pushOrder) {
         final entries = await (_db.select(_db.syncOutboxEntries)
               ..where((t) => t.entityType.equals(entityType))
-              ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
+              // Give never-attempted rows priority so a permanently failing early
+              // batch cannot starve later records of the same entity type.
+              ..orderBy([
+                (t) => OrderingTerm.asc(t.retryCount),
+                (t) => OrderingTerm.asc(t.createdAt),
+              ])
               ..limit(50))
             .get();
 
