@@ -417,7 +417,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                               );
                           if (ctx.mounted) Navigator.of(ctx).pop();
                         } catch (e) {
-                          setDlg(() => err = e.toString().replaceFirst('Bad state: ', ''));
+                          setDlg(() => err = s.t('تعذر حفظ الحصة. تحقق من تعارض الوقت وصلاحياتك ثم حاول مجدداً.', 'Could not save the lesson. Check for a time conflict and verify your permissions.'));
                         }
                       },
                 child: Text(s.save),
