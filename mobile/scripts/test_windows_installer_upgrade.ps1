@@ -89,22 +89,12 @@ $attachmentDir = Join-Path $documents "seas_omr_pending_attachments"
 # %APPDATA%\\edu.seas\\seas_mobile\\shared_preferences.json.
 $prefsDir = Join-Path $env:APPDATA "edu.seas\\seas_mobile"
 New-Item -ItemType Directory -Path $documents,$attachmentDir,$prefsDir -Force | Out-Null
-$dbSeeder = Join-Path $outputRoot "seed-upgrade-db.py"
-@'
-import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.execute("CREATE TABLE IF NOT EXISTS upgrade_probe (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-db.execute("INSERT OR REPLACE INTO upgrade_probe(key, value) VALUES (?, ?)",
-           ("pending_outbox_payload", "offline-change-must-survive"))
-db.commit()
-db.close()
-'@ | Set-Content -Path $dbSeeder -Encoding UTF8
-python $dbSeeder $dbPath
-if ($LASTEXITCODE -ne 0) { throw "Could not seed the local SQLite upgrade test database." }
-
-# Launch v1 once so the real Drift schema (including sync_outbox and
-# media_upload_queue) is created before we seed offline rows.
+# Launch v1 first. Drift must create its real schema before the test seeds
+# pending offline rows; never place a synthetic empty database over its file.
 Start-And-StopSeas (Join-Path $installDir "seas_mobile.exe")
+if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
+    throw "SEAS did not create the expected Drift database at $dbPath."
+}
 
 $attachment = Join-Path $attachmentDir "pending-upgrade-test.bin"
 [IO.File]::WriteAllText($attachment, "unsynced-attachment")
@@ -112,8 +102,12 @@ $dbSeedReal = Join-Path $outputRoot "seed-real-drift-queues.py"
 @'
 import sqlite3, sys, time
 db = sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 assert "sync_outbox" in tables and "media_upload_queue" in tables, sorted(tables)
+db.execute("CREATE TABLE IF NOT EXISTS upgrade_probe (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+db.execute("INSERT OR REPLACE INTO upgrade_probe(key, value) VALUES (?, ?)",
+           ("pending_outbox_payload", "offline-change-must-survive"))
 now = int(time.time() * 1000)
 payload = '{"id":"upgrade-offline-student-1","academic_number":"UPGRADE-001","full_name":"Offline update preservation probe"}'
 db.execute("""
