@@ -36,6 +36,8 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
   InstitutionCategory _category = InstitutionCategory.school;
   String _defaultLocale = 'ar';
   bool _portalEnabled = true;
+  bool _feesEnabled = false;
+  String _feeAdmissionPolicy = 'allow';
   String? _logoBase64;
   bool _clearLogo = false;
   bool _initialized = false;
@@ -64,6 +66,8 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
     _category = InstitutionCategory.fromWire(entity.institutionType);
     _defaultLocale = entity.defaultLocale;
     _portalEnabled = entity.portalEnabled;
+    _feesEnabled = entity.feesEnabled;
+    _feeAdmissionPolicy = entity.feeAdmissionPolicy;
     _logoBase64 = entity.logoBase64;
   }
 
@@ -136,6 +140,8 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
             contactEmail: _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
             address: _addressCtrl.text.trim().isEmpty ? null : _addressCtrl.text.trim(),
             portalEnabled: _portalEnabled,
+            feesEnabled: _feesEnabled,
+            feeAdmissionPolicy: _feeAdmissionPolicy,
           );
 
       await ref.read(authSessionProvider.notifier).updateSessionInstitutionMetadata(
@@ -403,6 +409,68 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                       value: _portalEnabled,
                       onChanged: (v) => setState(() => _portalEnabled = v),
                     ),
+                    const Divider(height: 24),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(s.t('تفعيل الرسوم الدراسية', 'Enable Institution Fees')),
+                      subtitle: Text(s.t(
+                        'عند التعطيل لا تُفرض قواعد الرسوم على قبول الطالب أو حضوره. يحتفظ النظام بكل السجلات والمدفوعات السابقة.',
+                        'When disabled, fee admission and attendance restrictions are inactive. Existing fee history is retained.',
+                      )),
+                      value: _feesEnabled,
+                      onChanged: (v) => setState(() {
+                        _feesEnabled = v;
+                        if (!v) _feeAdmissionPolicy = 'allow';
+                      }),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      value: _feeAdmissionPolicy,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: s.t('سياسة الرسوم والقبول', 'Fee & Admission Policy'),
+                        prefixIcon: const Icon(Icons.account_balance_wallet_outlined),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: 'allow',
+                          child: Text(s.t('تسجيل وحضور دون منع', 'No admission or attendance blocking')),
+                        ),
+                        DropdownMenuItem(
+                          value: 'require_fee_setup',
+                          child: Text(s.t('لا يُفعّل الطالب قبل إعداد رسومه', 'Require a fee account before activation')),
+                        ),
+                        DropdownMenuItem(
+                          value: 'block_unpaid_entry',
+                          child: Text(s.t('منع تسجيل الحضور عند وجود متبقي', 'Block attendance while a balance is due')),
+                        ),
+                      ],
+                      onChanged: !_feesEnabled
+                          ? null
+                          : (value) => setState(() => _feeAdmissionPolicy = value ?? 'allow'),
+                    ),
+                    if (_feesEnabled && _feeAdmissionPolicy == 'require_fee_setup')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          s.t(
+                            'يُسجّل الطالب بحالة «بانتظار الرسوم» حتى يُنشأ له حساب ورسوم أو يُسجّل إعفاء، ثم يستطيع المدير تفعيل قيده.',
+                            'New students remain pending fees until a charge or exemption exists; an authorized manager can then activate enrollment.',
+                          ),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (_feesEnabled && _feeAdmissionPolicy == 'block_unpaid_entry')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          s.t(
+                            'يبقى الطالب مسجلاً، لكن لا يمكن اعتماد حضوره اليومي أو الحصصي حتى تسوية المتبقي أو تسجيل إعفاء.',
+                            'Students remain enrolled, but daily and lesson attendance is rejected until dues are settled or an exemption is recorded.',
+                          ),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
                     const SizedBox(height: 14),
                     FilledButton.icon(
                       onPressed: _saving ? null : () => unawaited(_saveSettings()),
