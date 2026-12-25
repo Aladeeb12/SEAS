@@ -1059,6 +1059,34 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           );
         }
 
+        // Parent account must reach Supabase before its child fee charge.
+        // This keeps a batch generated offline valid when the FK is enforced
+        // during the later ordered sync push.
+        final accountForSync = await (_db.select(_db.studentFeeAccounts)
+              ..where((a) => a.id.equals(accountId)))
+            .getSingle();
+        await _db.enqueueOutboxChange(
+          entityType: 'student_fee_accounts',
+          entityId: accountId,
+          operation: 'upsert',
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': accountId,
+            'institution_id': institutionId,
+            'student_id': student.id,
+            'academic_year_id': academicYearId,
+            'currency_code': accountForSync.currencyCode,
+            'total_charged': accountForSync.totalCharged,
+            'total_discounts': accountForSync.totalDiscounts,
+            'total_paid': accountForSync.totalPaid,
+            'balance_due': accountForSync.balanceDue,
+            'account_status': accountForSync.accountStatus,
+            'is_exempted': accountForSync.isExempted,
+            'exemption_reason': accountForSync.exemptionReason,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+
         final dbScope = targetScope == 'institution'
             ? 'all'
             : (targetScope == 'academic_unit' ? 'class' : targetScope);
