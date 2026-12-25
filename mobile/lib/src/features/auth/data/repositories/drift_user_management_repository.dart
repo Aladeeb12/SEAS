@@ -251,7 +251,12 @@ class DriftUserManagementRepository implements UserManagementRepository {
     required String pinOrPassword,
   }) async {
     final cleanLogin = emailOrUsername.trim().toLowerCase();
-    final enteredPhone = cleanLogin.replaceAll(RegExp(r'[^0-9]'), '');
+    String canonicalPhone(String value) {
+      final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
+      // 00967... and +967... represent the same international number.
+      return digits.startsWith('00') ? digits.substring(2) : digits;
+    }
+    final enteredPhone = canonicalPhone(cleanLogin);
     final rows = await (_db.select(_db.appUsers)
           ..where(
             (t) => t.isActive.equals(true) & t.deletedAt.isNull(),
@@ -265,7 +270,7 @@ class DriftUserManagementRepository implements UserManagementRepository {
         return true;
       }
       if (enteredPhone.length < 9 || enteredPhone.length > 15) return false;
-      final storedPhone = (candidate.phone ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+      final storedPhone = canonicalPhone(candidate.phone ?? '');
       return storedPhone.isNotEmpty && storedPhone == enteredPhone;
     }).toList(growable: false);
     if (matches.length != 1) return null;
