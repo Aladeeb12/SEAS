@@ -12,7 +12,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 adb wait-for-device
 adb install "$BASELINE_APK"
 
-# Start the real app once so Drift creates its real schema in app documents.
+# Start the real app once so Drift creates its native schema and documents path.
 adb shell monkey -p "$PACKAGE" 1 >/dev/null
 for attempt in $(seq 1 20); do
   if adb shell run-as "$PACKAGE" test -f "app_flutter/$DB_NAME"; then
@@ -23,16 +23,15 @@ done
 adb shell run-as "$PACKAGE" test -f "app_flutter/$DB_NAME"
 adb shell am force-stop "$PACKAGE"
 
-# Pull the app-created Drift database, add one real outbox record and one real
-# media upload queue row, then put it back before the update is installed.
+# Seed the real Drift outbox and media-upload tables while the app is closed.
 adb exec-out run-as "$PACKAGE" cat "app_flutter/$DB_NAME" > "$TMP_DIR/$DB_NAME"
 python3 - "$TMP_DIR/$DB_NAME" <<'PY'
 import json, sqlite3, sys, time
 db = sqlite3.connect(sys.argv[1])
-db.execute("PRAGMA integrity_check")
+assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-assert "sync_outbox" in tables, f"Drift sync_outbox missing; found {sorted(tables)}"
-assert "media_upload_queue" in tables, f"Drift media_upload_queue missing; found {sorted(tables)}"
+assert "sync_outbox" in tables, f"sync_outbox missing: {sorted(tables)}"
+assert "media_upload_queue" in tables, f"media_upload_queue missing: {sorted(tables)}"
 
 now = int(time.time() * 1000)
 payload = json.dumps({
@@ -56,26 +55,26 @@ db.execute("""
       "upgrade-test-institution/exam/upgrade-media-probe.jpg",
       "pending", 1, "waiting for network", now))
 db.commit()
-integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-assert integrity == "ok", integrity
+assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 db.close()
-print("PASS: seeded actual Drift sync_outbox and media_upload_queue tables.")
+print("PASS: seeded real Drift sync_outbox and media_upload_queue tables.")
 PY
 
 adb push "$TMP_DIR/$DB_NAME" /data/local/tmp/"$DB_NAME"
+adb shell run-as "$PACKAGE" mkdir -p app_flutter
 adb shell run-as "$PACKAGE" cp /data/local/tmp/"$DB_NAME" "app_flutter/$DB_NAME"
 adb shell run-as "$PACKAGE" sh -c 'mkdir -p app_flutter/pending_attachments && printf "%s" "unsynced-attachment" > app_flutter/pending_attachments/upgrade-test.bin'
 
-# Open the seeded database once before upgrade, then close it cleanly.
+# Reopen the seeded baseline database before installing the update.
 adb shell monkey -p "$PACKAGE" 1 >/dev/null
 sleep 4
 adb shell am force-stop "$PACKAGE"
 
-# PackageManager update path: same applicationId and signing certificate.
-# No uninstall is used between the two installs.
+# Real PackageManager update path: applicationId and Debug signature match.
+# No uninstall occurs between these two installs.
 adb install -r "$CANDIDATE_APK"
 
-# Open the upgraded database so Drift runs any pending schema migration.
+# Launch the upgraded app to force Drift to open and migrate its database.
 adb shell monkey -p "$PACKAGE" 1 >/dev/null
 sleep 4
 adb shell am force-stop "$PACKAGE"
@@ -90,7 +89,7 @@ outbox = db.execute(
     "FROM sync_outbox WHERE id = ?",
     ("upgrade-outbox-probe",)
 ).fetchone()
-assert outbox, "pending sync_outbox row was lost"
+assert outbox, "pending outbox entry was lost"
 assert outbox[0] == "students" and outbox[1] == "upgrade-offline-student-1", outbox
 assert "UPGRADE-001" in outbox[2] and outbox[3] == 2 and outbox[4] == "simulated offline retry", outbox
 media = db.execute(
@@ -102,7 +101,7 @@ assert media and media[2] == "pending" and media[3] == 1, media
 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 assert "institutions" in tables and "students" in tables, sorted(tables)
 db.close()
-print("PASS: real Drift schema, pending outbox row, media upload row and retry state survived Android in-place update.")
+print("PASS: real Drift schema, pending outbox row and media queue survived Android update.")
 PY
 
 ATTACHMENT="$(adb shell run-as "$PACKAGE" cat app_flutter/pending_attachments/upgrade-test.bin | tr -d '\r')"
