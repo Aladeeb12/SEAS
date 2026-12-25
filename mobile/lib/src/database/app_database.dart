@@ -83,7 +83,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   static QueryExecutor _openPersistentConnection() {
     // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
@@ -176,6 +176,12 @@ class AppDatabase extends _$AppDatabase {
           await m.addColumn(submissions, submissions.tokenHash);
           await m.createTable(omrAssignmentCache);
           await m.createTable(pendingOmrScans);
+        }
+        if (from < 10) {
+          // Fee controls are additive. Existing institutions retain the safe
+          // default (fees disabled, unrestricted admission) and all local data.
+          await m.addColumn(institutions, institutions.feesEnabled);
+          await m.addColumn(institutions, institutions.feeAdmissionPolicy);
         }
         if (from < 9) {
           // Add per-charge discounts without rebuilding or dropping the existing
