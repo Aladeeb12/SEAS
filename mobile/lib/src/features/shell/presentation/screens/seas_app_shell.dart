@@ -21,7 +21,6 @@ import '../../../auth/domain/entities/auth_session.dart';
 import '../../../auth/presentation/screens/unified_login_screen.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
-import '../../../omr_grading/presentation/screens/sheet_studio_and_omr_lab_screen.dart';
 import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
 import '../../../pilot_ops/presentation/screens/homework_screen.dart';
 import '../../../pilot_ops/presentation/screens/notes_and_notifications_screen.dart';
