@@ -53,9 +53,9 @@ begin
     -- ========================================================================
     -- SEED: Institution, Users, Roles, Academic Structure, Teacher, Student
     -- ========================================================================
-    insert into public.institutions (id, code, name, is_active) values
-        (v_inst_a, 'st3-a', 'SEAS Pilot School A', true),
-        (v_inst_b, 'st3-b', 'SEAS Pilot School B', true);
+    insert into public.institutions (id, code, name, is_active, fees_enabled) values
+        (v_inst_a, 'st3-a', 'SEAS Pilot School A', true, true),
+        (v_inst_b, 'st3-b', 'SEAS Pilot School B', true, false);
 
     insert into auth.users (id, email) values
         (v_owner_a,   'owner3@seas.test'),
