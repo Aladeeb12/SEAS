@@ -249,7 +249,7 @@ class SyncCoordinator {
           }
           final result = Map<String, dynamic>.from(rawResult);
           final finalStatus = result['payment_status']?.toString();
-          if (finalStatus != 'verified' && finalStatus != 'rejected') {
+          if (finalStatus == null || (finalStatus != 'verified' && finalStatus != 'rejected')) {
             throw StateError('FEE_VERIFICATION_STATUS_INVALID: $finalStatus');
           }
 
