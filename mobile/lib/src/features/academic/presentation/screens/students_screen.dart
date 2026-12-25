@@ -421,9 +421,8 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
       );
     } catch (error) {
       if (!mounted) return;
-      final message = error.toString().replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(s.t('تعذر إصدار رمز التفعيل: $message', 'Could not issue activation code: $message'))),
+        SnackBar(content: Text(s.t('تعذر إصدار رمز التفعيل. تحقق من اتصالك وصلاحياتك ثم حاول مجدداً.', 'Could not issue the activation code. Check your connection and permissions, then try again.'))),
       );
     }
   }
