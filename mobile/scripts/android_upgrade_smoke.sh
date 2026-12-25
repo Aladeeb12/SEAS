@@ -2,7 +2,8 @@
 set -euo pipefail
 
 BASELINE_APK="${1:?baseline debug APK required}"
-CANDIDATE_APK="${2:?candidate debug APK required}"
+CANDIDATE_APK="${2:?candidate APK required}"
+EXPECTED_VERSION_CODE="${3:-2}"
 PACKAGE="edu.seas.seas_mobile"
 DB_NAME="seas_omr_offline_v3.sqlite"
 TMP_DIR="$(mktemp -d)"
@@ -45,5 +46,5 @@ PY
 
 ATTACHMENT="$(adb shell run-as "$PACKAGE" cat app_flutter/pending_attachments/upgrade-test.bin | tr -d '\r')"
 test "$ATTACHMENT" = "unsynced-attachment"
-adb shell dumpsys package "$PACKAGE" | grep -q "versionCode=2"
-echo "PASS: Android updated package in place to versionCode=2; no uninstall was used."
+adb shell dumpsys package "$PACKAGE" | grep -q "versionCode=$EXPECTED_VERSION_CODE"
+echo "PASS: Android updated package in place to versionCode=$EXPECTED_VERSION_CODE; no uninstall was used."
