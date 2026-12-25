@@ -6,7 +6,17 @@ alter table public.institutions
     add column if not exists fees_enabled boolean not null default false,
     add column if not exists fee_admission_policy text not null default 'allow';
 
-do $$
+-- Keep institutions that already used fee categories/accounts enabled after upgrade.
+-- New institutions remain disabled by the column default.
+update public.institutions i
+   set fees_enabled = true
+ where i.fees_enabled = false
+   and (
+       exists (select 1 from public.fee_categories c where c.institution_id = i.id and c.deleted_at is null)
+       or exists (select 1 from public.student_fee_accounts a where a.institution_id = i.id)
+   );
+
+do $
 begin
     alter table public.institutions
         add constraint institutions_fee_admission_policy_check
@@ -185,6 +195,38 @@ create trigger trg_lesson_attendance_fee_gate
     before insert or update of institution_id, student_id
     on public.lesson_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
+
+create or replace function private.enforce_fees_enabled_for_new_charges()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+    v_fees_enabled boolean;
+begin
+    select i.fees_enabled into v_fees_enabled
+      from public.institutions i
+     where i.id = new.institution_id
+       and i.deleted_at is null;
+
+    if not coalesce(v_fees_enabled, false)
+       and (tg_op = 'INSERT' or new.gross_amount > old.gross_amount) then
+        raise exception 'FEES_DISABLED: new fee charges are blocked while institution fees are disabled.'
+            using errcode = 'check_violation';
+    end if;
+    return new;
+end;
+$;
+
+revoke all on function private.enforce_fees_enabled_for_new_charges() from public, anon;
+grant execute on function private.enforce_fees_enabled_for_new_charges() to authenticated, service_role;
+
+drop trigger if exists trg_student_fee_charges_fees_enabled on public.student_fee_charges;
+create trigger trg_student_fee_charges_fees_enabled
+    before insert or update of gross_amount, institution_id
+    on public.student_fee_charges
+    for each row execute function private.enforce_fees_enabled_for_new_charges();
 
 comment on column public.institutions.fees_enabled is
     'Institution-level switch for student tuition fees; disabling it never deletes fee history.';
