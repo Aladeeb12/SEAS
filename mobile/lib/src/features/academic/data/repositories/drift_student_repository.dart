@@ -281,6 +281,25 @@ class DriftStudentRepository implements StudentRepository {
 
     final studentId = existing?.id ?? id ?? _uuid.v4();
     final createdAt = existing?.createdAt ?? now;
+
+    var effectiveEnrollmentStatus = enrollmentStatus;
+    final institution = await (_db.select(_db.institutions)
+          ..where((t) => t.id.equals(institutionId) & t.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (institution?.feesEnabled == true &&
+        institution?.feeAdmissionPolicy == 'require_fee_setup' &&
+        enrollmentStatus == 'active') {
+      final configuredFee = await (_db.select(_db.studentFeeAccounts)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.studentId.equals(studentId) &
+                  (t.isExempted.equals(true) | t.totalCharged.isBiggerThanValue(0)),
+            ))
+          .getSingleOrNull();
+      if (configuredFee == null) effectiveEnrollmentStatus = 'pending_fee';
+    }
+
     final resolvedQr = qrIdentityCode ??
         existing?.qrIdentityCode ??
         'SEAS-STU-${studentId.substring(0, 8).toUpperCase()}';
@@ -296,7 +315,7 @@ class DriftStudentRepository implements StudentRepository {
             fullName: cleanName,
             classSection: Value(classSection ?? existing?.classSection),
             guardianPhone: Value(guardianPhone ?? existing?.guardianPhone),
-            enrollmentStatus: Value(enrollmentStatus),
+            enrollmentStatus: Value(effectiveEnrollmentStatus),
             qrIdentityCode: Value(resolvedQr),
             createdAt: createdAt,
             updatedAt: now,
@@ -315,7 +334,7 @@ class DriftStudentRepository implements StudentRepository {
       fullName: cleanName,
       classSection: classSection ?? existing?.classSection,
       guardianPhone: guardianPhone ?? existing?.guardianPhone,
-      enrollmentStatus: enrollmentStatus,
+      enrollmentStatus: effectiveEnrollmentStatus,
       qrIdentityCode: resolvedQr,
       createdAtUtc: createdAt.toUtc(),
       updatedAtUtc: now,
@@ -343,6 +362,28 @@ class DriftStudentRepository implements StudentRepository {
       final existing =
           await (_db.select(_db.students)..where((t) => t.id.equals(studentId))).getSingleOrNull();
       if (existing == null) return;
+
+      if (enrollmentStatus == 'active') {
+        final institution = await (_db.select(_db.institutions)
+              ..where((t) => t.id.equals(existing.institutionId) & t.deletedAt.isNull()))
+            .getSingleOrNull();
+        if (institution?.feesEnabled == true &&
+            institution?.feeAdmissionPolicy == 'require_fee_setup') {
+          final configuredFee = await (_db.select(_db.studentFeeAccounts)
+                ..where(
+                  (t) =>
+                      t.institutionId.equals(existing.institutionId) &
+                      t.studentId.equals(studentId) &
+                      (t.isExempted.equals(true) | t.totalCharged.isBiggerThanValue(0)),
+                ))
+              .getSingleOrNull();
+          if (configuredFee == null) {
+            throw StateError(
+              'FEE_SETUP_REQUIRED: لا يمكن تفعيل قيد الطالب قبل تسجيل رسومه أو إعفائه.',
+            );
+          }
+        }
+      }
 
       await (_db.update(_db.students)..where((t) => t.id.equals(studentId))).write(
         StudentsCompanion(
