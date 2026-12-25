@@ -5,11 +5,13 @@ on:
     branches: [ main, develop, 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
+      - 'supabase/**'
       - '.github/workflows/build-seas-apk.yml'
   pull_request:
     branches: [ main, develop, 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
+      - 'supabase/**'
       - '.github/workflows/build-seas-apk.yml'
   workflow_dispatch:
 

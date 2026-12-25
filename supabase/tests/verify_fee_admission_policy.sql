@@ -199,7 +199,30 @@ begin
         raise exception 'FEE_HISTORY_CHANGED: existing fee charge was modified or deleted.';
     end if;
 
-    raise notice 'FEE_ADMISSION_POLICY_PASS: pending activation, unpaid attendance denial, approval recheck, exemption, fee disable and history retention verified.';
+    -- The server-side batch generator must reject disabled fees before it
+    -- creates even an empty student_fee_account for a student.
+    v_blocked := false;
+    begin
+        perform private.generate_batch_fee_charges(
+            v_inst, v_year, v_category, v_unit, 'Forbidden disabled-fee batch',
+            25.00, 0.00, current_date + 1, 1::smallint,
+            'disabled-fee-batch', v_user
+        );
+    exception when check_violation then
+        v_blocked := true;
+    end;
+    if not v_blocked then
+        raise exception 'FEES_DISABLED_BATCH_FAILED: server batch generator accepted a disabled-fee institution.';
+    end if;
+
+    select count(*) into v_count
+      from public.student_fee_accounts
+     where institution_id = v_inst and student_id = v_student_unpaid;
+    if v_count <> 0 then
+        raise exception 'FEES_DISABLED_BATCH_CREATED_ACCOUNT: expected no account for unpaid student, got %', v_count;
+    end if;
+
+    raise notice 'FEE_ADMISSION_POLICY_PASS: pending activation, unpaid attendance denial, approval recheck, exemption, fee disable, history retention and batch-generator denial verified.';
 end;
 $$;
 

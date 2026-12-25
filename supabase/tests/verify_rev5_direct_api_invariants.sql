@@ -81,6 +81,8 @@ declare
     v_guard_result_ids uuid[];
     v_guard_s2_rows integer := 0;
     v_guard_leak_rows integer := 0;
+    v_guard_linked_student_rows integer := 0;
+    v_guard_unlinked_student_rows integer := 0;
     v_guard_admin_perm boolean;
     v_guard_publish_perm boolean;
     v_guard_review_perm boolean;
@@ -443,6 +445,14 @@ begin
         select private.current_user_has_permission('omr.review') into v_guard_review_perm;
         select private.current_user_has_permission('exams.unified.manage') into v_guard_exam_perm;
         select private.current_user_has_permission('academic.structure.manage') into v_guard_structure_perm;
+        -- Query the protected table directly as the guardian: both actually
+        -- linked students must be visible, while the unlinked student must not.
+        select count(*) into v_guard_linked_student_rows
+          from public.students
+         where institution_id = v_inst_a and id in (v_stu1, v_stu2);
+        select count(*) into v_guard_unlinked_student_rows
+          from public.students
+         where institution_id = v_inst_a and id = v_stu3;
         select count(*) into v_guard_s2_rows
           from public.student_exam_results
          where institution_id = v_inst_a and student_id = v_stu2;
@@ -456,6 +466,8 @@ begin
             v_passed,
             v_guard_s2_rows = 1
             and v_guard_leak_rows = 0
+            and v_guard_linked_student_rows = 2
+            and v_guard_unlinked_student_rows = 0
             and coalesce(v_guard_role = 'guardian', false)
             and v_guard_inst = v_inst_a
             and v_guard_result_ids @> array[v_stu2]::uuid[]
@@ -468,8 +480,9 @@ begin
         v_details := array_append(
             v_details,
             format(
-                'role=%s, institution=%s, linked=%s, result_links=%s, S2_visible=%s, S1_or_S3_visible=%s, admin_permissions=[approve:%s,publish:%s,review:%s,exam:%s,structure:%s]',
+                'role=%s, institution=%s, linked=%s, result_links=%s, linked_students_visible=%s/2, unlinked_student_visible=%s, S2_result_visible=%s, S1_or_S3_results_visible=%s, admin_permissions=[approve:%s,publish:%s,review:%s,exam:%s,structure:%s]',
                 v_guard_role, v_guard_inst, v_guard_linked_ids, v_guard_result_ids,
+                v_guard_linked_student_rows, v_guard_unlinked_student_rows,
                 v_guard_s2_rows, v_guard_leak_rows, v_guard_admin_perm,
                 v_guard_publish_perm, v_guard_review_perm, v_guard_exam_perm,
                 v_guard_structure_perm

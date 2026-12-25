@@ -165,7 +165,7 @@ jobs:
   build-windows-desktop:
     name: Build, install and update SEAS Windows Desktop
     runs-on: windows-latest
-    needs: analyze-and-test
+    needs: [analyze-and-test, supabase-local-postgres]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

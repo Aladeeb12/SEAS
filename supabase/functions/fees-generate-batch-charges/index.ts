@@ -31,6 +31,24 @@ Deno.serve(async (req: Request) => {
     if (tenant.errorResponse || !tenant.institutionId) return tenant.errorResponse!;
     const instId = tenant.institutionId;
 
+    // The institution switch is authoritative. Do not create student fee
+    // accounts or attempt a batch when the fee feature is disabled.
+    const { data: institutionRow, error: institutionError } = await adminClient
+      .from("institutions")
+      .select("fees_enabled")
+      .eq("id", instId)
+      .maybeSingle();
+
+    if (institutionError) {
+      return jsonResponse({ error: "INSTITUTION_FEE_SETTINGS_UNAVAILABLE" }, 500);
+    }
+    if (!institutionRow) {
+      return jsonResponse({ error: "INSTITUTION_NOT_FOUND" }, 404);
+    }
+    if (institutionRow.fees_enabled !== true) {
+      return jsonResponse({ error: "FEES_DISABLED: enable institution fees before generating charges." }, 409);
+    }
+
     const academicYearId = String(body.academic_year_id ?? "").trim();
     const categoryId = String(body.category_id ?? "").trim();
     const targetScope = String(body.target_scope ?? "all").trim();
@@ -57,13 +75,16 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { data: catRow } = await adminClient
+    const { data: catRow, error: categoryError } = await adminClient
       .from("fee_categories")
       .select("id, currency_code")
       .eq("institution_id", instId)
       .eq("id", categoryId)
       .maybeSingle();
 
+    if (categoryError) {
+      return jsonResponse({ error: "FEE_CATEGORY_LOOKUP_FAILED" }, 500);
+    }
     if (!catRow) {
       return jsonResponse({ error: "FEE_CATEGORY_NOT_FOUND" }, 404);
     }
@@ -91,7 +112,7 @@ Deno.serve(async (req: Request) => {
 
     for (const stu of students ?? []) {
       const idempotencyKey = `${instId}:${academicYearId}:${categoryId}:${batchKey}:${stu.id}`;
-      const { data: existing } = await adminClient
+      const { data: existing, error: existingError } = await adminClient
         .from("student_fee_charges")
         .select("id")
         .eq("institution_id", instId)
@@ -99,13 +120,16 @@ Deno.serve(async (req: Request) => {
         .is("deleted_at", null)
         .maybeSingle();
 
+      if (existingError) {
+        return jsonResponse({ error: "EXISTING_FEE_CHARGE_LOOKUP_FAILED" }, 500);
+      }
       if (existing) {
         skippedCount += 1;
         continue;
       }
 
       // Ensure student_fee_account exists for (institution_id, student_id, academic_year_id)
-      let { data: acct } = await adminClient
+      const { data: foundAccount, error: accountLookupError } = await adminClient
         .from("student_fee_accounts")
         .select("id")
         .eq("institution_id", instId)
@@ -113,8 +137,13 @@ Deno.serve(async (req: Request) => {
         .eq("academic_year_id", academicYearId)
         .maybeSingle();
 
+      if (accountLookupError) {
+        return jsonResponse({ error: "FEE_ACCOUNT_LOOKUP_FAILED" }, 500);
+      }
+
+      let acct = foundAccount;
       if (!acct) {
-        const { data: createdAcct } = await adminClient
+        const { data: createdAcct, error: accountInsertError } = await adminClient
           .from("student_fee_accounts")
           .insert({
             institution_id: instId,
@@ -124,12 +153,29 @@ Deno.serve(async (req: Request) => {
           })
           .select("id")
           .single();
-        acct = createdAcct;
+
+        if (accountInsertError?.code === "23505") {
+          // Another request may have created the same account concurrently.
+          const { data: racedAccount, error: racedLookupError } = await adminClient
+            .from("student_fee_accounts")
+            .select("id")
+            .eq("institution_id", instId)
+            .eq("student_id", stu.id)
+            .eq("academic_year_id", academicYearId)
+            .maybeSingle();
+          if (racedLookupError || !racedAccount) {
+            return jsonResponse({ error: "FEE_ACCOUNT_CONCURRENT_CREATE_FAILED" }, 500);
+          }
+          acct = racedAccount;
+        } else if (accountInsertError) {
+          return jsonResponse({ error: "FEE_ACCOUNT_CREATE_FAILED" }, 500);
+        } else {
+          acct = createdAcct;
+        }
       }
 
       if (!acct?.id) {
-        skippedCount += 1;
-        continue;
+        return jsonResponse({ error: "FEE_ACCOUNT_CREATE_FAILED" }, 500);
       }
 
       const { error: insErr } = await adminClient.from("student_fee_charges").insert({
@@ -150,8 +196,14 @@ Deno.serve(async (req: Request) => {
 
       if (!insErr) {
         createdCount += 1;
-      } else {
+      } else if (insErr.code === "23505") {
+        // Idempotent concurrent retry: the unique ledger key already exists.
         skippedCount += 1;
+      } else if (insErr.message.includes("FEES_DISABLED")) {
+        // The institution may have disabled fees after the initial check.
+        return jsonResponse({ error: "FEES_DISABLED: institution fees were disabled during batch generation." }, 409);
+      } else {
+        return jsonResponse({ error: "FEE_CHARGE_INSERT_FAILED" }, 500);
       }
     }
 

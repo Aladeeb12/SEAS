@@ -59,10 +59,12 @@ begin
     -- ========================================================================
     -- SCENARIO 1: Institution Setup (Institutions, Users, Roles, Academic Structure, Timetable)
     -- ========================================================================
-    insert into public.institutions (id, code, name, institution_type)
+    -- This suite exercises tuition charges; enable the fee feature for
+    -- Tenant A explicitly. Tenant B remains a disabled-fees control fixture.
+    insert into public.institutions (id, code, name, institution_type, fees_enabled)
     values
-        (v_inst_a, 'pilot_a', 'مدرسة النخبة النموذجية', 'SCHOOL'),
-        (v_inst_b, 'pilot_b', 'مدرسة الأفق الخاصة', 'SCHOOL');
+        (v_inst_a, 'pilot_a', 'مدرسة النخبة النموذجية', 'SCHOOL', true),
+        (v_inst_b, 'pilot_b', 'مدرسة الأفق الخاصة', 'SCHOOL', false);
 
     insert into auth.users (id, email)
     values
