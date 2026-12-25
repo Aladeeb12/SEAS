@@ -2,12 +2,12 @@ name: Build SEAS Android APK
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
       - '.github/workflows/build-seas-apk.yml'
   pull_request:
-    branches: [ 'feature/**', main, develop ]
+    branches: [ main, develop, 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
       - '.github/workflows/build-seas-apk.yml'
@@ -18,10 +18,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-android-apk:
-    name: Build Release APK (Flutter)
+  build-android:
+    name: Android identity, install-update test & signed release
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -38,19 +39,14 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Initialize Android Gradle wrapper & platform files
+      - name: Generate Android platform files with the established application identity
         working-directory: mobile
         run: |
           flutter create --platforms=android --org edu.seas --project-name seas_mobile .
-
-      - name: Apply SEAS AndroidManifest (Camera + LAN Cleartext HTTP) & Launcher Icons
-        working-directory: mobile
-        run: |
+          python3 scripts/configure_android_identity.py
           cp android_overrides/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          # Use the single-density-independent vector brand mark instead of Flutter's starter icon.
           find android/app/src/main/res -path '*/mipmap-*/ic_launcher.png' -delete
           cp -r android_overrides/res/* android/app/src/main/res/
-          # Ensure compileSdk = 36 (required by modern AndroidX dependencies) & minSdk = 24
           if [ -f android/app/build.gradle.kts ]; then
             sed -i -E 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' android/app/build.gradle.kts
             sed -i -E 's/^([[:space:]]*)minSdk[[:space:]]*=.*$/\1minSdk = 24/' android/app/build.gradle.kts
@@ -59,44 +55,105 @@ jobs:
             sed -i -E 's/^([[:space:]]*)compileSdkVersion[[:space:]]+.*$/\1compileSdkVersion 36/' android/app/build.gradle
             sed -i -E 's/^([[:space:]]*)minSdk([[:space:]]*=|[[:space:]]+).*$/\1minSdk 24/' android/app/build.gradle
             sed -i -E 's/^([[:space:]]*)minSdkVersion[[:space:]]+.*$/\1minSdkVersion 24/' android/app/build.gradle
+          else
+            echo "Flutter did not generate a supported Android Gradle file." >&2
+            exit 1
           fi
-          grep -nE 'compileSdk|compileSdkVersion' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
+          grep -nE 'namespace|applicationId|minSdk|compileSdk' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
 
-      - name: Fetch Flutter dependencies, generate Drift code & analyze
+      - name: Resolve dependencies, generate Drift and analyze
         working-directory: mobile
         run: |
           flutter pub get
-          # Some plugins keep an older compileSdk value in their own Android module.
-          # Override every downloaded plugin module to the same SDK as the app.
-          find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -type f \( -name 'build.gradle.kts' -o -name 'build.gradle' \) \
-            -path '*/android/*' -print0 |
-          while IFS= read -r -d '' gradle_file; do
-            if [[ "$gradle_file" == *.kts ]]; then
-              sed -i -E \
-                -e 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' \
-                -e 's/^([[:space:]]*)compileSdk[[:space:]]+.*$/\1compileSdk = 36/' \
-                -e 's/^([[:space:]]*)compileSdkVersion[[:space:]]*=.*$/\1compileSdk = 36/' \
-                "$gradle_file"
-            else
-              sed -i -E \
-                -e 's/^([[:space:]]*)compileSdk[[:space:]]*=.*$/\1compileSdk = 36/' \
-                -e 's/^([[:space:]]*)compileSdk[[:space:]]+.*$/\1compileSdk 36/' \
-                -e 's/^([[:space:]]*)compileSdkVersion[[:space:]]+.*$/\1compileSdkVersion 36/' \
-                "$gradle_file"
-            fi
-          done
           dart run build_runner build --delete-conflicting-outputs
           dart analyze
 
-      - name: Build Release APK
+      # Both APKs are built on the same ephemeral runner and therefore use the
+      # same local debug certificate. These are validation builds ONLY, not releases.
+      - name: Build previous-version debug APK for update validation
         working-directory: mobile
         run: |
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/seas-mobile-release.apk
+          flutter build apk --debug --build-name=4.0.0 --build-number=1
+          cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/seas-upgrade-baseline-debug.apk
 
-      - name: Upload SEAS Android APK Artifact
+      - name: Build current-version debug APK for update validation
+        working-directory: mobile
+        run: |
+          flutter build apk --debug
+          cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
+
+      - name: Install over previous version and verify local database/outbox data
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          script: |
+            bash mobile/scripts/android_upgrade_smoke.sh \
+              mobile/build/app/outputs/flutter-apk/seas-upgrade-baseline-debug.apk \
+              mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
+
+      - name: Upload Android update-validation APK
         uses: actions/upload-artifact@v4
         with:
-          name: seas-mobile-release-apk
+          name: seas-android-debug-update-validation-only
+          path: mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
+          retention-days: 14
+
+      # A Release APK is emitted ONLY when the owner supplies the existing,
+      # official keystore and its expected certificate fingerprint as Actions secrets.
+      # We deliberately never generate a replacement signing key in CI.
+      - name: Configure existing release key and build signed APK
+        id: signed_release
+        working-directory: mobile
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEYSTORE_PASSWORD}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ANDROID_KEY_PASSWORD}" ]]; then
+            echo "::warning::Signed Release APK was not produced: official Android signing secrets are not configured. Debug validation APK is NOT a distributable release."
+            echo "release_available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "${ANDROID_SIGNING_CERT_SHA256}" ]]; then
+            echo "ANDROID_SIGNING_CERT_SHA256 is required to prevent signing with the wrong key." >&2
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/seas-release-key.jks
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=app/seas-release-key.jks
+          EOF
+          python3 scripts/configure_android_release_signing.py
+          flutter build apk --release
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [[ -z "$APKSIGNER" || ! -f "$APK" ]]; then
+            echo "APK or apksigner was not found after release build." >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          ACTUAL_SHA="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          EXPECTED_SHA="$(printf '%s' "$ANDROID_SIGNING_CERT_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          if [[ -z "$ACTUAL_SHA" || "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "Release certificate fingerprint mismatch. Refusing to publish APK." >&2
+            echo "Expected fingerprint configured; actual fingerprint does not match." >&2
+            exit 1
+          fi
+          cp "$APK" build/app/outputs/flutter-apk/seas-mobile-release.apk
+          echo "release_available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed Android Release APK
+        if: steps.signed_release.outputs.release_available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: seas-mobile-release-signed
           path: mobile/build/app/outputs/flutter-apk/seas-mobile-release.apk
           retention-days: 90
