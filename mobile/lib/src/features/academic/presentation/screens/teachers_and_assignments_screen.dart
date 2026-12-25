@@ -166,8 +166,8 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   messenger.showSnackBar(
                     SnackBar(content: Text(s.t('تم حفظ ملف المعلم بنجاح ✓', 'Teacher profile saved ✓'))),
                   );
-                } catch (e) {
-                  setDlg(() => err = e.toString().replaceFirst('Bad state: ', ''));
+                } catch (_) {
+                  setDlg(() => err = s.t('تعذر حفظ بيانات المعلم. تحقق من الحقول وصلاحياتك ثم حاول مجدداً.', 'Could not save the teacher. Check the fields and your permissions, then try again.'));
                 }
               },
               child: Text(s.save),
