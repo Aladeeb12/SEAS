@@ -18,6 +18,8 @@ class InstitutionEntity {
   final String? contactEmail;
   final String? address;
   final bool portalEnabled;
+  final bool feesEnabled;
+  final String feeAdmissionPolicy; // allow | require_fee_setup | block_unpaid_entry
   final DateTime createdAtUtc;
   final DateTime updatedAtUtc;
   final String syncStatus;
@@ -38,6 +40,8 @@ class InstitutionEntity {
     this.contactEmail,
     this.address,
     this.portalEnabled = true,
+    this.feesEnabled = false,
+    this.feeAdmissionPolicy = 'allow',
     required this.createdAtUtc,
     required this.updatedAtUtc,
     this.syncStatus = 'pending',
@@ -68,6 +72,8 @@ class InstitutionEntity {
         'contact_email': contactEmail,
         'address': address,
         'portal_enabled': portalEnabled,
+        'fees_enabled': feesEnabled,
+        'fee_admission_policy': feeAdmissionPolicy,
         'created_at': createdAtUtc.toUtc().toIso8601String(),
         'updated_at': updatedAtUtc.toUtc().toIso8601String(),
         'deleted_at': null,
@@ -85,7 +91,7 @@ class StudentEntity {
   final String fullName;
   final String? classSection;
   final String? guardianPhone;
-  final String enrollmentStatus; // active | archived | transferred | graduated
+  final String enrollmentStatus; // active | pending_fee | archived | transferred | graduated
   final String? qrIdentityCode;
   final DateTime createdAtUtc;
   final DateTime updatedAtUtc;
@@ -111,6 +117,7 @@ class StudentEntity {
   });
 
   bool get isArchived => enrollmentStatus == 'archived';
+  bool get isPendingFee => enrollmentStatus == 'pending_fee';
 
   Map<String, dynamic> toSupabaseJson() => <String, dynamic>{
         'id': id,
