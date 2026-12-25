@@ -195,7 +195,7 @@ create trigger trg_daily_attendance_fee_gate_insert
     before insert on public.daily_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
 create trigger trg_daily_attendance_fee_gate_update
-    before update of institution_id, student_id on public.daily_attendance
+    before update of institution_id, student_id, approval_status on public.daily_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
 
 drop trigger if exists trg_lesson_attendance_fee_gate on public.lesson_attendance;
@@ -205,7 +205,7 @@ create trigger trg_lesson_attendance_fee_gate_insert
     before insert on public.lesson_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
 create trigger trg_lesson_attendance_fee_gate_update
-    before update of institution_id, student_id on public.lesson_attendance
+    before update of institution_id, student_id, approval_status on public.lesson_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
 
 create or replace function private.enforce_fees_enabled_for_new_charges()
