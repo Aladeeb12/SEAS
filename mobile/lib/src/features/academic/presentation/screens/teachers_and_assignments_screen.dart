@@ -688,6 +688,17 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                   trailing: Wrap(
                                                     spacing: 4,
                                                     children: [
+                                                       if (!p.hasLinkedAccount)
+                                                         IconButton(
+                                                           tooltip: s.t('ربط بحساب دخول موجود', 'Link existing login'),
+                                                           icon: const Icon(Icons.link),
+                                                           onPressed: linkableTeacherAccounts.isEmpty
+                                                               ? null
+                                                               : () => unawaited(_openLinkTeacherDialog(
+                                                                     teacher: p,
+                                                                     availableAccounts: linkableTeacherAccounts,
+                                                                   )),
+                                                         ),
                                                       IconButton(
                                                         tooltip: s.t('تعديل', 'Edit'),
                                                         icon: const Icon(Icons.edit_outlined),
@@ -818,15 +829,4 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
       },
     );
   }
-}                                                       if (!p.hasLinkedAccount)
-                                                         IconButton(
-                                                           tooltip: s.t('ربط بحساب دخول موجود', 'Link existing login'),
-                                                           icon: const Icon(Icons.link),
-                                                           onPressed: linkableTeacherAccounts.isEmpty
-                                                               ? null
-                                                               : () => unawaited(_openLinkTeacherDialog(
-                                                                     teacher: p,
-                                                                     availableAccounts: linkableTeacherAccounts,
-                                                                   )),
-                                                         ),
-
+}
