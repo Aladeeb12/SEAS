@@ -105,6 +105,71 @@ void main() {
       expect(institution.feesEnabled, isFalse);
     });
 
+    test('Unpaid fee policy blocks attendance until settlement or exemption', () async {
+      final institution = await studentRepo.upsertInstitution(
+        code: 'attendance-fee-school',
+        name: 'Attendance Fee School',
+        feesEnabled: true,
+        feeAdmissionPolicy: 'block_unpaid_entry',
+      );
+      final year = await instRepo.upsertAcademicYear(
+        institutionId: institution.id,
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: institution.id,
+        academicUnitId: 'class-fee-gate',
+        academicNumber: 'FEE-ATT-001',
+        fullName: 'Student with outstanding fees',
+      );
+      final session = await pilotRepo.createOrOpenAttendanceSession(
+        institutionId: institution.id,
+        academicYearId: year.id,
+        academicUnitId: 'class-fee-gate',
+        attendanceMode: 'daily',
+        attendanceDateIso: '2026-12-25',
+        recordedBy: 'teacher-fee',
+      );
+
+      Future<void> record() => pilotRepo.recordAttendanceStatus(
+            institutionId: institution.id,
+            sessionId: session.id,
+            attendanceMode: 'daily',
+            studentId: student.id,
+            academicUnitId: 'class-fee-gate',
+            attendanceDateIso: '2026-12-25',
+            status: 'present',
+            recordedBy: 'teacher-fee',
+          );
+
+      await expectLater(record(), throwsStateError);
+
+      await pilotRepo.upsertStudentFeeAccount(
+        institutionId: institution.id,
+        studentId: student.id,
+        academicYearId: year.id,
+        addChargeAmount: 10000,
+        actorUserId: 'fee-admin',
+      );
+      await expectLater(record(), throwsStateError);
+
+      await pilotRepo.upsertStudentFeeAccount(
+        institutionId: institution.id,
+        studentId: student.id,
+        academicYearId: year.id,
+        isExempted: true,
+        exemptionReason: 'إعفاء معتمد',
+        actorUserId: 'fee-admin',
+      );
+      await record();
+      final entries = await db.select(db.attendanceEntries).get();
+      expect(entries, hasLength(1));
+      expect(entries.single.studentId, student.id);
+    });
+
     test('Linked Accounts auto-matches existing guardian by normalized phone without duplicates', () async {
       final inst = await studentRepo.upsertInstitution(code: 'sch1', name: 'Pilot School');
       final s1 = await studentRepo.upsertStudent(
