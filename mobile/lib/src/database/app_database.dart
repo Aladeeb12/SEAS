@@ -182,6 +182,12 @@ class AppDatabase extends _$AppDatabase {
           // default (fees disabled, unrestricted admission) and all local data.
           await m.addColumn(institutions, institutions.feesEnabled);
           await m.addColumn(institutions, institutions.feeAdmissionPolicy);
+          // Preserve fee workflows already in use before the switch existed.
+          await customStatement(
+            "UPDATE institutions SET fees_enabled = 1 WHERE id IN (" +
+                "SELECT institution_id FROM fee_categories WHERE deleted_at IS NULL " +
+                "UNION SELECT institution_id FROM student_fee_accounts)",
+          );
         }
         if (from < 9) {
           // Add per-charge discounts without rebuilding or dropping the existing
