@@ -207,6 +207,24 @@ class UserPermissions {
     this.manageWhatsapp = false,
   });
 
+  /// Platform identities are limited to platform administration and must never
+  /// inherit institutional teaching, student, homework, finance, or exam rights.
+  static const UserPermissions noInstitutionOperations = UserPermissions(
+    manageAcademicStructure: false,
+    manageStudents: false,
+    manageTeachers: false,
+    manageQuestionBank: false,
+    manageExams: false,
+    omrScan: false,
+    omrReview: false,
+    essayGrade: false,
+    resultsApprove: false,
+    resultsPublish: false,
+    viewReports: false,
+    exportReports: false,
+    manageInstitution: false,
+  );
+
   /// Strict zero-write permissions enforced on Student & Guardian accounts.
   static const UserPermissions readOnlyPortal = UserPermissions(
     manageAcademicStructure: false,
@@ -290,15 +308,17 @@ class UserPermissions {
   }
 
   static UserPermissions defaultsForRole(AppRole role) {
+    if (role.isPlatformRole) return noInstitutionOperations;
     if (role.isStudentOrGuardian) return readOnlyPortal;
-    if (role.isAdmin) return fullAdmin;
+    if (role.isInstitutionAdmin) return fullAdmin;
     final codes = RbacEvaluator.defaultRolePermissionCodes[role.wireValue] ?? const <String>{};
     return UserPermissions.fromEffectiveCodes(codes);
   }
 
   factory UserPermissions.fromJsonMap(Map<String, dynamic> map, {required AppRole role}) {
+    if (role.isPlatformRole) return noInstitutionOperations;
     if (role.isStudentOrGuardian) return readOnlyPortal;
-    if (role.isAdmin) return fullAdmin;
+    if (role.isInstitutionAdmin) return fullAdmin;
     final defaults = defaultsForRole(role);
     bool flag(String key, bool fallback, {String? legacyKey}) {
       if (map[key] is bool) return map[key] as bool;
@@ -339,8 +359,9 @@ class UserPermissions {
   }
 
   factory UserPermissions.fromJsonString(String rawJson, {required AppRole role}) {
+    if (role.isPlatformRole) return noInstitutionOperations;
     if (role.isStudentOrGuardian) return readOnlyPortal;
-    if (role.isAdmin) return fullAdmin;
+    if (role.isInstitutionAdmin) return fullAdmin;
     try {
       final decoded = jsonDecode(rawJson);
       if (decoded is Map<String, dynamic>) {
