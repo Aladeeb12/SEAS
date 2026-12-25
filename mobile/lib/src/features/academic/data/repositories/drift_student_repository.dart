@@ -30,6 +30,8 @@ class DriftStudentRepository implements StudentRepository {
     String? contactEmail,
     String? address,
     bool portalEnabled = true,
+    bool feesEnabled = false,
+    String feeAdmissionPolicy = 'allow',
   }) async {
     final now = DateTime.now().toUtc();
     final cleanCode = code.trim().toLowerCase();
@@ -55,6 +57,9 @@ class DriftStudentRepository implements StudentRepository {
       final resolvedAccent = accentColor ?? existing?.accentColor ?? '#20B89A';
       final resolvedLocale = defaultLocale ?? existing?.defaultLocale ?? 'ar';
       final resolvedSubStatus = existing?.subscriptionStatus ?? 'active';
+      if (!const {'allow', 'require_fee_setup', 'block_unpaid_entry'}.contains(feeAdmissionPolicy)) {
+        throw ArgumentError('FEE_ADMISSION_POLICY_INVALID: $feeAdmissionPolicy');
+      }
 
       await _db.into(_db.institutions).insertOnConflictUpdate(
             InstitutionsCompanion.insert(
@@ -73,6 +78,8 @@ class DriftStudentRepository implements StudentRepository {
               contactEmail: Value(resolvedEmail),
               address: Value(resolvedAddress),
               portalEnabled: Value(portalEnabled),
+              feesEnabled: Value(feesEnabled),
+              feeAdmissionPolicy: Value(feesEnabled ? feeAdmissionPolicy : 'allow'),
               createdAt: createdAt,
               updatedAt: now,
               syncStatus: const Value(SyncStateValues.pending),
@@ -95,6 +102,8 @@ class DriftStudentRepository implements StudentRepository {
         contactEmail: resolvedEmail,
         address: resolvedAddress,
         portalEnabled: portalEnabled,
+        feesEnabled: feesEnabled,
+        feeAdmissionPolicy: feesEnabled ? feeAdmissionPolicy : 'allow',
         createdAtUtc: createdAt.toUtc(),
         updatedAtUtc: now,
         syncStatus: SyncStateValues.pending,
@@ -405,6 +414,8 @@ class DriftStudentRepository implements StudentRepository {
         contactEmail: row.contactEmail,
         address: row.address,
         portalEnabled: row.portalEnabled,
+        feesEnabled: row.feesEnabled,
+        feeAdmissionPolicy: row.feeAdmissionPolicy,
         createdAtUtc: row.createdAt.toUtc(),
         updatedAtUtc: row.updatedAt.toUtc(),
         syncStatus: row.syncStatus,
