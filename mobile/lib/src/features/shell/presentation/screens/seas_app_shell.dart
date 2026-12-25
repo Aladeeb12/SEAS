@@ -395,7 +395,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                           );
                         } catch (e) {
                           messenger.showSnackBar(
-                            SnackBar(content: Text('تعذر تبديل المؤسسة: $e')),
+                            SnackBar(content: Text(s.t('تعذر تبديل المؤسسة حالياً. تحقق من اتصالك وصلاحياتك ثم حاول مجدداً.', 'Could not switch institutions. Check your connection and permissions, then try again.'))),
                           );
                         }
                       },
@@ -457,20 +457,6 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                       child: Icon(session.hasCloudToken ? Icons.cloud_sync : Icons.sync),
                     ),
                   ),
-                  if (p.omrScan || p.manageExams)
-                    IconButton(
-                      tooltip: s.t('مختبر OMR (قيد المعايرة الفيزيائية)', 'OMR Lab'),
-                      onPressed: () {
-                        unawaited(
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const SheetStudioAndOmrLabScreen(),
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.science_outlined),
-                    ),
                   IconButton(
                     tooltip: s.signOut,
                     onPressed: () =>
