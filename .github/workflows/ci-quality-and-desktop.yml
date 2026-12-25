@@ -130,5 +130,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: seas-omr-windows-installer
-          path: mobile/dist/windows/SEAS-OMR-Setup-4.0.1.exe
+          path: mobile/dist/windows/SEAS-OMR-Setup-4.1.0.exe
           retention-days: 90
