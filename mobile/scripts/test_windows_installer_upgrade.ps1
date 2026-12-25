@@ -18,13 +18,13 @@ if (Test-Path $outputRoot) { Remove-Item $outputRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 
-function Build-Installer([string]$Version, [string]$OutDir) {
+function Build-Installer([string]$Version, [string]$OutDir, [string]$ScriptPath) {
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
     $compileLog = Join-Path $OutDir "innosetup-compile.log"
 
     # Do not let native ISCC stdout become the PowerShell function's return value.
     # The installer path must be the ONLY object returned to Start-Process.
-    & $IsccPath "/DMyAppVersion=$Version" "/O$OutDir" "/FSEAS-OMR-Setup-$Version" $installerScript *> $compileLog
+    & $IsccPath "/DMyAppVersion=$Version" "/O$OutDir" "/FSEAS-OMR-Setup-$Version" $ScriptPath *> $compileLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -Path $compileLog -ErrorAction SilentlyContinue
         throw "ISCC failed for installer version $Version. See $compileLog"
@@ -46,8 +46,22 @@ function Run-Installer([string]$Path, [string]$Arguments) {
     if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode): $Path" }
 }
 
-$installerV1 = Build-Installer "4.0.0" (Join-Path $outputRoot "v1")
-$installerV2 = Build-Installer "4.0.1" (Join-Path $outputRoot "v2")
+# Recreate the legacy packaging behavior: no AppId directive means Inno Setup
+# uses AppName (SEAS OMR). This verifies that the new explicit identity upgrades
+# that legacy installation instead of creating a second uninstall registration.
+$legacyScript = Join-Path (Split-Path $installerScript -Parent) ".seas_omr_legacy_upgrade_test.iss"
+$legacyContent = [IO.File]::ReadAllText($installerScript)
+$legacyContent = [regex]::Replace($legacyContent, '(?m)^AppId=.*\r?\n', '')
+if ($legacyContent -eq [IO.File]::ReadAllText($installerScript)) {
+    throw "Could not construct a legacy installer without an AppId directive."
+}
+[IO.File]::WriteAllText($legacyScript, $legacyContent, [Text.UTF8Encoding]::new($false))
+try {
+    $installerV1 = Build-Installer "4.0.0" (Join-Path $outputRoot "v1") $legacyScript
+} finally {
+    Remove-Item -LiteralPath $legacyScript -Force -ErrorAction SilentlyContinue
+}
+$installerV2 = Build-Installer "4.0.1" (Join-Path $outputRoot "v2") $installerScript
 
 # Install v1 at a controlled path and verify registration.
 Run-Installer $installerV1 "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
