@@ -133,7 +133,9 @@ jobs:
           storeFile=app/seas-release-key.jks
           EOF
           python3 scripts/configure_android_release_signing.py
-          flutter build apk --release
+          # The workflow run number is monotonic for this workflow and guarantees
+          # Android versionCode increases on every successful release build.
+          flutter build apk --release --build-number="${GITHUB_RUN_NUMBER}"
           APK=build/app/outputs/flutter-apk/app-release.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           if [[ -z "$APKSIGNER" || ! -f "$APK" ]]; then
