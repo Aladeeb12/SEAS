@@ -11,8 +11,8 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 adb wait-for-device
 adb install "$BASELINE_APK"
 
-# Seed the same private documents area in which drift_flutter stores its named
-# SQLite database on Android. The row simulates a change still waiting in the outbox.
+# Seed the same private app-documents area returned by getApplicationDocumentsDirectory()
+# (app_flutter on Android), where drift_flutter stores its named SQLite database. The row simulates a change still waiting in the outbox.
 python3 - "$TMP_DIR/$DB_NAME" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
@@ -24,15 +24,15 @@ db.close()
 PY
 
 adb push "$TMP_DIR/$DB_NAME" /data/local/tmp/"$DB_NAME"
-adb shell run-as "$PACKAGE" mkdir -p files
-adb shell run-as "$PACKAGE" cp /data/local/tmp/"$DB_NAME" "files/$DB_NAME"
-adb shell run-as "$PACKAGE" sh -c 'mkdir -p files/pending_attachments && printf "%s" "unsynced-attachment" > files/pending_attachments/upgrade-test.bin'
+adb shell run-as "$PACKAGE" mkdir -p app_flutter
+adb shell run-as "$PACKAGE" cp /data/local/tmp/"$DB_NAME" "app_flutter/$DB_NAME"
+adb shell run-as "$PACKAGE" sh -c 'mkdir -p app_flutter/pending_attachments && printf "%s" "unsynced-attachment" > app_flutter/pending_attachments/upgrade-test.bin'
 
 # This is the package-manager update path: same applicationId and same debug
 # certificate (both APKs were built on this runner), without uninstalling.
 adb install -r "$CANDIDATE_APK"
 
-adb shell run-as "$PACKAGE" cat "files/$DB_NAME" > "$TMP_DIR/after-update.sqlite"
+adb shell run-as "$PACKAGE" cat "app_flutter/$DB_NAME" > "$TMP_DIR/after-update.sqlite"
 python3 - "$TMP_DIR/after-update.sqlite" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
@@ -43,7 +43,7 @@ db.close()
 print("PASS: Drift database file and unsynced outbox probe survived Android in-place update.")
 PY
 
-ATTACHMENT="$(adb shell run-as "$PACKAGE" cat files/pending_attachments/upgrade-test.bin | tr -d '\r')"
+ATTACHMENT="$(adb shell run-as "$PACKAGE" cat app_flutter/pending_attachments/upgrade-test.bin | tr -d '\r')"
 test "$ATTACHMENT" = "unsynced-attachment"
 adb shell dumpsys package "$PACKAGE" | grep -q "versionCode=2"
 echo "PASS: Android updated package in place to versionCode=2; no uninstall was used."
