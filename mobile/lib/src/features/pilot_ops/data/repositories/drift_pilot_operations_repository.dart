@@ -1365,6 +1365,24 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         metadata: <String, dynamic>{'receipt_number': receipt, 'amount': pay.amount},
       );
 
+      // The local decision is optimistic for offline work. The actual immutable
+      // server transition must go through the Maker-Checker RPC, not a direct
+      // upsert to student_fee_payments (which is protected by RLS/triggers).
+      await _db.enqueueOutboxChange(
+        entityType: 'fee_payment_verifications',
+        entityId: paymentId,
+        operation: 'invoke',
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'institution_id': pay.institutionId,
+          'payment_id': paymentId,
+          'approve': approve,
+          'reason': reason,
+          'requesting_user_id': verifierUserId,
+          'requested_at': now.toIso8601String(),
+        },
+      );
+
       final updated = await (_db.select(_db.studentFeePayments)..where((t) => t.id.equals(paymentId)))
           .getSingle();
       return _mapFeePayment(updated);
