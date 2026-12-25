@@ -947,6 +947,7 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
                   academicYearId: r.academicYearId,
                   categoryId: r.categoryId,
                   amount: r.amount,
+                  discountAmount: r.discountAmount,
                   dueDateIso: r.dueDateIso,
                   notes: r.notes,
                   idempotencyKey: r.idempotencyKey,
