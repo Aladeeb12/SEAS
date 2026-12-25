@@ -72,7 +72,7 @@ void main() {
       );
 
       final byPhone = await userRepo.authenticateLocal(
-        emailOrUsername: '00967777123456',
+        emailOrUsername: '+967777123456',
         pinOrPassword: 'Teacher#2026',
       );
       expect(byPhone?.id, teacher.id);
