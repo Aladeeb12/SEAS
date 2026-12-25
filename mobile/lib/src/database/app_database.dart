@@ -83,7 +83,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 8;
+  int get schemaVersion => 9;
 
   static QueryExecutor _openPersistentConnection() {
     // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
@@ -176,6 +176,12 @@ class AppDatabase extends _$AppDatabase {
           await m.addColumn(submissions, submissions.tokenHash);
           await m.createTable(omrAssignmentCache);
           await m.createTable(pendingOmrScans);
+        }
+        if (from < 9) {
+          // Add per-charge discounts without rebuilding or dropping the existing
+          // ledger. SQLite fills historical rows with 0.0; the next account edit
+          // can reconcile any legacy aggregate-only totals into ledger entries.
+          await m.addColumn(studentFeeCharges, studentFeeCharges.discountAmount);
         }
         if (from < 8) {
           // Rev7 enforced UNIQUE(exam_id, student_id), which blocked a student's
