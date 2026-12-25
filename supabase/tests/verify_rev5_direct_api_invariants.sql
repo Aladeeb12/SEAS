@@ -75,6 +75,17 @@ declare
     v_snapshot_locked boolean := false;
     v_officer_blocked boolean := false;
     v_raw_found integer := 0;
+    v_guard_role text;
+    v_guard_inst uuid;
+    v_guard_linked_ids uuid[];
+    v_guard_result_ids uuid[];
+    v_guard_s2_rows integer := 0;
+    v_guard_leak_rows integer := 0;
+    v_guard_admin_perm boolean;
+    v_guard_publish_perm boolean;
+    v_guard_review_perm boolean;
+    v_guard_exam_perm boolean;
+    v_guard_structure_perm boolean;
 
     -- Collected report arrays (survive inner savepoint rollback)
     v_codes text[] := array[]::text[];
@@ -406,18 +417,49 @@ begin
         -- ====================================================================
         execute format('set local "request.jwt.claims" = %L', json_build_object('sub', v_guard_uid, 'role', 'authenticated')::text);
         set local role authenticated;
-        select count(*) into v_cnt from public.student_exam_results where student_id = v_stu2;
-        if v_cnt = 1 then
-            -- Must see 0 for excluded S1 and 0 for unlinked S3!
-            select count(*) into v_cnt from public.student_exam_results where student_id in (v_stu1, v_stu3);
-        else
-            v_cnt := 999;
-        end if;
+        select private.current_user_role() into v_guard_role;
+        select private.current_user_institution_id() into v_guard_inst;
+        select array_agg(x order by x) into v_guard_linked_ids
+          from private.guardian_student_ids() x;
+        select array_agg(x order by x) into v_guard_result_ids
+          from private.guardian_student_ids_with_results() x;
+        select private.current_user_has_permission('results.approve') into v_guard_admin_perm;
+        select private.current_user_has_permission('results.publish') into v_guard_publish_perm;
+        select private.current_user_has_permission('omr.review') into v_guard_review_perm;
+        select private.current_user_has_permission('exams.unified.manage') into v_guard_exam_perm;
+        select private.current_user_has_permission('academic.structure.manage') into v_guard_structure_perm;
+        select count(*) into v_guard_s2_rows
+          from public.student_exam_results
+         where institution_id = v_inst_a and student_id = v_stu2;
+        select count(*) into v_guard_leak_rows
+          from public.student_exam_results
+         where institution_id = v_inst_a and student_id in (v_stu1, v_stu3);
         reset role;
 
         v_codes := array_append(v_codes, 'T10_GUARDIAN_MULTI_STUDENT_ISOLATION');
-        v_passed := array_append(v_passed, v_cnt = 0);
-        v_details := array_append(v_details, format('guardian sees S2=1, excluded S1 + unlinked S3 rows = %s (expected 0)', v_cnt));
+        v_passed := array_append(
+            v_passed,
+            v_guard_s2_rows = 1
+            and v_guard_leak_rows = 0
+            and coalesce(v_guard_role = 'guardian', false)
+            and v_guard_inst = v_inst_a
+            and v_guard_result_ids @> array[v_stu2]::uuid[]
+            and not (coalesce(v_guard_admin_perm, false)
+                     or coalesce(v_guard_publish_perm, false)
+                     or coalesce(v_guard_review_perm, false)
+                     or coalesce(v_guard_exam_perm, false)
+                     or coalesce(v_guard_structure_perm, false))
+        );
+        v_details := array_append(
+            v_details,
+            format(
+                'role=%s, institution=%s, linked=%s, result_links=%s, S2_visible=%s, S1_or_S3_visible=%s, admin_permissions=[approve:%s,publish:%s,review:%s,exam:%s,structure:%s]',
+                v_guard_role, v_guard_inst, v_guard_linked_ids, v_guard_result_ids,
+                v_guard_s2_rows, v_guard_leak_rows, v_guard_admin_perm,
+                v_guard_publish_perm, v_guard_review_perm, v_guard_exam_perm,
+                v_guard_structure_perm
+            )
+        );
 
         -- Trigger clean rollback of entire test fixture savepoint!
         raise exception 'ROLLBACK_TEST_FIXTURE' using errcode = 'P9999';
