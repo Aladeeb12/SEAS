@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
