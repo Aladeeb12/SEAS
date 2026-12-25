@@ -38,10 +38,10 @@ The script refuses to overwrite an existing keystore. Keep at least two encrypte
 
 The Android workflow builds two Release APKs signed by the same supplied key:
 
-- a lower-version baseline APK;
-- the `4.1.0` candidate with a higher `versionCode`.
+- the official `4.1.0` baseline APK, which is the only APK uploaded as the distributable release;
+- a higher-version `4.1.1` validation candidate, used only to verify the next in-place update.
 
-Before upload it checks both signatures against `ANDROID_SIGNING_CERT_SHA256`. The Android emulator installs the baseline and then runs `adb install -r` on the candidate without uninstalling. It verifies the package id, incremented version code, database probe, pending attachment probe, and that the update completed.
+Both builds use the same owner-supplied keystore and are checked against `ANDROID_SIGNING_CERT_SHA256`. The emulator installs `4.1.0` first, then runs `adb install -r` on `4.1.1` without uninstalling. It verifies that the candidate `versionCode` is strictly greater than the baseline. The Debug update test separately verifies Drift schema version 10, a real pending `sync_outbox` record, a pending `media_upload_queue` record, retry metadata, and a local attachment across the update.
 
 The Debug update test is a separate smoke test only. A Debug APK is never described or uploaded as a distributable Release.
 
