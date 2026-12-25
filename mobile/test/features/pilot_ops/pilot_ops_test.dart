@@ -253,6 +253,12 @@ void main() {
         paymentMethod: 'cash',
         recordedBy: 'acct-1',
       );
+      final paymentOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((row) => row.entityType.equals('student_fee_payments') & row.entityId.equals(pay.id)))
+          .get();
+      expect(paymentOutbox, hasLength(1));
+      expect(paymentOutbox.single.payloadJson, contains('"payment_status":"submitted"'));
+      expect(paymentOutbox.single.payloadJson, contains('"recorded_by":"acct-1"'));
 
       // Maker-Checker blocks self-verification by non-owner recorder
       await expectLater(
