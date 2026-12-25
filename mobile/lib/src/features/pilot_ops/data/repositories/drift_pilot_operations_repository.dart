@@ -18,6 +18,41 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
 
   static String _normPhone(String? raw) => (raw ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
 
+  Future<void> _enforceFeeAttendancePolicy({
+    required String institutionId,
+    required String studentId,
+  }) async {
+    final institution = await (_db.select(_db.institutions)
+          ..where((t) => t.id.equals(institutionId) & t.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (institution?.feesEnabled != true ||
+        institution?.feeAdmissionPolicy != 'block_unpaid_entry') {
+      return;
+    }
+
+    final accounts = await (_db.select(_db.studentFeeAccounts)
+          ..where(
+            (t) => t.institutionId.equals(institutionId) & t.studentId.equals(studentId),
+          ))
+        .get();
+    if (accounts.isEmpty) {
+      throw StateError(
+        'FEE_ACCOUNT_REQUIRED: لا يمكن تسجيل حضور الطالب قبل إعداد حساب الرسوم.',
+      );
+    }
+    final outstanding = accounts.where(
+      (account) => !account.isExempted && account.balanceDue > 0.005,
+    );
+    if (outstanding.isNotEmpty) {
+      final totalDue = outstanding.fold<double>(0, (sum, account) => sum + account.balanceDue);
+      throw StateError(
+        'FEE_BALANCE_OUTSTANDING: لا يمكن تسجيل الحضور؛ المتبقي على الطالب '
+        '${totalDue.toStringAsFixed(2)}. سجّل السداد أو الإعفاء أولاً.',
+      );
+    }
+  }
+
+
   // --------------------------------------------------------------------------
   // 1. Linked Accounts — Auto-Match Existing Guardian (Zero Duplication!)
   // --------------------------------------------------------------------------
@@ -467,6 +502,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
   }) async {
     final now = DateTime.now().toUtc();
     await _db.transaction<void>(() async {
+      await _enforceFeeAttendancePolicy(
+        institutionId: institutionId,
+        studentId: studentId,
+      );
       final session = await (_db.select(_db.attendanceSessions)
             ..where((t) => t.id.equals(sessionId) & t.institutionId.equals(institutionId)))
           .getSingleOrNull();
