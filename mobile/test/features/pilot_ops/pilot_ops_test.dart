@@ -117,6 +117,43 @@ void main() {
       );
     });
 
+    test('Disabled institution fees block new charges without deleting fee history', () async {
+      final institution = await studentRepo.upsertInstitution(
+        code: 'fees-disabled-school',
+        name: 'Fees Disabled School',
+      );
+      expect(institution.feesEnabled, isFalse);
+      final year = await instRepo.upsertAcademicYear(
+        institutionId: institution.id,
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
+      );
+      final student = await studentRepo.upsertStudent(
+        institutionId: institution.id,
+        academicNumber: 'FEE-OFF-001',
+        fullName: 'No New Charges Student',
+      );
+
+      await expectLater(
+        pilotRepo.upsertStudentFeeAccount(
+          institutionId: institution.id,
+          studentId: student.id,
+          academicYearId: year.id,
+          addChargeAmount: 10000,
+          actorUserId: 'fee-admin',
+        ),
+        throwsStateError,
+      );
+      expect(await db.select(db.studentFeeAccounts).get(), isEmpty);
+      expect(
+        (await db.select(db.syncOutboxEntries).get())
+            .where((row) => row.entityType == 'student_fee_charges'),
+        isEmpty,
+      );
+    });
+
     test('Unpaid fee policy blocks attendance until settlement or exemption', () async {
       final institution = await studentRepo.upsertInstitution(
         code: 'attendance-fee-school',
