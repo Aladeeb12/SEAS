@@ -90,7 +90,7 @@ class DriftStudentRepository implements StudentRepository {
             ),
           );
 
-      if (!resolvedFeesEnabled || resolvedFeePolicy == 'allow') {
+      if (!resolvedFeesEnabled || resolvedFeePolicy != 'require_fee_setup') {
         final feePendingStudents = await (_db.select(_db.students)
               ..where(
                 (t) =>
