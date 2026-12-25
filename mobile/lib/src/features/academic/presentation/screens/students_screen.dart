@@ -37,7 +37,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
   late final TabController _tabController;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
-  String _statusFilter = 'all'; // all | active | archived
+  String _statusFilter = 'all'; // all | active | pending_fee | archived
   bool _importing = false;
 
   @override
@@ -195,6 +195,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                     decoration: InputDecoration(labelText: s.t('حالة القيد', 'Enrollment Status')),
                     items: [
                       DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'))),
+                      DropdownMenuItem<String>(value: 'pending_fee', child: Text(s.t('بانتظار الرسوم', 'Pending Fees'))),
                       DropdownMenuItem<String>(value: 'archived', child: Text(s.t('مؤرشف', 'Archived'))),
                       DropdownMenuItem<String>(value: 'transferred', child: Text(s.t('منقول', 'Transferred'))),
                       DropdownMenuItem<String>(value: 'graduated', child: Text(s.t('متخرج', 'Graduated'))),
@@ -798,6 +799,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
   ) {
     final filtered = allStudents.where((st) {
       if (_statusFilter == 'active' && st.enrollmentStatus != 'active') return false;
+      if (_statusFilter == 'pending_fee' && st.enrollmentStatus != 'pending_fee') return false;
       if (_statusFilter == 'archived' && st.enrollmentStatus != 'archived') return false;
       if (_query.isEmpty) return true;
       final q = _query.toLowerCase();
@@ -830,6 +832,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                     label: Text(s.t('نشط', 'Active')),
                     selected: _statusFilter == 'active',
                     onSelected: (_) => setState(() => _statusFilter = 'active'),
+                  ),
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: Text(s.t('بانتظار الرسوم', 'Pending Fees')),
+                    selected: _statusFilter == 'pending_fee',
+                    onSelected: (_) => setState(() => _statusFilter = 'pending_fee'),
                   ),
                   const SizedBox(width: 6),
                   ChoiceChip(
