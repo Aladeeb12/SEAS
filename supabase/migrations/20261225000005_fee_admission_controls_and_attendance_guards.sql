@@ -201,7 +201,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
     v_fees_enabled boolean;
 begin
@@ -221,7 +221,7 @@ begin
     end if;
     return new;
 end;
-$;
+$$;
 
 revoke all on function private.enforce_fees_enabled_for_new_charges() from public, anon;
 grant execute on function private.enforce_fees_enabled_for_new_charges() to authenticated, service_role;
