@@ -70,6 +70,10 @@ begin
         (v_inst_b, 'Al-Noor School B', 'st2-b', true),
         (v_inst_c, 'Unrelated School C', 'st2-c', true);
 
+    -- This suite exercises tuition fee generation, so explicitly enable fees
+    -- for the institution under test. Other fixture institutions remain disabled.
+    update public.institutions set fees_enabled = true where id = v_inst_a;
+
     insert into auth.users (id, email) values
         (v_multi_user, 'multi@seas.test'),
         (v_owner_a, 'owner-a@seas.test'),
