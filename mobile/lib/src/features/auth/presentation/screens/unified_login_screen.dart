@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' show ClientException;
 
-import '../../../../core/config/app_platform.dart';
 import '../../../../core/config/institution_category.dart';
 import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
@@ -162,6 +161,20 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     }
   }
 
+  String _safeAuthError(Object error, SeasStrings strings) {
+    final raw = error.toString().toLowerCase();
+    if (raw.contains('invalid') || raw.contains('credential') || raw.contains('password') || raw.contains('بيانات الدخول')) {
+      return strings.t('بيانات الدخول أو رمز التفعيل غير صحيح. تحقق من البيانات وحاول مجدداً.', 'The sign-in or activation details are incorrect. Check them and try again.');
+    }
+    if (raw.contains('موقوف') || raw.contains('disabled') || raw.contains('inactive')) {
+      return strings.t('هذا الحساب غير نشط. يرجى مراجعة إدارة المؤسسة.', 'This account is inactive. Please contact your institution administrator.');
+    }
+    if (raw.contains('network') || raw.contains('socket') || raw.contains('timeout') || raw.contains('connection')) {
+      return strings.t('تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً.', 'Could not connect to the server. Check your internet connection and try again.');
+    }
+    return strings.t('تعذر إكمال العملية. تحقق من البيانات أو تواصل مع مسؤول المؤسسة.', 'Unable to complete this action. Check the details or contact your institution administrator.');
+  }
+
   Future<void> _openForgotPasswordDialog() async {
     final s = SeasStrings.of(context);
     final emailCtrl = TextEditingController(text: _cloudEmailCtrl.text.trim());
@@ -225,7 +238,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       } catch (e) {
                         setDlg(() {
                           busy = false;
-                          err = e.toString().replaceFirst('Exception: ', '');
+                          err = _safeAuthError(e, s);
                         });
                       }
                     },
