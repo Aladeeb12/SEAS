@@ -136,6 +136,40 @@ void main() {
       expect(accountantDefaults.resultsApprove, isFalse);
       expect(accountantDefaults.manageResultAccessPolicy, isFalse);
 
+      // Platform roles are strictly platform-scoped: forged or cached local
+      // institution permissions must never turn them into school operators.
+      for (final platformRole in AppRole.values.where((role) => role.isPlatformRole)) {
+        final defaults = UserPermissions.defaultsForRole(platformRole);
+        expect(defaults.manageStudents, isFalse);
+        expect(defaults.manageTeachers, isFalse);
+        expect(defaults.manageHomework, isFalse);
+        expect(defaults.manageFees, isFalse);
+        expect(defaults.resultsPublish, isFalse);
+
+        final forgedMap = UserPermissions.fromJsonMap(
+          const <String, dynamic>{
+            'manage_students': true,
+            'manage_teachers': true,
+            'homework.manage': true,
+            'fees.manage': true,
+            'results.publish': true,
+          },
+          role: platformRole,
+        );
+        expect(forgedMap.manageStudents, isFalse);
+        expect(forgedMap.manageHomework, isFalse);
+        expect(forgedMap.manageFees, isFalse);
+        expect(forgedMap.resultsPublish, isFalse);
+
+        final forgedJson = UserPermissions.fromJsonString(
+          '{"manage_students":true,"manage_homework":true,"manage_fees":true}',
+          role: platformRole,
+        );
+        expect(forgedJson.manageStudents, isFalse);
+        expect(forgedJson.manageHomework, isFalse);
+        expect(forgedJson.manageFees, isFalse);
+      }
+
       // Forged JSON permissions on Student or Guardian MUST still collapse to readOnlyPortal
       final forgedStudent = UserPermissions.fromJsonMap(
         const <String, dynamic>{
@@ -156,6 +190,19 @@ void main() {
         name: 'أكاديمية المستقبل',
         institutionType: 'ACADEMY',
       );
+      final localPlatformUser = await userRepo.upsertUser(
+        institutionId: inst.id,
+        fullName: 'SEAS Platform Operator',
+        emailOrUsername: 'platform@seas.example',
+        role: AppRole.platformSuperAdmin,
+        permissions: UserPermissions.fullAdmin,
+        newLocalPin: 'Platform#2026',
+      );
+      expect(localPlatformUser.permissions.manageStudents, isFalse);
+      expect(localPlatformUser.permissions.manageHomework, isFalse);
+      expect(localPlatformUser.permissions.manageFees, isFalse);
+      expect(localPlatformUser.permissions.resultsPublish, isFalse);
+
       final teacher = await userRepo.upsertUser(
         institutionId: inst.id,
         fullName: 'أ. سارة العتيبي',
