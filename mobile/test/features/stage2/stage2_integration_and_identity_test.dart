@@ -10,6 +10,8 @@ import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/features/academic/data/importers/teacher_excel_importer.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
 import 'package:seas_mobile/src/features/auth/data/supabase_auth_service.dart';
+import 'package:seas_mobile/src/features/auth/data/repositories/drift_user_management_repository.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/rbac_permissions.dart';
 import 'package:seas_mobile/src/features/auth/domain/entities/auth_session.dart';
 import 'package:seas_mobile/src/features/question_bank/data/repositories/drift_question_bank_repository.dart';
 import 'package:seas_mobile/src/features/question_bank/domain/entities/question_item_entity.dart';
@@ -137,13 +139,23 @@ void main() {
     );
     expect(profile.hasLinkedAccount, isFalse);
 
+    // A teacher profile must link to a real, active same-institution teacher
+    // login. A made-up user UUID is rejected by the repository guard.
+    final teacherLogin = await DriftUserManagementRepository(db).upsertUser(
+      institutionId: 'inst-a',
+      fullName: 'أ. أحمد صالح',
+      emailOrUsername: 'ahmad@school.edu',
+      role: AppRole.teacher,
+      newLocalPin: 'Teacher#2026',
+    );
+
     final linked = await repo.linkTeacherProfileToUser(
       institutionId: 'inst-a',
       teacherProfileId: profile.id,
-      userId: 'user-teacher-1',
+      userId: teacherLogin.id,
     );
     expect(linked.hasLinkedAccount, isTrue);
-    expect(linked.userId, 'user-teacher-1');
+    expect(linked.userId, teacherLogin.id);
 
     // Linking the same userId to a second teacher profile in the same institution MUST throw
     final secondProfile = await repo.createTeacherProfile(
@@ -154,7 +166,7 @@ void main() {
       repo.linkTeacherProfileToUser(
         institutionId: 'inst-a',
         teacherProfileId: secondProfile.id,
-        userId: 'user-teacher-1',
+        userId: teacherLogin.id,
       ),
       throwsA(isA<StateError>()),
     );
