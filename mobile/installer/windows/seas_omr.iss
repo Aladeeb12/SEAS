@@ -1,7 +1,7 @@
 #define MyAppName "SEAS OMR"
 #define MyAppPublisher "SEAS OMR"
 #ifndef MyAppVersion
-  #define MyAppVersion "4.0.1"
+  #define MyAppVersion "4.1.0"
 #endif
 
 [Setup]
