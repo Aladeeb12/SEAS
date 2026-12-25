@@ -51,12 +51,9 @@ begin
         ) into v_has_fee_setup;
 
         if not coalesce(v_has_fee_setup, false) then
-            if tg_op = 'INSERT' then
-                new.enrollment_status := 'pending_fee';
-            else
-                raise exception 'FEE_SETUP_REQUIRED: student cannot be activated before a fee account or exemption exists.'
-                    using errcode = 'check_violation';
-            end if;
+            -- Keep the record, but do not activate enrollment. This also handles
+            -- an upsert from an older cloud client without losing the student.
+            new.enrollment_status := 'pending_fee';
         end if;
     end if;
 
@@ -80,7 +77,7 @@ security definer
 set search_path = ''
 as $$
 begin
-    if not new.fees_enabled or new.fee_admission_policy = 'allow' then
+    if not new.fees_enabled or new.fee_admission_policy <> 'require_fee_setup' then
         -- A student held solely for fee setup is restored when the institution
         -- explicitly disables fees or removes the admission restriction.
         update public.students
