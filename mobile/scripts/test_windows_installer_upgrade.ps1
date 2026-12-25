@@ -57,11 +57,11 @@ if ($legacyContent -eq [IO.File]::ReadAllText($installerScript)) {
 }
 [IO.File]::WriteAllText($legacyScript, $legacyContent, [Text.UTF8Encoding]::new($false))
 try {
-    $installerV1 = Build-Installer "4.0.0" (Join-Path $outputRoot "v1") $legacyScript
+    $installerV1 = Build-Installer "4.0.1" (Join-Path $outputRoot "v1") $legacyScript
 } finally {
     Remove-Item -LiteralPath $legacyScript -Force -ErrorAction SilentlyContinue
 }
-$installerV2 = Build-Installer "4.0.1" (Join-Path $outputRoot "v2") $installerScript
+$installerV2 = Build-Installer "4.1.0" (Join-Path $outputRoot "v2") $installerScript
 
 # Install v1 at a controlled path and verify registration.
 Run-Installer $installerV1 "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
@@ -128,8 +128,8 @@ $installedApps = foreach ($root in $uninstallRoots) {
 if (@($installedApps).Count -ne 1) {
     throw "Expected exactly one SEAS OMR Add/Remove Programs entry; found $(@($installedApps).Count)."
 }
-if ($installedApps[0].DisplayVersion -ne "4.0.1") {
-    throw "The installed entry did not update to version 4.0.1."
+if ($installedApps[0].DisplayVersion -ne "4.1.0") {
+    throw "The installed entry did not update to version 4.1.0."
 }
 $appPath = $installedApps[0].'Inno Setup: App Path'
 if ($appPath -and ([IO.Path]::GetFullPath($appPath).TrimEnd('\') -ne [IO.Path]::GetFullPath($installDir).TrimEnd('\'))) {
@@ -138,5 +138,5 @@ if ($appPath -and ([IO.Path]::GetFullPath($appPath).TrimEnd('\') -ne [IO.Path]::
 
 $releaseSetup = Join-Path (Split-Path $PSScriptRoot -Parent) "dist\windows"
 New-Item -ItemType Directory -Path $releaseSetup -Force | Out-Null
-Copy-Item $installerV2 (Join-Path $releaseSetup "SEAS-OMR-Setup-4.0.1.exe") -Force
+Copy-Item $installerV2 (Join-Path $releaseSetup "SEAS-OMR-Setup-4.1.0.exe") -Force
 Write-Host "PASS: Windows installer updated in place, kept one uninstall entry, and preserved the local SQLite database, attachment and settings."
