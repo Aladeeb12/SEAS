@@ -48,6 +48,63 @@ void main() {
       expect(multiWithDeny.contains('homework.manage'), isTrue);
     });
 
+    test('Institution fee activation holds new student until account setup and restores on disable', () async {
+      var institution = await studentRepo.upsertInstitution(
+        code: 'fee-gate-school',
+        name: 'Fee Gate School',
+        feesEnabled: true,
+        feeAdmissionPolicy: 'require_fee_setup',
+      );
+      expect(institution.feesEnabled, isTrue);
+      expect(institution.feeAdmissionPolicy, 'require_fee_setup');
+
+      final student = await studentRepo.upsertStudent(
+        institutionId: institution.id,
+        academicNumber: 'FEE-001',
+        fullName: 'Student Pending Fees',
+      );
+      expect(student.enrollmentStatus, 'pending_fee');
+
+      await expectLater(
+        studentRepo.setStudentEnrollmentStatus(
+          studentId: student.id,
+          enrollmentStatus: 'active',
+        ),
+        throwsStateError,
+      );
+
+      final year = await instRepo.upsertAcademicYear(
+        institutionId: institution.id,
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
+      );
+      await pilotRepo.upsertStudentFeeAccount(
+        institutionId: institution.id,
+        studentId: student.id,
+        academicYearId: year.id,
+        addChargeAmount: 25000,
+        actorUserId: 'admin-fee',
+      );
+
+      await studentRepo.setStudentEnrollmentStatus(
+        studentId: student.id,
+        enrollmentStatus: 'active',
+      );
+      final activeStudents = await studentRepo.watchStudents(institution.id).first;
+      expect(activeStudents.singleWhere((row) => row.id == student.id).enrollmentStatus, 'active');
+
+      institution = await studentRepo.upsertInstitution(
+        id: institution.id,
+        code: institution.code,
+        name: institution.name,
+        feesEnabled: false,
+        feeAdmissionPolicy: 'allow',
+      );
+      expect(institution.feesEnabled, isFalse);
+    });
+
     test('Linked Accounts auto-matches existing guardian by normalized phone without duplicates', () async {
       final inst = await studentRepo.upsertInstitution(code: 'sch1', name: 'Pilot School');
       final s1 = await studentRepo.upsertStudent(
