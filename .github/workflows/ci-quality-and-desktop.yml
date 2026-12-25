@@ -71,9 +71,22 @@ jobs:
           set -euo pipefail
           supabase db reset --no-seed
 
+      - name: Install PostgreSQL client for multi-statement verification suites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
       - name: Run direct PostgreSQL security, identity, financial and workflow suites
         run: |
           set -euo pipefail
+          set +x
+          set -a
+          eval "$(supabase status --output env)"
+          set +a
+          if [[ -z "${DB_URL:-}" ]]; then
+            echo "Supabase local DB_URL was not exported by supabase status." >&2
+            exit 1
+          fi
           for test_file in \
             supabase/tests/verify_stage_a_rbac_and_isolation.sql \
             supabase/tests/verify_rev5_direct_api_invariants.sql \
@@ -83,8 +96,9 @@ jobs:
             supabase/tests/verify_fee_admission_policy.sql
           do
             echo "=== PostgreSQL verification: $test_file ==="
-            supabase db query --file "$test_file"
+            psql "$DB_URL" -X --set ON_ERROR_STOP=1 --file "$test_file"
           done
+          unset DB_URL ANON_KEY SERVICE_ROLE_KEY JWT_SECRET PUBLISHABLE_KEY SECRET_KEY
 
       - name: Stop local Supabase stack
         if: always()
