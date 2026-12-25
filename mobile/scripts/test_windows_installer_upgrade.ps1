@@ -8,7 +8,6 @@ $installerScript = (Resolve-Path (Join-Path $PSScriptRoot "..\installer\windows\
 $releaseDir = (Resolve-Path (Join-Path $PSScriptRoot "..\build\windows\x64\runner\Release")).Path
 $outputRoot = Join-Path (Split-Path $PSScriptRoot -Parent) "dist\windows-upgrade-test"
 $installDir = Join-Path $env:RUNNER_TEMP "SEAS-OMR-UpgradeTest"
-$appId = "{7E8D4B71-3FD4-4B97-84C4-9C5E3422F114}"
 $displayName = "SEAS OMR"
 
 if (-not (Test-Path (Join-Path $releaseDir "seas_mobile.exe"))) {
@@ -46,6 +45,19 @@ function Run-Installer([string]$Path, [string]$Arguments) {
     if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode): $Path" }
 }
 
+function Start-And-StopSeas([string]$ExePath) {
+    $process = Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path $ExePath -Parent) -PassThru
+    Start-Sleep -Seconds 6
+    if ($process.HasExited) {
+        throw "SEAS exited before opening its local database: exit code $($process.ExitCode)."
+    }
+    $null = $process.CloseMainWindow()
+    if (-not $process.WaitForExit(10000)) {
+        Stop-Process -Id $process.Id -Force
+        $process.WaitForExit()
+    }
+}
+
 # Recreate the legacy packaging behavior: no AppId directive means Inno Setup
 # uses AppName (SEAS OMR). This verifies that the new explicit identity upgrades
 # that legacy installation instead of creating a second uninstall registration.
@@ -73,7 +85,9 @@ if (-not (Test-Path (Join-Path $installDir "seas_mobile.exe"))) {
 $documents = [Environment]::GetFolderPath("MyDocuments")
 $dbPath = Join-Path $documents "seas_omr_offline_v3.sqlite"
 $attachmentDir = Join-Path $documents "seas_omr_pending_attachments"
-$prefsDir = Join-Path $env:APPDATA "SEAS OMR"
+# SharedPreferences Windows stores its JSON in the app's roaming support path:
+# %APPDATA%\\edu.seas\\seas_mobile\\shared_preferences.json.
+$prefsDir = Join-Path $env:APPDATA "edu.seas\\seas_mobile"
 New-Item -ItemType Directory -Path $documents,$attachmentDir,$prefsDir -Force | Out-Null
 $dbSeeder = Join-Path $outputRoot "seed-upgrade-db.py"
 @'
@@ -87,10 +101,49 @@ db.close()
 '@ | Set-Content -Path $dbSeeder -Encoding UTF8
 python $dbSeeder $dbPath
 if ($LASTEXITCODE -ne 0) { throw "Could not seed the local SQLite upgrade test database." }
+
+# Launch v1 once so the real Drift schema (including sync_outbox and
+# media_upload_queue) is created before we seed offline rows.
+Start-And-StopSeas (Join-Path $installDir "seas_mobile.exe")
+
 $attachment = Join-Path $attachmentDir "pending-upgrade-test.bin"
-$prefs = Join-Path $prefsDir "preferences.marker"
 [IO.File]::WriteAllText($attachment, "unsynced-attachment")
-[IO.File]::WriteAllText($prefs, "user-setting-must-survive")
+$dbSeedReal = Join-Path $outputRoot "seed-real-drift-queues.py"
+@'
+import sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1])
+tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+assert "sync_outbox" in tables and "media_upload_queue" in tables, sorted(tables)
+now = int(time.time() * 1000)
+payload = '{"id":"upgrade-offline-student-1","academic_number":"UPGRADE-001","full_name":"Offline update preservation probe"}'
+db.execute("""
+    INSERT OR REPLACE INTO sync_outbox
+      (id, entity_type, entity_id, operation, payload_json, retry_count, last_error, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+""", ("upgrade-outbox-probe", "students", "upgrade-offline-student-1",
+      "UPSERT", payload, 2, "simulated offline retry", now, now))
+db.execute("""
+    INSERT OR REPLACE INTO media_upload_queue
+      (submission_id, local_file_path, remote_storage_path, upload_status, retry_count, last_error, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+""", ("upgrade-media-probe", sys.argv[2],
+      "upgrade-test-institution/exam/upgrade-media-probe.jpg",
+      "pending", 1, "waiting for network", now))
+db.commit()
+assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+db.close()
+print("PASS: seeded actual Drift outbox and media upload queue rows.")
+'@ | Set-Content -Path $dbSeedReal -Encoding UTF8
+python $dbSeedReal $dbPath $attachment
+if ($LASTEXITCODE -ne 0) { throw "Could not seed the real Drift offline queues." }
+
+# Write into the real Windows SharedPreferences JSON file, not a stand-in marker.
+$prefs = Join-Path $prefsDir "shared_preferences.json"
+@{
+    "flutter.seas_ui_locale" = "ar"
+    "flutter.seas_ui_theme_mode" = "light"
+    "flutter.seas_upgrade_probe" = "user-setting-must-survive"
+} | ConvertTo-Json | Set-Content -Path $prefs -Encoding UTF8
 
 # Do not pass /DIR on v2: UsePreviousAppDir must resolve the first installation.
 Run-Installer $installerV2 "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
@@ -98,20 +151,38 @@ if (-not (Test-Path (Join-Path $installDir "seas_mobile.exe"))) {
     throw "Version 2 did not update the previous installation directory."
 }
 
+# Reopen the upgraded app so any Drift schema migrations execute, then close it
+# cleanly before querying the database file.
+Start-And-StopSeas (Join-Path $installDir "seas_mobile.exe")
+
 $dbCheck = Join-Path $outputRoot "verify-upgrade-db.py"
 @'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 row = db.execute("SELECT value FROM upgrade_probe WHERE key = ?",
                  ("pending_outbox_payload",)).fetchone()
 assert row and row[0] == "offline-change-must-survive", row
+outbox = db.execute(
+    "SELECT entity_id, payload_json, retry_count, last_error FROM sync_outbox WHERE id = ?",
+    ("upgrade-outbox-probe",)
+).fetchone()
+assert outbox and outbox[0] == "upgrade-offline-student-1" and "UPGRADE-001" in outbox[1], outbox
+assert outbox[2] == 2 and outbox[3] == "simulated offline retry", outbox
+media = db.execute(
+    "SELECT local_file_path, upload_status, retry_count FROM media_upload_queue WHERE submission_id = ?",
+    ("upgrade-media-probe",)
+).fetchone()
+assert media and media[1] == "pending" and media[2] == 1, media
+assert db.execute("PRAGMA user_version").fetchone()[0] == 10
 db.close()
-print("PASS: Drift database and pending local outbox probe survived Windows update.")
+print("PASS: real Drift schema version 10, offline outbox, media queue and retry state survived Windows update.")
 '@ | Set-Content -Path $dbCheck -Encoding UTF8
 python $dbCheck $dbPath
-if ($LASTEXITCODE -ne 0) { throw "Windows local SQLite data was not preserved after update." }
+if ($LASTEXITCODE -ne 0) { throw "Windows local SQLite/Drift data was not preserved after update." }
 if ([IO.File]::ReadAllText($attachment) -ne "unsynced-attachment") { throw "Pending attachment was lost." }
-if ([IO.File]::ReadAllText($prefs) -ne "user-setting-must-survive") { throw "User preferences marker was lost." }
+$prefsData = Get-Content -Raw -Path $prefs | ConvertFrom-Json
+if ($prefsData.'flutter.seas_upgrade_probe' -ne "user-setting-must-survive") { throw "Real SharedPreferences JSON did not survive." }
 
 $uninstallRoots = @(
     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
