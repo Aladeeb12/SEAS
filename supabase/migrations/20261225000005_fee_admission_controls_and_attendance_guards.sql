@@ -1,0 +1,195 @@
+-- SEAS OMR — Institution fee activation and admission/attendance policies.
+-- Additive migration: existing institutions keep fees disabled and unrestricted.
+-- Existing financial history, accounts, charges, payments and reversals are untouched.
+
+alter table public.institutions
+    add column if not exists fees_enabled boolean not null default false,
+    add column if not exists fee_admission_policy text not null default 'allow';
+
+do $$
+begin
+    alter table public.institutions
+        add constraint institutions_fee_admission_policy_check
+        check (fee_admission_policy in ('allow', 'require_fee_setup', 'block_unpaid_entry'));
+exception when duplicate_object then null;
+end $$;
+
+-- pending_fee is a non-active enrollment state used only while the institution
+-- requires fee setup. Keep all historical lifecycle statuses unchanged.
+alter table public.students
+    drop constraint if exists students_enrollment_status_check;
+
+alter table public.students
+    add constraint students_enrollment_status_check
+    check (enrollment_status in ('active', 'pending_fee', 'archived', 'transferred', 'graduated'));
+
+create or replace function private.enforce_student_fee_admission_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_fees_enabled boolean;
+    v_policy text;
+    v_has_fee_setup boolean;
+begin
+    select i.fees_enabled, i.fee_admission_policy
+      into v_fees_enabled, v_policy
+      from public.institutions i
+     where i.id = new.institution_id
+       and i.deleted_at is null;
+
+    if coalesce(v_fees_enabled, false) and v_policy = 'require_fee_setup'
+       and new.enrollment_status = 'active' then
+        select exists (
+            select 1
+              from public.student_fee_accounts a
+             where a.institution_id = new.institution_id
+               and a.student_id = new.id
+               and (a.total_charged > 0 or a.is_exempted = true)
+        ) into v_has_fee_setup;
+
+        if not coalesce(v_has_fee_setup, false) then
+            if tg_op = 'INSERT' then
+                new.enrollment_status := 'pending_fee';
+            else
+                raise exception 'FEE_SETUP_REQUIRED: student cannot be activated before a fee account or exemption exists.'
+                    using errcode = 'check_violation';
+            end if;
+        end if;
+    end if;
+
+    return new;
+end;
+$$;
+
+revoke all on function private.enforce_student_fee_admission_status() from public, anon;
+grant execute on function private.enforce_student_fee_admission_status() to authenticated, service_role;
+
+drop trigger if exists trg_student_fee_admission_status on public.students;
+create trigger trg_student_fee_admission_status
+    before insert or update of enrollment_status, institution_id
+    on public.students
+    for each row execute function private.enforce_student_fee_admission_status();
+
+create or replace function private.apply_institution_fee_admission_policy()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if not new.fees_enabled or new.fee_admission_policy = 'allow' then
+        -- A student held solely for fee setup is restored when the institution
+        -- explicitly disables fees or removes the admission restriction.
+        update public.students
+           set enrollment_status = 'active',
+               updated_at = now()
+         where institution_id = new.id
+           and enrollment_status = 'pending_fee';
+    elsif new.fee_admission_policy = 'require_fee_setup' then
+        -- Apply the new requirement to existing active students without a
+        -- charge or exemption, not only students created after this setting.
+        update public.students s
+           set enrollment_status = 'pending_fee',
+               updated_at = now()
+         where s.institution_id = new.id
+           and s.enrollment_status = 'active'
+           and not exists (
+                select 1
+                  from public.student_fee_accounts a
+                 where a.institution_id = s.institution_id
+                   and a.student_id = s.id
+                   and (a.total_charged > 0 or a.is_exempted = true)
+           );
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function private.apply_institution_fee_admission_policy() from public, anon;
+grant execute on function private.apply_institution_fee_admission_policy() to authenticated, service_role;
+
+drop trigger if exists trg_institution_fee_admission_policy on public.institutions;
+create trigger trg_institution_fee_admission_policy
+    after update of fees_enabled, fee_admission_policy
+    on public.institutions
+    for each row
+    when (
+        old.fees_enabled is distinct from new.fees_enabled
+        or old.fee_admission_policy is distinct from new.fee_admission_policy
+    )
+    execute function private.apply_institution_fee_admission_policy();
+
+create or replace function private.enforce_unpaid_fee_attendance()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_fees_enabled boolean;
+    v_policy text;
+    v_has_account boolean;
+    v_has_outstanding boolean;
+begin
+    select i.fees_enabled, i.fee_admission_policy
+      into v_fees_enabled, v_policy
+      from public.institutions i
+     where i.id = new.institution_id
+       and i.deleted_at is null;
+
+    if not coalesce(v_fees_enabled, false) or v_policy <> 'block_unpaid_entry' then
+        return new;
+    end if;
+
+    select exists (
+        select 1
+          from public.student_fee_accounts a
+         where a.institution_id = new.institution_id
+           and a.student_id = new.student_id
+    ) into v_has_account;
+
+    if not v_has_account then
+        raise exception 'FEE_ACCOUNT_REQUIRED: attendance is blocked until a fee account or exemption exists.'
+            using errcode = 'check_violation';
+    end if;
+
+    select exists (
+        select 1
+          from public.student_fee_accounts a
+         where a.institution_id = new.institution_id
+           and a.student_id = new.student_id
+           and a.is_exempted = false
+           and a.balance_due > 0.005
+    ) into v_has_outstanding;
+
+    if v_has_outstanding then
+        raise exception 'FEE_BALANCE_OUTSTANDING: attendance is blocked while the student has unpaid fees.'
+            using errcode = 'check_violation';
+    end if;
+
+    return new;
+end;
+$$;
+
+revoke all on function private.enforce_unpaid_fee_attendance() from public, anon;
+grant execute on function private.enforce_unpaid_fee_attendance() to authenticated, service_role;
+
+drop trigger if exists trg_daily_attendance_fee_gate on public.daily_attendance;
+create trigger trg_daily_attendance_fee_gate
+    before insert or update of institution_id, student_id
+    on public.daily_attendance
+    for each row execute function private.enforce_unpaid_fee_attendance();
+
+drop trigger if exists trg_lesson_attendance_fee_gate on public.lesson_attendance;
+create trigger trg_lesson_attendance_fee_gate
+    before insert or update of institution_id, student_id
+    on public.lesson_attendance
+    for each row execute function private.enforce_unpaid_fee_attendance();
+
+comment on column public.institutions.fees_enabled is
+    'Institution-level switch for student tuition fees; disabling it never deletes fee history.';
+comment on column public.institutions.fee_admission_policy is
+    'allow | require_fee_setup | block_unpaid_entry. Attendance gate is enforced locally and by PostgreSQL.';
