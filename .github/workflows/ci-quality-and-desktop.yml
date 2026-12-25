@@ -78,7 +78,8 @@ jobs:
             supabase/tests/verify_rev5_direct_api_invariants.sql \
             supabase/tests/verify_stage2_identity_and_integration.sql \
             supabase/tests/verify_stage3_functional_workflows.sql \
-            supabase/tests/verify_pilot_scenarios_1_to_9.sql
+            supabase/tests/verify_pilot_scenarios_1_to_9.sql \
+            supabase/tests/verify_fee_admission_policy.sql
           do
             echo "=== PostgreSQL verification: $test_file ==="
             supabase db query --file "$test_file"
