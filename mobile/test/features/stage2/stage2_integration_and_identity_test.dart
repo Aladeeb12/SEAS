@@ -279,6 +279,20 @@ void main() {
     expect(run1.createdCount, 2);
     expect(run1.skippedCount, 0);
 
+    // Parent fee accounts must be queued before child charges so FK-safe sync
+    // can upload both while the device was offline.
+    final accountsBeforeRetry = await db.select(db.studentFeeAccounts).get();
+    for (final account in accountsBeforeRetry) {
+      final accountOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((row) =>
+                row.entityType.equals('student_fee_accounts') & row.entityId.equals(account.id)))
+          .get();
+      expect(accountOutbox, hasLength(1));
+      expect(accountOutbox.single.payloadJson, contains('"academic_year_id":"year-2026"'));
+    }
+    final chargeOutbox = await db.select(db.syncOutboxEntries).get();
+    expect(chargeOutbox.where((row) => row.entityType == 'student_fee_charges'), hasLength(2));
+
     final run2 = await repo.generateBatchFeeCharges(
       institutionId: 'inst-a',
       academicYearId: 'year-2026',
