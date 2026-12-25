@@ -85,15 +85,16 @@ jobs:
 
       - name: Install over previous version and verify local database/outbox data
         uses: reactivecircus/android-emulator-runner@v2
-        with:
         env:
-          # GitHub Linux hosted runners have no KVM acceleration. Force the
-          # emulator's supported TCG CPU path instead of failing with -accel off.
+          # GitHub Linux runners lack KVM; Android Emulator requires explicit
+          # TCG CPU mode when the action starts it with -accel off.
           ANDROID_I_WANT_MY_TCG: "yes"
+        with:
           api-level: 35
           arch: x86_64
           profile: pixel_2
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          emulator-boot-timeout: 900
           script: |
             bash mobile/scripts/android_upgrade_smoke.sh \
               mobile/build/app/outputs/flutter-apk/seas-upgrade-baseline-debug.apk \
@@ -137,13 +138,15 @@ jobs:
 
           BASELINE_CODE="${GITHUB_RUN_NUMBER}"
           CANDIDATE_CODE="$((GITHUB_RUN_NUMBER + 1))"
-          BASELINE_APK="build/app/outputs/flutter-apk/seas-release-baseline.apk"
-          CANDIDATE_APK="build/app/outputs/flutter-apk/seas-mobile-release.apk"
+          BASELINE_APK="build/app/outputs/flutter-apk/seas-mobile-release-baseline-4.1.0.apk"
+          CANDIDATE_APK="build/app/outputs/flutter-apk/seas-update-validation-4.1.1.apk"
 
-          flutter build apk --release --build-name=4.0.1 --build-number="$BASELINE_CODE"
+          # 4.1.0 is the first official signed distribution baseline.
+          # 4.1.1 is built only to prove a future update over that baseline.
+          flutter build apk --release --build-name=4.1.0 --build-number="$BASELINE_CODE"
           cp build/app/outputs/flutter-apk/app-release.apk "$BASELINE_APK"
 
-          flutter build apk --release --build-name=4.1.0 --build-number="$CANDIDATE_CODE"
+          flutter build apk --release --build-name=4.1.1 --build-number="$CANDIDATE_CODE"
           cp build/app/outputs/flutter-apk/app-release.apk "$CANDIDATE_APK"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
@@ -166,28 +169,28 @@ jobs:
           echo "baseline_code=$BASELINE_CODE" >> "$GITHUB_OUTPUT"
           echo "candidate_code=$CANDIDATE_CODE" >> "$GITHUB_OUTPUT"
 
-      - name: Install signed Release baseline then update in place
+      - name: Install signed Release 4.1.0 then update to 4.1.1 in place
         if: steps.signed_release.outputs.release_available == 'true'
         uses: reactivecircus/android-emulator-runner@v2
-        with:
         env:
-          # GitHub Linux hosted runners have no KVM acceleration. Force the
-          # emulator's supported TCG CPU path instead of failing with -accel off.
           ANDROID_I_WANT_MY_TCG: "yes"
+        with:
           api-level: 35
           arch: x86_64
           profile: pixel_2
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          emulator-boot-timeout: 900
           script: |
             bash mobile/scripts/android_release_upgrade_smoke.sh \
-              mobile/build/app/outputs/flutter-apk/seas-release-baseline.apk \
-              mobile/build/app/outputs/flutter-apk/seas-mobile-release.apk \
+              mobile/build/app/outputs/flutter-apk/seas-mobile-release-baseline-4.1.0.apk \
+              mobile/build/app/outputs/flutter-apk/seas-update-validation-4.1.1.apk \
+              ${{ steps.signed_release.outputs.baseline_code }} \
               ${{ steps.signed_release.outputs.candidate_code }}
 
-      - name: Upload signed Android Release baseline
+      - name: Upload official signed Android Release baseline 4.1.0
         if: steps.signed_release.outputs.release_available == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: seas-mobile-release-signed-baseline-4.1.0
-          path: mobile/build/app/outputs/flutter-apk/seas-mobile-release.apk
+          name: seas-mobile-release-official-4.1.0
+          path: mobile/build/app/outputs/flutter-apk/seas-mobile-release-baseline-4.1.0.apk
           retention-days: 90
