@@ -39,7 +39,7 @@ type TeacherProfileRow = {
 const normalizeTeacherName = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase();
 const normalizeEmployeeNumber = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase();
 const normalizeTeacherEmail = (value: unknown) => String(value ?? "").trim().toLowerCase();
-const normalizeTeacherPhone = (value: unknown) => String(value ?? "").replace(/\\s+/g, "").toLowerCase();
+const normalizeTeacherPhone = (value: unknown) => String(value ?? "").replace(/[ \\t\\r\\n]+/g, "").toLowerCase();
 
 async function findExistingTeacherProfile(
   adminClient: ReturnType<typeof getAdminClient>,
@@ -414,6 +414,13 @@ Deno.serve(async (req: Request) => {
 
     // 3a. Link validated same-tenant account without duplicates
     if (accountAction === "link_existing" && validatedLinkUserId) {
+      // Never overwrite an existing account link before checking ownership.
+      if (profile.user_id && profile.user_id !== validatedLinkUserId) {
+        return jsonResponse({
+          error: "TEACHER_PROFILE_ALREADY_LINKED: This teacher profile belongs to another login account.",
+        }, 409);
+      }
+
       const { error: linkErr } = await adminClient
         .from("teacher_profiles")
         .update({ user_id: validatedLinkUserId })
@@ -422,12 +429,6 @@ Deno.serve(async (req: Request) => {
 
       if (linkErr) {
         return jsonResponse({ error: `TEACHER_LINK_FAILED: ${linkErr.message}` }, 400);
-      }
-
-      if (profile.user_id && profile.user_id !== validatedLinkUserId) {
-        return jsonResponse({
-          error: "TEACHER_PROFILE_ALREADY_LINKED: This teacher profile belongs to another login account.",
-        }, 409);
       }
 
       const { error: membershipError } = await adminClient.from("institution_memberships").upsert(
