@@ -342,7 +342,11 @@ void main() {
     });
 
     test('Tuition Fees Maker-Checker & Optional Result Access Hold Policy (Scenario 7 & 8)', () async {
-      final inst = await studentRepo.upsertInstitution(code: 'sch3', name: 'Pilot School 3');
+      final inst = await studentRepo.upsertInstitution(
+        code: 'sch3',
+        name: 'Pilot School 3',
+        feesEnabled: true,
+      );
       final year = await instRepo.upsertAcademicYear(
         institutionId: inst.id,
         name: '2026-2027',
