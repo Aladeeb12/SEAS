@@ -242,6 +242,7 @@ void main() {
             id: 'inst-a',
             code: 'school-a',
             name: 'مدرسة الفجر',
+            feesEnabled: const Value(true),
             createdAt: now,
             updatedAt: now,
           ),
