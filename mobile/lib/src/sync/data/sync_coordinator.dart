@@ -197,6 +197,99 @@ class SyncCoordinator {
       }
 
       // ---------------------------------------------------------------------
+      // Stage 1b: Maker-Checker tuition verification commands.
+      // Submitted payment rows are pushed in Stage 1 first; only then may the
+      // server-authoritative verification RPC be invoked. This avoids direct
+      // updates that would violate payment immutability/RLS.
+      // ---------------------------------------------------------------------
+      final pendingFeeVerifications = await (_db.select(_db.syncOutboxEntries)
+            ..where((t) => t.entityType.equals('fee_payment_verifications'))
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.retryCount),
+              (t) => OrderingTerm.asc(t.createdAt),
+            ])
+            ..limit(30))
+          .get();
+
+      final feeVerificationEntries = pendingFeeVerifications.where((entry) {
+        final payload = jsonDecode(entry.payloadJson) as Map<String, dynamic>;
+        return payload['institution_id']?.toString() == session.institutionId;
+      }).toList(growable: false);
+
+      for (final entry in feeVerificationEntries) {
+        final payload = jsonDecode(entry.payloadJson) as Map<String, dynamic>;
+        final requestingUserId = payload['requesting_user_id']?.toString();
+        if (requestingUserId == null || requestingUserId != session.userId) {
+          failed++;
+          await (_db.update(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).write(
+            SyncOutboxEntriesCompanion(
+              retryCount: Value(entry.retryCount + 1),
+              lastError: const Value(
+                'FEE_VERIFICATION_REQUIRES_REQUESTING_USER: Sign in as the user who approved this payment.',
+              ),
+            ),
+          );
+          continue;
+        }
+
+        try {
+          final response = await _gateway.invokeWorkflow(
+            workflowName: 'tuition-verify-payment',
+            accessToken: token,
+            payload: <String, dynamic>{
+              'institution_id': session.institutionId,
+              'payment_id': payload['payment_id'],
+              'approve': payload['approve'] == true,
+              'reason': payload['reason'],
+            },
+          );
+          final rawResult = response['result'];
+          if (response['status'] != 'ok' || rawResult is! Map) {
+            throw StateError('FEE_VERIFICATION_RESPONSE_INVALID: $response');
+          }
+          final result = Map<String, dynamic>.from(rawResult);
+          final finalStatus = result['payment_status']?.toString();
+          if (finalStatus != 'verified' && finalStatus != 'rejected') {
+            throw StateError('FEE_VERIFICATION_STATUS_INVALID: $finalStatus');
+          }
+
+          final completedAt = DateTime.now().toUtc();
+          await _db.transaction<void>(() async {
+            final latestOutbox = await (_db.select(_db.syncOutboxEntries)
+                  ..where((t) => t.id.equals(entry.id)))
+                .getSingleOrNull();
+            if (latestOutbox == null || latestOutbox.updatedAt != entry.updatedAt) return;
+
+            await (_db.update(_db.studentFeePayments)
+                  ..where((t) => t.id.equals(entry.entityId)))
+                .write(
+              StudentFeePaymentsCompanion(
+                paymentStatus: Value(finalStatus),
+                receiptNumber: Value(result['receipt_number'] as String?),
+                verifiedBy: Value(requestingUserId),
+                verifiedAt: Value(completedAt),
+                rejectionReason: Value(
+                  finalStatus == 'rejected' ? payload['reason']?.toString() : null,
+                ),
+                updatedAt: Value(completedAt),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+            await (_db.delete(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).go();
+          });
+          pushed++;
+        } catch (e) {
+          failed++;
+          await (_db.update(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).write(
+            SyncOutboxEntriesCompanion(
+              retryCount: Value(entry.retryCount + 1),
+              lastError: Value(e.toString()),
+            ),
+          );
+        }
+      }
+
+      // ---------------------------------------------------------------------
       // Stage 2: Upload Decoupled Compressed Audit JPEGs (`media_upload_queue`)
       // ---------------------------------------------------------------------
       final pendingMedia = await (_db.select(_db.mediaUploadQueue)
