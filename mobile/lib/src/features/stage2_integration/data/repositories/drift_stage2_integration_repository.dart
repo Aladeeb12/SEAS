@@ -1204,18 +1204,21 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         );
       }
 
+      // Do not REST-upsert a verified payment: server immutability triggers
+      // intentionally reject that. Queue a dedicated command for the atomic
+      // reverse_tuition_payment_atomic RPC instead.
       await _db.enqueueOutboxChange(
-        entityType: 'student_fee_payments',
+        entityType: 'fee_payment_reversals',
         entityId: paymentId,
-        operation: 'upsert',
-        supabasePayload: <String, dynamic>{
-          'id': paymentId,
-          'institution_id': institutionId,
-          'payment_status': 'reversed',
-          'rejection_reason': cleanReason,
-          'updated_at': now.toIso8601String(),
-        },
+        operation: 'invoke',
         timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'institution_id': institutionId,
+          'payment_id': paymentId,
+          'reason': cleanReason,
+          'requesting_user_id': actorUserId,
+          'requested_at': now.toIso8601String(),
+        },
       );
 
       await _db.appendAuditLog(
