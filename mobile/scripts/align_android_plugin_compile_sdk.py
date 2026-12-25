@@ -13,10 +13,11 @@ import sys
 SDK_ROOT = Path(os.environ.get("PUB_CACHE", Path.home() / ".pub-cache"))
 PLUGIN_ROOT = SDK_ROOT / "hosted" / "pub.dev"
 SDK_PATTERN = re.compile(
-    r"^(?P<indent>\\s*)(?P<key>compileSdkVersion|compileSdk)"
-    r"\\s*(?:=\\s*)?(?P<value>\\d+)(?P<tail>\\s*(?://.*)?)$",
+    r"^(?P<indent>[ \t]*)(?P<key>compileSdkVersion|compileSdk)"
+    r"[ \t]*(?:=[ \t]*)?(?P<value>\d+)(?P<tail>[ \t]*(?://.*)?)$",
     re.MULTILINE,
 )
+
 
 def main() -> int:
     if not PLUGIN_ROOT.is_dir():
@@ -50,8 +51,6 @@ def main() -> int:
             path.write_text(updated, encoding="utf-8")
             changed.append((path, count))
 
-    # Confirm that the specific plugin that failed Android AAR metadata
-    # validation is still present and any numeric SDK declaration is aligned.
     picker_files = [
         path for path in gradle_files
         if path.parent.parent.name.startswith("file_picker-")
@@ -62,17 +61,22 @@ def main() -> int:
 
     for path in picker_files:
         source = path.read_text(encoding="utf-8")
-        for match in SDK_PATTERN.finditer(source):
-            if int(match.group("value")) < 36:
-                print(f"file_picker still has compile SDK below 36: {path}", file=sys.stderr)
-                return 1
+        numeric_sdk_values = [int(match.group("value")) for match in SDK_PATTERN.finditer(source)]
+        if numeric_sdk_values and any(value < 36 for value in numeric_sdk_values):
+            print(f"file_picker still has compile SDK below 36: {path}", file=sys.stderr)
+            return 1
+        if not numeric_sdk_values and not re.search(r"compileSdk\s*=\s*(?:flutter\.)?compileSdkVersion", source):
+            print(f"Could not verify the file_picker compileSdk declaration: {path}", file=sys.stderr)
+            return 1
 
+    changed_count = sum(count for _, count in changed)
     print(
-        f"Aligned {sum(count for _, count in changed)} numeric compileSdk declarations "
+        f"Aligned {changed_count} numeric compileSdk declarations "
         f"across {len(changed)} hosted Android plugin Gradle files; "
         f"file_picker verified. minSdk and targetSdk were not changed."
     )
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
