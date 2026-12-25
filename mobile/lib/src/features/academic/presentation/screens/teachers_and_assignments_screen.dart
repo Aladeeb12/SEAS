@@ -184,6 +184,88 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     emailCtrl.dispose();
   }
 
+  Future<void> _openLinkTeacherDialog({
+    required TeacherProfileEntity teacher,
+    required List<UserAccountEntity> availableAccounts,
+  }) async {
+    if (teacher.hasLinkedAccount || availableAccounts.isEmpty) return;
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    String? selectedUserId = availableAccounts.first.id;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(s.t('ربط ملف المعلم بحساب دخول موجود', 'Link Teacher to Existing Login')),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(s.t(
+                  'اختر حساباً نشطاً بدور «معلم» من المؤسسة نفسها. لن يتم إنشاء حساب جديد.',
+                  'Choose an active teacher account from this institution. No new account will be created.',
+                )),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<String>(
+                  value: selectedUserId,
+                  isExpanded: true,
+                  decoration: InputDecoration(labelText: s.t('حساب المعلم', 'Teacher Login Account')),
+                  items: [
+                    for (final account in availableAccounts)
+                      DropdownMenuItem<String>(
+                        value: account.id,
+                        child: Text(
+                          '${account.fullName} — ${account.emailOrUsername}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) => setDialogState(() => selectedUserId = value),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(s.cancel),
+            ),
+            FilledButton.icon(
+              onPressed: selectedUserId == null
+                  ? null
+                  : () async {
+                      try {
+                        await ref.read(stage2IntegrationRepositoryProvider).linkTeacherProfileToUser(
+                              institutionId: widget.institutionId,
+                              teacherProfileId: teacher.id,
+                              userId: selectedUserId!,
+                            );
+                        if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+                        messenger.showSnackBar(
+                          SnackBar(content: Text(s.t(
+                            'تم ربط ملف المعلم بالحساب الموجود بنجاح.',
+                            'Teacher profile linked to the existing account.',
+                          ))),
+                        );
+                      } catch (error) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text(
+                            s.t('تعذر ربط الحساب: ', 'Could not link account: ') + error.toString(),
+                          )),
+                        );
+                      }
+                    },
+              icon: const Icon(Icons.link),
+              label: Text(s.t('ربط الحساب', 'Link Account')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _downloadTeacherExcelTemplate() async {
     final s = SeasStrings.of(context);
     try {
@@ -480,7 +562,15 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                               for (final p in profiles)
                                 if (p.userId != null) p.userId!: p,
                             };
-                            final legacyMap = <String, UserAccountEntity>{
+                            final linkedTeacherUserIds = profiles
+                                 .map((p) => p.userId)
+                                 .whereType<String>()
+                                 .toSet();
+                             final linkableTeacherAccounts = legacyTeachers
+                                 .where((account) =>
+                                     account.isActive && !linkedTeacherUserIds.contains(account.id))
+                                 .toList(growable: false);
+                             final legacyMap = <String, UserAccountEntity>{
                               for (final t in legacyTeachers) t.id: t,
                             };
                             final subjectMap = <String, SubjectEntity>{for (final sb in subjects) sb.id: sb};
@@ -728,4 +818,15 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
       },
     );
   }
-}
+}                                                       if (!p.hasLinkedAccount)
+                                                         IconButton(
+                                                           tooltip: s.t('ربط بحساب دخول موجود', 'Link existing login'),
+                                                           icon: const Icon(Icons.link),
+                                                           onPressed: linkableTeacherAccounts.isEmpty
+                                                               ? null
+                                                               : () => unawaited(_openLinkTeacherDialog(
+                                                                     teacher: p,
+                                                                     availableAccounts: linkableTeacherAccounts,
+                                                                   )),
+                                                         ),
+
