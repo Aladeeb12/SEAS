@@ -290,6 +290,92 @@ class SyncCoordinator {
       }
 
       // ---------------------------------------------------------------------
+      // Stage 1c: Audited tuition reversals.
+      // Verification commands run first in Stage 1b. Reversals use the atomic
+      // server RPC and never REST-update an immutable verified payment.
+      // ---------------------------------------------------------------------
+      final pendingFeeReversals = await (_db.select(_db.syncOutboxEntries)
+            ..where((t) => t.entityType.equals('fee_payment_reversals'))
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.retryCount),
+              (t) => OrderingTerm.asc(t.createdAt),
+            ])
+            ..limit(30))
+          .get();
+
+      final feeReversalEntries = pendingFeeReversals.where((entry) {
+        final payload = jsonDecode(entry.payloadJson) as Map<String, dynamic>;
+        return payload['institution_id']?.toString() == session.institutionId;
+      }).toList(growable: false);
+
+      for (final entry in feeReversalEntries) {
+        final payload = jsonDecode(entry.payloadJson) as Map<String, dynamic>;
+        final requestingUserId = payload['requesting_user_id']?.toString();
+        if (requestingUserId == null || requestingUserId != session.userId) {
+          failed++;
+          await (_db.update(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).write(
+            SyncOutboxEntriesCompanion(
+              retryCount: Value(entry.retryCount + 1),
+              lastError: const Value(
+                'FEE_REVERSAL_REQUIRES_REQUESTING_USER: Sign in as the user who requested the reversal.',
+              ),
+            ),
+          );
+          continue;
+        }
+
+        try {
+          final response = await _gateway.invokeWorkflow(
+            workflowName: 'tuition-reverse-payment',
+            accessToken: token,
+            payload: <String, dynamic>{
+              'institution_id': session.institutionId,
+              'payment_id': payload['payment_id'],
+              'reason': payload['reason'],
+            },
+          );
+          final rawResult = response['result'];
+          if (response['status'] != 'ok' || rawResult is! Map) {
+            throw StateError('FEE_REVERSAL_RESPONSE_INVALID: $response');
+          }
+          final result = Map<String, dynamic>.from(rawResult);
+          if (result['status']?.toString() != 'reversed' ||
+              result['payment_id']?.toString() != entry.entityId) {
+            throw StateError('FEE_REVERSAL_RESULT_INVALID: $result');
+          }
+
+          final completedAt = DateTime.now().toUtc();
+          await _db.transaction<void>(() async {
+            final latestOutbox = await (_db.select(_db.syncOutboxEntries)
+                  ..where((t) => t.id.equals(entry.id)))
+                .getSingleOrNull();
+            if (latestOutbox == null || latestOutbox.updatedAt != entry.updatedAt) return;
+
+            await (_db.update(_db.studentFeePayments)
+                  ..where((t) => t.id.equals(entry.entityId)))
+                .write(
+              StudentFeePaymentsCompanion(
+                paymentStatus: const Value('reversed'),
+                rejectionReason: Value(payload['reason']?.toString()),
+                updatedAt: Value(completedAt),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+            await (_db.delete(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).go();
+          });
+          pushed++;
+        } catch (e) {
+          failed++;
+          await (_db.update(_db.syncOutboxEntries)..where((t) => t.id.equals(entry.id))).write(
+            SyncOutboxEntriesCompanion(
+              retryCount: Value(entry.retryCount + 1),
+              lastError: Value(e.toString()),
+            ),
+          );
+        }
+      }
+
+      // ---------------------------------------------------------------------
       // Stage 2: Upload Decoupled Compressed Audit JPEGs (`media_upload_queue`)
       // ---------------------------------------------------------------------
       final pendingMedia = await (_db.select(_db.mediaUploadQueue)
