@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Align hosted Flutter plugin Android modules to the app compileSdk.
 
-This only changes the compile-time Android API level. It does not change
-minSdk, targetSdk, applicationId, signing configuration, or dependencies.
+This only changes compile-time Android API declarations in downloaded plugin
+projects. It deliberately does not touch app identity, minSdk, targetSdk,
+signing configuration, dependencies, or source-controlled Android settings.
 """
 
 from pathlib import Path
@@ -12,9 +13,8 @@ import sys
 
 SDK_ROOT = Path(os.environ.get("PUB_CACHE", Path.home() / ".pub-cache"))
 PLUGIN_ROOT = SDK_ROOT / "hosted" / "pub.dev"
-SDK_PATTERN = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<key>compileSdkVersion|compileSdk)"
-    r"[ \t]*(?:=[ \t]*)?(?P<value>\d+)(?P<tail>[ \t]*(?://.*)?)$",
+SDK_LINE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<key>compileSdkVersion|compileSdk)\b.*$",
     re.MULTILINE,
 )
 
@@ -38,15 +38,14 @@ def main() -> int:
         is_kotlin = path.name.endswith(".kts")
 
         def replace(match: re.Match[str]) -> str:
-            key = match.group("key")
             indent = match.group("indent")
-            tail = match.group("tail")
+            key = match.group("key")
             if is_kotlin:
-                return f"{indent}compileSdk = 36{tail}"
+                return f"{indent}compileSdk = 36"
             groovy_key = "compileSdkVersion" if key == "compileSdkVersion" else "compileSdk"
-            return f"{indent}{groovy_key} 36{tail}"
+            return f"{indent}{groovy_key} 36"
 
-        updated, count = SDK_PATTERN.subn(replace, source)
+        updated, count = SDK_LINE.subn(replace, source)
         if count:
             path.write_text(updated, encoding="utf-8")
             changed.append((path, count))
@@ -61,17 +60,27 @@ def main() -> int:
 
     for path in picker_files:
         source = path.read_text(encoding="utf-8")
-        numeric_sdk_values = [int(match.group("value")) for match in SDK_PATTERN.finditer(source)]
-        if numeric_sdk_values and any(value < 36 for value in numeric_sdk_values):
-            print(f"file_picker still has compile SDK below 36: {path}", file=sys.stderr)
+        lines = [
+            line.strip() for line in source.splitlines()
+            if re.match(r"^[ \t]*compileSdkVersion\b|^[ \t]*compileSdk\b", line)
+        ]
+        expected = "compileSdk = 36" if path.name.endswith(".kts") else None
+        if not lines:
+            print(f"file_picker has no explicit compileSdk line after alignment: {path}", file=sys.stderr)
             return 1
-        if not numeric_sdk_values and not re.search(r"compileSdk\s*=\s*(?:flutter\.)?compileSdkVersion", source):
-            print(f"Could not verify the file_picker compileSdk declaration: {path}", file=sys.stderr)
+        if path.name.endswith(".kts"):
+            valid = all(line == expected for line in lines)
+        else:
+            valid = all(
+                re.fullmatch(r"(?:compileSdkVersion|compileSdk) 36", line) is not None
+                for line in lines
+            )
+        if not valid:
+            print(f"file_picker compileSdk was not aligned to 36: {path}: {lines}", file=sys.stderr)
             return 1
 
-    changed_count = sum(count for _, count in changed)
     print(
-        f"Aligned {changed_count} numeric compileSdk declarations "
+        f"Aligned {sum(count for _, count in changed)} compileSdk declarations "
         f"across {len(changed)} hosted Android plugin Gradle files; "
         f"file_picker verified. minSdk and targetSdk were not changed."
     )
