@@ -82,7 +82,7 @@ jobs:
           skip-dirs: .git,mobile/build,mobile/.dart_tool,frontend/node_modules,backend/.venv
 
       - name: Print Trivy filesystem findings when scan blocks
-        if: steps.trivy_filesystem.outcome == 'failure'
+        if: failure() && steps.trivy_filesystem.outcome == 'failure'
         run: |
           # Diagnostic-only repeat: the enforcing SARIF scan above remains failed.
           trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL \
