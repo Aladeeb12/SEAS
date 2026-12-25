@@ -802,6 +802,8 @@ class SyncCoordinator {
             localSnapshot: {
               'code': local.code,
               'name': local.name,
+              'fees_enabled': local.feesEnabled,
+              'fee_admission_policy': local.feeAdmissionPolicy,
               'updated_at': local.updatedAt.toIso8601String(),
             },
             remoteSnapshot: remote,
@@ -822,6 +824,10 @@ class SyncCoordinator {
                 contactEmail: Value(remote['contact_email'] as String?),
                 address: Value(remote['address'] as String?),
                 portalEnabled: Value((remote['portal_enabled'] as bool?) ?? true),
+                feesEnabled: Value((remote['fees_enabled'] as bool?) ?? false),
+                feeAdmissionPolicy: Value(
+                  (remote['fee_admission_policy'] as String?) ?? 'allow',
+                ),
                 createdAt: remoteCreated,
                 updatedAt: remoteUpdated,
                 deletedAt: Value(remoteDeleted),
