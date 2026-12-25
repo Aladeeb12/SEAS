@@ -213,19 +213,27 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "INVALID_INPUT: link_user_id or email is required for link_existing." }, 400);
       }
 
-      const { data: targetUser } = await userQuery.maybeSingle();
+      const { data: targetUser, error: targetUserError } = await userQuery.maybeSingle();
+      if (targetUserError) {
+        return jsonResponse({ error: `TARGET_USER_LOOKUP_FAILED: ${targetUserError.message}` }, 500);
+      }
       if (!targetUser) {
         return jsonResponse({ error: "TARGET_USER_NOT_FOUND: No eligible institution account found." }, 404);
       }
 
-      // Cross-tenant safety: user must already belong to this institution (use invitation flow for cross-institution join!)
-      const { data: targetMembership } = await adminClient
+      // Cross-tenant safety: only an active membership is sufficient. A suspended
+      // or disabled membership must use the explicit reactivation/invitation path.
+      const { data: targetMembership, error: membershipLookupError } = await adminClient
         .from("institution_memberships")
         .select("id, membership_status")
         .eq("user_id", targetUser.id)
         .eq("institution_id", instId)
+        .eq("membership_status", "active")
         .is("deleted_at", null)
         .maybeSingle();
+      if (membershipLookupError) {
+        return jsonResponse({ error: `TARGET_MEMBERSHIP_LOOKUP_FAILED: ${membershipLookupError.message}` }, 500);
+      }
 
       if (!targetMembership && String(targetUser.institution_id ?? "") !== instId) {
         return jsonResponse(
@@ -235,7 +243,7 @@ Deno.serve(async (req: Request) => {
       }
 
       // Reject incompatible student role in this institution
-      const { data: studentRole } = await adminClient
+      const { data: studentRole, error: studentRoleError } = await adminClient
         .from("user_roles")
         .select("id")
         .eq("user_id", targetUser.id)
@@ -243,6 +251,9 @@ Deno.serve(async (req: Request) => {
         .eq("role_code", "student")
         .eq("is_active", true)
         .maybeSingle();
+      if (studentRoleError) {
+        return jsonResponse({ error: `TARGET_ROLE_LOOKUP_FAILED: ${studentRoleError.message}` }, 500);
+      }
 
       if (studentRole) {
         return jsonResponse(
