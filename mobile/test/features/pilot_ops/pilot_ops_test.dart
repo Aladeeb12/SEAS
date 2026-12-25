@@ -6,6 +6,7 @@ import 'package:seas_mobile/src/features/academic/data/repositories/drift_instit
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
 import 'package:seas_mobile/src/features/auth/domain/entities/rbac_permissions.dart';
 import 'package:seas_mobile/src/features/pilot_ops/data/repositories/drift_pilot_operations_repository.dart';
+import 'package:seas_mobile/src/features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
 
 void main() {
   late AppDatabase db;
@@ -311,6 +312,29 @@ void main() {
         await pilotRepo.isStudentResultHeld(institutionId: inst.id, examId: 'ex-1', studentId: stu.id),
         isFalse,
       );
+
+      // Reversal is a dedicated command; a verified payment is never REST-upserted.
+      final stage2Repo = DriftStage2IntegrationRepository(db);
+      await stage2Repo.reverseVerifiedTuitionPayment(
+        institutionId: inst.id,
+        paymentId: pay.id,
+        actorUserId: 'admin-2',
+        reason: 'تسوية محاسبية معتمدة',
+      );
+      final reversalOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((row) =>
+                row.entityType.equals('fee_payment_reversals') & row.entityId.equals(pay.id)))
+          .get();
+      expect(reversalOutbox, hasLength(1));
+      expect(reversalOutbox.single.payloadJson, contains('"requesting_user_id":"admin-2"'));
+      expect(reversalOutbox.single.payloadJson, contains('"reason":"تسوية محاسبية معتمدة"'));
+      final directReversalOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((row) =>
+                row.entityType.equals('student_fee_payments') &
+                row.entityId.equals(pay.id) &
+                row.payloadJson.like('%"payment_status":"reversed"%')))
+          .get();
+      expect(directReversalOutbox, isEmpty);
     });
   });
 }
