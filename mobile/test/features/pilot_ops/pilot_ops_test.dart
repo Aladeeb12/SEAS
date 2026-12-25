@@ -230,6 +230,26 @@ void main() {
         actorUserId: 'acct-1',
       );
       expect(acct.balanceDue, equals(90000));
+      final individualCharges = await (db.select(db.studentFeeCharges)
+            ..where((row) => row.institutionId.equals(inst.id) & row.studentId.equals(stu.id)))
+          .get();
+      expect(individualCharges, hasLength(1));
+      expect(individualCharges.single.amount, equals(100000));
+      expect(individualCharges.single.discountAmount, equals(10000));
+      expect(individualCharges.single.categoryId, isNotNull);
+      final individualChargeOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((row) =>
+                row.entityType.equals('student_fee_charges') & row.entityId.equals(individualCharges.single.id)))
+          .get();
+      expect(individualChargeOutbox, hasLength(1));
+      expect(individualChargeOutbox.single.payloadJson, contains('"gross_amount":100000'));
+      expect(individualChargeOutbox.single.payloadJson, contains('"discount_amount":10000'));
+      expect(
+        await (db.select(db.syncOutboxEntries)
+              ..where((row) => row.entityType.equals('student_fee_accounts') & row.entityId.equals(acct.id)))
+            .get(),
+        hasLength(1),
+      );
 
       await pilotRepo.saveResultAccessPolicy(
         institutionId: inst.id,
