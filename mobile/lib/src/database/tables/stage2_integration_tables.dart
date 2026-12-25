@@ -108,6 +108,7 @@ class StudentFeeCharges extends Table {
   TextColumn get academicYearId => text()();
   TextColumn get categoryId => text().nullable()();
   RealColumn get amount => real()();
+  RealColumn get discountAmount => real().withDefault(const Constant(0.0))();
   TextColumn get dueDateIso => text().nullable()();
   TextColumn get notes => text().nullable()();
   TextColumn get idempotencyKey => text()();
