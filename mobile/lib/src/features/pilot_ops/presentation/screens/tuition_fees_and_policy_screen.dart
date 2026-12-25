@@ -262,7 +262,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                     SnackBar(content: Text(s.t('تم عكس الدفعة وتحديث الرصيد بتدقيق ✓', 'Payment reversed & audited ✓'))),
                   );
                 } catch (e) {
-                  setDlg(() => err = e.toString().replaceFirst('Invalid argument(s): ', '').replaceFirst('Bad state: ', ''));
+                  setDlg(() => err = s.t('تعذر عكس الدفعة. تحقق من البيانات والصلاحيات ثم حاول مجدداً.', 'Could not reverse the payment. Check the details and permissions, then try again.'));
                 }
               },
               child: Text(s.t('تأكيد العكس', 'Confirm Reversal')),
@@ -684,7 +684,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                                   } catch (e) {
                                     if (!mounted) return;
                                     messenger.showSnackBar(
-                                      SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+                                      SnackBar(content: Text(s.t('تعذر اعتماد الدفعة حالياً. حاول مجدداً أو راجع مسؤول المؤسسة.', 'Could not verify the payment. Try again or contact your institution administrator.'))),
                                     );
                                   }
                                 },
