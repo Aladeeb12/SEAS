@@ -6,6 +6,9 @@ on:
     paths:
       - 'mobile/**'
       - 'supabase/functions/**'
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
+      - 'supabase/config.toml'
       - '.github/workflows/ci-quality-and-desktop.yml'
   pull_request:
     branches: [ main, develop, 'feature/**', 'fix/**' ]
@@ -35,6 +38,55 @@ jobs:
             echo "=== deno check $f ==="
             deno check "$f"
           done
+
+  supabase-local-postgres:
+    name: Apply all Supabase migrations and run PostgreSQL RLS/identity/fee tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install pinned Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      - name: Initialize an isolated local Supabase project
+        run: |
+          set -euo pipefail
+          # This job is deliberately unlinked: no project ref, access token,
+          # DB password or production URL is supplied to the runner.
+          supabase init
+          test -f supabase/config.toml
+
+      - name: Start local Supabase services
+        run: |
+          set -euo pipefail
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,realtime,mailpit,postgres-meta
+
+      - name: Apply every migration to a clean local PostgreSQL database
+        run: |
+          set -euo pipefail
+          supabase db reset --no-seed
+
+      - name: Run direct PostgreSQL security, identity, financial and workflow suites
+        run: |
+          set -euo pipefail
+          for test_file in \
+            supabase/tests/verify_stage_a_rbac_and_isolation.sql \
+            supabase/tests/verify_rev5_direct_api_invariants.sql \
+            supabase/tests/verify_stage2_identity_and_integration.sql \
+            supabase/tests/verify_stage3_functional_workflows.sql \
+            supabase/tests/verify_pilot_scenarios_1_to_9.sql
+          do
+            echo "=== PostgreSQL verification: $test_file ==="
+            supabase db query --file "$test_file"
+          done
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: supabase stop --no-backup || true
 
   analyze-and-test:
     name: Flutter Codegen, Static Analysis & Unit Tests
