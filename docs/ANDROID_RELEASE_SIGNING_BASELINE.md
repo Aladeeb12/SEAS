@@ -64,3 +64,11 @@ Before removing the old Debug-signed app, open it while it still works, connect 
 ## Windows transition
 
 The Inno Setup script preserves `AppId=SEAS OMR`, the publisher/product identity, and `{autopf}\SEAS OMR` install path. The Windows upgrade test builds a legacy-style first installer with no explicit AppId (Inno's default is the same `AppName`), then installs the current installer without `/DIR`. It verifies one Add/Remove Programs entry, the new display version, the previous path, and retained SQLite, attachment, and preferences probes.
+
+The legacy Windows installer itself was not present in the repository or published Release assets during this audit. Before treating the AppId match as proven for an already-installed external build, run this read-only diagnostic on that Windows machine:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\\mobile\\scripts\\inspect_windows_install_identity.ps1
+```
+
+It reports matching Add/Remove Programs registry keys, versions, publisher, install path, and Inno Setup App Path without modifying the machine. For an Inno Setup uninstall key ending in `_is1`, the key name before that suffix is the installed AppId. The new installer uses `SEAS OMR`; if the existing key shows a different explicit AppId, reconcile the new installer to that value before installing over that specific historical build.
