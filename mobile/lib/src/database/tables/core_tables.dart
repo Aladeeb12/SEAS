@@ -28,6 +28,8 @@ class Institutions extends Table {
   TextColumn get contactEmail => text().nullable()();
   TextColumn get address => text().nullable()();
   BoolColumn get portalEnabled => boolean().withDefault(const Constant(true))();
+  BoolColumn get feesEnabled => boolean().withDefault(const Constant(false))();
+  TextColumn get feeAdmissionPolicy => text().withDefault(const Constant('allow'))();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
   DateTimeColumn get deletedAt => dateTime().nullable()();
