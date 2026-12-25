@@ -25,11 +25,70 @@ function generateInviteCode(): string {
     .toUpperCase();
 }
 
+type TeacherProfileRow = {
+  id: string;
+  user_id: string | null;
+  full_name: string;
+  employee_number: string | null;
+  specialization: string | null;
+  phone: string | null;
+  email: string | null;
+  client_request_key: string | null;
+};
+
+const normalizeTeacherName = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase();
+const normalizeEmployeeNumber = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase();
+const normalizeTeacherEmail = (value: unknown) => String(value ?? "").trim().toLowerCase();
+const normalizeTeacherPhone = (value: unknown) => String(value ?? "").replace(/\\s+/g, "").toLowerCase();
+
+async function findExistingTeacherProfile(
+  adminClient: ReturnType<typeof getAdminClient>,
+  params: {
+    institutionId: string;
+    requestKey: string | null;
+    employeeNumber: string | null;
+    email: string | null;
+    phone: string | null;
+  },
+): Promise<TeacherProfileRow | null> {
+  if (!params.requestKey && !params.employeeNumber && !params.email && !params.phone) {
+    return null;
+  }
+
+  // Teacher registration is low-volume and institution-scoped. Reading only the
+  // identity columns avoids brittle PostgREST OR-filter escaping and lets us
+  // compare the exact same normalized values used by the unique DB indexes.
+  const { data, error } = await adminClient
+    .from("teacher_profiles")
+    .select("id, user_id, full_name, employee_number, specialization, phone, email, client_request_key")
+    .eq("institution_id", params.institutionId)
+    .is("deleted_at", null);
+
+  if (error) throw new Error(`TEACHER_PROFILE_LOOKUP_FAILED: ${error.message}`);
+
+  const rows = (data ?? []) as TeacherProfileRow[];
+  const matches = rows.filter((row) =>
+    (params.requestKey !== null && row.client_request_key === params.requestKey) ||
+    (params.employeeNumber !== null &&
+      normalizeEmployeeNumber(row.employee_number) === normalizeEmployeeNumber(params.employeeNumber)) ||
+    (params.email !== null &&
+      normalizeTeacherEmail(row.email) === normalizeTeacherEmail(params.email)) ||
+    (params.phone !== null &&
+      normalizeTeacherPhone(row.phone) === normalizeTeacherPhone(params.phone))
+  );
+
+  const uniqueMatches = [...new Map(matches.map((row) => [row.id, row])).values()];
+  if (uniqueMatches.length > 1) {
+    throw new Error("TEACHER_IDENTITY_COLLISION: Supplied identity fields point to different teacher profiles.");
+  }
+  return uniqueMatches[0] ?? null;
+}
+
 async function ensureInstitutionRole(
   adminClient: ReturnType<typeof getAdminClient>,
   params: { userId: string; institutionId: string; roleCode: string; grantedBy: string | null },
 ): Promise<void> {
-  const { data: existingRole } = await adminClient
+  const { data: existingRole, error: lookupError } = await adminClient
     .from("user_roles")
     .select("id, is_active")
     .eq("user_id", params.userId)
@@ -38,17 +97,20 @@ async function ensureInstitutionRole(
     .eq("role_code", params.roleCode)
     .maybeSingle();
 
+  if (lookupError) throw new Error(`TEACHER_ROLE_LOOKUP_FAILED: ${lookupError.message}`);
+
   if (existingRole?.id) {
     if (!existingRole.is_active) {
-      await adminClient
+      const { error } = await adminClient
         .from("user_roles")
         .update({ is_active: true, granted_by: params.grantedBy })
         .eq("id", existingRole.id);
+      if (error) throw new Error(`TEACHER_ROLE_REACTIVATION_FAILED: ${error.message}`);
     }
     return;
   }
 
-  await adminClient.from("user_roles").insert({
+  const { error: insertError } = await adminClient.from("user_roles").insert({
     user_id: params.userId,
     role_code: params.roleCode,
     role_scope: "institution",
@@ -56,6 +118,29 @@ async function ensureInstitutionRole(
     is_active: true,
     granted_by: params.grantedBy,
   });
+
+  if (insertError) {
+    // A concurrent retry may have inserted the same scoped role. Treat only
+    // that exact unique-race as success; every other failure must surface.
+    const { data: racedRole, error: retryLookupError } = await adminClient
+      .from("user_roles")
+      .select("id, is_active")
+      .eq("user_id", params.userId)
+      .eq("institution_id", params.institutionId)
+      .eq("role_scope", "institution")
+      .eq("role_code", params.roleCode)
+      .maybeSingle();
+    if (retryLookupError || !racedRole?.id) {
+      throw new Error(`TEACHER_ROLE_CREATE_FAILED: ${insertError.message}`);
+    }
+    if (!racedRole.is_active) {
+      const { error } = await adminClient
+        .from("user_roles")
+        .update({ is_active: true, granted_by: params.grantedBy })
+        .eq("id", racedRole.id);
+      if (error) throw new Error(`TEACHER_ROLE_REACTIVATION_FAILED: ${error.message}`);
+    }
+  }
 }
 
 Deno.serve(async (req: Request) => {
@@ -95,6 +180,19 @@ Deno.serve(async (req: Request) => {
     const phone = body.phone ? String(body.phone).trim() : null;
     const email = body.email ? String(body.email).trim().toLowerCase() : null;
     const accountAction = String(body.account_action ?? "none").trim().toLowerCase(); // none | link_existing | send_invitation
+    const requestKeyRaw = String(body.idempotency_key ?? body.client_request_key ?? "").trim();
+    const requestKey = requestKeyRaw || null;
+    if (requestKey && (requestKey.length < 8 || requestKey.length > 128)) {
+      return jsonResponse({ error: "INVALID_INPUT: idempotency_key must contain 8..128 characters." }, 400);
+    }
+    if (!["none", "link_existing", "send_invitation"].includes(accountAction)) {
+      return jsonResponse({ error: "INVALID_INPUT: unsupported account_action." }, 400);
+    }
+    if (!requestKey && !employeeNumber && !email && !phone) {
+      return jsonResponse({
+        error: "IDEMPOTENCY_KEY_REQUIRED: Supply an idempotency_key when no employee number, email, or phone is available.",
+      }, 400);
+    }
 
     // Pre-validate `link_existing` target BEFORE creating profile so failures leave zero orphan rows
     let validatedLinkUserId: string | null = null;
@@ -156,44 +254,159 @@ Deno.serve(async (req: Request) => {
       validatedLinkUserId = String(targetUser.id);
     }
 
-    // 1. Insert decoupled teacher profile (user_id NULL initially)
-    const { data: profile, error: profErr } = await adminClient
-      .from("teacher_profiles")
-      .insert({
-        institution_id: instId,
-        full_name: fullName,
-        employee_number: employeeNumber,
-        specialization,
-        phone,
+    // 1. Reuse an existing profile on retries/identity matches, otherwise create
+    // it once. The DB request key closes the race between concurrent retries.
+    let profile: TeacherProfileRow | null;
+    let profileCreated = false;
+    try {
+      profile = await findExistingTeacherProfile(adminClient, {
+        institutionId: instId,
+        requestKey,
+        employeeNumber,
         email,
-        employment_status: "active",
-      })
-      .select("id, full_name, employee_number, specialization")
-      .single();
-
-    if (profErr || !profile) {
-      return jsonResponse({ error: `TEACHER_PROFILE_CREATE_FAILED: ${profErr?.message ?? "unknown"}` }, 400);
+        phone,
+      });
+    } catch (lookupError) {
+      const message = String(lookupError);
+      const status = message.includes("TEACHER_IDENTITY_COLLISION") ? 409 : 500;
+      return jsonResponse({ error: message }, status);
     }
 
-    // 2. Optional initial multi-subject / multi-class assignments
+    if (profile) {
+      const identityConflicts =
+        normalizeTeacherName(profile.full_name) !== normalizeTeacherName(fullName) ||
+        (employeeNumber !== null && profile.employee_number !== null &&
+          normalizeEmployeeNumber(profile.employee_number) !== normalizeEmployeeNumber(employeeNumber)) ||
+        (email !== null && profile.email !== null &&
+          normalizeTeacherEmail(profile.email) !== normalizeTeacherEmail(email)) ||
+        (phone !== null && profile.phone !== null &&
+          normalizeTeacherPhone(profile.phone) !== normalizeTeacherPhone(phone));
+      if (identityConflicts) {
+        return jsonResponse({
+          error: "IDEMPOTENCY_PAYLOAD_MISMATCH: This request key or identity already belongs to a different teacher profile.",
+        }, 409);
+      }
+
+      const patch: Record<string, unknown> = {};
+      if (requestKey && !profile.client_request_key) patch.client_request_key = requestKey;
+      if (employeeNumber && !profile.employee_number) patch.employee_number = employeeNumber;
+      if (email && !profile.email) patch.email = email;
+      if (phone && !profile.phone) patch.phone = phone;
+      if (specialization && !profile.specialization) patch.specialization = specialization;
+      if (Object.keys(patch).length > 0) {
+        const { error: patchError } = await adminClient
+          .from("teacher_profiles")
+          .update(patch)
+          .eq("id", profile.id)
+          .eq("institution_id", instId);
+        if (patchError) {
+          return jsonResponse({ error: `TEACHER_PROFILE_RETRY_PATCH_FAILED: ${patchError.message}` }, 500);
+        }
+        profile = { ...profile, ...patch };
+      }
+    } else {
+      const { data: inserted, error: profErr } = await adminClient
+        .from("teacher_profiles")
+        .insert({
+          institution_id: instId,
+          user_id: null,
+          full_name: fullName,
+          employee_number: employeeNumber,
+          specialization,
+          phone,
+          email,
+          client_request_key: requestKey,
+          employment_status: "active",
+        })
+        .select("id, user_id, full_name, employee_number, specialization, phone, email, client_request_key")
+        .maybeSingle();
+
+      if (profErr || !inserted) {
+        // Another identical request may have won the unique-key race. Re-read
+        // and continue using that row; unrelated uniqueness/errors remain 409.
+        try {
+          profile = await findExistingTeacherProfile(adminClient, {
+            institutionId: instId,
+            requestKey,
+            employeeNumber,
+            email,
+            phone,
+          });
+        } catch {
+          profile = null;
+        }
+        if (!profile) {
+          const duplicate = profErr?.code === "23505";
+          return jsonResponse({
+            error: `TEACHER_PROFILE_CREATE_FAILED: ${profErr?.message ?? "unknown"}`,
+          }, duplicate ? 409 : 500);
+        }
+      } else {
+        profile = inserted as TeacherProfileRow;
+        profileCreated = true;
+      }
+    }
+
+    if (!profile) {
+      return jsonResponse({ error: "TEACHER_PROFILE_CREATE_FAILED: profile could not be resolved." }, 500);
+    }
+
+    // 2. Optional initial assignments are idempotent too: look up the same
+    // active scope first and recover a concurrent unique-index race.
     const assignments = Array.isArray(body.assignments) ? body.assignments : [];
     const createdAssignments: string[] = [];
     for (const item of assignments) {
-      if (!item?.academic_unit_id || !item?.subject_id || !item?.academic_year_id) continue;
-      const { data: ta } = await adminClient
+      if (!item?.academic_unit_id || !item?.subject_id || !item?.academic_year_id) {
+        return jsonResponse({ error: "INVALID_ASSIGNMENT: academic_unit_id, subject_id, and academic_year_id are required." }, 400);
+      }
+      const assignmentKey = {
+        institution_id: instId,
+        teacher_profile_id: profile.id,
+        academic_unit_id: String(item.academic_unit_id),
+        subject_id: String(item.subject_id),
+        academic_year_id: String(item.academic_year_id),
+      };
+      const { data: existingAssignment, error: assignmentLookupError } = await adminClient
+        .from("teacher_assignments")
+        .select("id")
+        .match(assignmentKey)
+        .eq("assignment_status", "active")
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (assignmentLookupError) {
+        return jsonResponse({ error: `TEACHER_ASSIGNMENT_LOOKUP_FAILED: ${assignmentLookupError.message}` }, 500);
+      }
+      if (existingAssignment?.id) {
+        createdAssignments.push(String(existingAssignment.id));
+        continue;
+      }
+
+      const { data: ta, error: assignmentInsertError } = await adminClient
         .from("teacher_assignments")
         .insert({
-          institution_id: instId,
-          teacher_profile_id: profile.id,
-          academic_unit_id: String(item.academic_unit_id),
-          subject_id: String(item.subject_id),
-          academic_year_id: String(item.academic_year_id),
+          ...assignmentKey,
           is_active: true,
           assignment_status: "active",
         })
         .select("id")
         .maybeSingle();
-      if (ta?.id) createdAssignments.push(String(ta.id));
+      if (assignmentInsertError || !ta?.id) {
+        const { data: racedAssignment } = await adminClient
+          .from("teacher_assignments")
+          .select("id")
+          .match(assignmentKey)
+          .eq("assignment_status", "active")
+          .is("deleted_at", null)
+          .maybeSingle();
+        if (!racedAssignment?.id) {
+          return jsonResponse({
+            error: `TEACHER_ASSIGNMENT_CREATE_FAILED: ${assignmentInsertError?.message ?? "unknown"}`,
+          }, 500);
+        }
+        createdAssignments.push(String(racedAssignment.id));
+        continue;
+      }
+      createdAssignments.push(String(ta.id));
     }
 
     let linkedUserId: string | null = null;
@@ -211,7 +424,13 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: `TEACHER_LINK_FAILED: ${linkErr.message}` }, 400);
       }
 
-      await adminClient.from("institution_memberships").upsert(
+      if (profile.user_id && profile.user_id !== validatedLinkUserId) {
+        return jsonResponse({
+          error: "TEACHER_PROFILE_ALREADY_LINKED: This teacher profile belongs to another login account.",
+        }, 409);
+      }
+
+      const { error: membershipError } = await adminClient.from("institution_memberships").upsert(
         {
           user_id: validatedLinkUserId,
           institution_id: instId,
@@ -220,6 +439,9 @@ Deno.serve(async (req: Request) => {
         },
         { onConflict: "user_id,institution_id" },
       );
+      if (membershipError) {
+        return jsonResponse({ error: `TEACHER_MEMBERSHIP_UPSERT_FAILED: ${membershipError.message}` }, 500);
+      }
 
       await ensureInstitutionRole(adminClient, {
         userId: validatedLinkUserId,
@@ -228,15 +450,35 @@ Deno.serve(async (req: Request) => {
         grantedBy: ctx.userId,
       });
 
-      await adminClient
+      const { error: assignmentLinkError } = await adminClient
         .from("teacher_assignments")
         .update({ teacher_id: validatedLinkUserId })
         .eq("institution_id", instId)
-        .eq("teacher_profile_id", profile.id);
+        .eq("teacher_profile_id", profile.id)
+        .is("deleted_at", null);
+      if (assignmentLinkError) {
+        return jsonResponse({ error: `TEACHER_ASSIGNMENT_LINK_FAILED: ${assignmentLinkError.message}` }, 500);
+      }
 
       linkedUserId = validatedLinkUserId;
     } else if (accountAction === "send_invitation") {
       // 3b. Issue unified single-use SHA-256 invitation token (reuses account_activation_tokens!)
+      // Revoke any outstanding invite for this same teacher before issuing
+      // a new one. This makes retries safe without leaving multiple valid codes.
+      const revokedAt = new Date().toISOString();
+      const { error: revokeError } = await adminClient
+        .from("account_activation_tokens")
+        .update({ revoked_at: revokedAt })
+        .eq("institution_id", instId)
+        .eq("teacher_profile_id", profile.id)
+        .eq("target_role", "teacher")
+        .eq("invitation_type", "invitation")
+        .is("consumed_at", null)
+        .is("revoked_at", null);
+      if (revokeError) {
+        return jsonResponse({ error: `TEACHER_INVITATION_REVOKE_FAILED: ${revokeError.message}` }, 500);
+      }
+
       const rawCode = generateInviteCode();
       const tokenHash = await sha256Hex(`${instId}:${rawCode}`);
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -280,18 +522,20 @@ Deno.serve(async (req: Request) => {
         linked_user_id: linkedUserId,
         assignments_count: createdAssignments.length,
         invitation_issued: invitationCode !== null,
+        idempotent_replay: !profileCreated,
+        idempotency_key_present: requestKey !== null,
       },
     });
 
     return jsonResponse(
       {
-        status: "created",
+        status: profileCreated ? "created" : "reused",
         teacher_profile: profile,
         assignment_ids: createdAssignments,
-        linked_user_id: linkedUserId,
+        linked_user_id: linkedUserId ?? profile.user_id,
         invitation_code: invitationCode,
       },
-      201,
+      profileCreated ? 201 : 200,
     );
   } catch (err) {
     return jsonResponse({ error: `INTERNAL_ERROR: ${String(err)}` }, 500);
