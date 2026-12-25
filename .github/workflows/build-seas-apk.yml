@@ -80,7 +80,7 @@ jobs:
       - name: Build current-version debug APK for update validation
         working-directory: mobile
         run: |
-          flutter build apk --debug
+          flutter build apk --debug --build-name=4.0.1 --build-number=2
           cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
 
       - name: Install over previous version and verify local database/outbox data
