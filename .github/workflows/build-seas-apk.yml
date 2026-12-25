@@ -93,7 +93,7 @@ jobs:
           script: |
             bash mobile/scripts/android_upgrade_smoke.sh \
               mobile/build/app/outputs/flutter-apk/seas-upgrade-baseline-debug.apk \
-              mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
+              mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk 2
 
       - name: Upload Android update-validation APK
         uses: actions/upload-artifact@v4
@@ -102,10 +102,10 @@ jobs:
           path: mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
           retention-days: 14
 
-      # A Release APK is emitted ONLY when the owner supplies the existing,
-      # official keystore and its expected certificate fingerprint as Actions secrets.
-      # We deliberately never generate a replacement signing key in CI.
-      - name: Configure existing release key and build signed APK
+      # The release baseline and the next update candidate are both signed
+      # with the exact same owner-generated keystore. Android itself rejects an
+      # in-place update if the applicationId or signing certificate differs.
+      - name: Build signed Release baseline and next-version update candidate
         id: signed_release
         working-directory: mobile
         env:
@@ -116,15 +116,12 @@ jobs:
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEYSTORE_PASSWORD}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ANDROID_KEY_PASSWORD}" ]]; then
-            echo "::warning::Signed Release APK was not produced: official Android signing secrets are not configured. Debug validation APK is NOT a distributable release."
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEYSTORE_PASSWORD}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ANDROID_KEY_PASSWORD}" || -z "${ANDROID_SIGNING_CERT_SHA256}" ]]; then
+            echo "::warning::No official Release APK was produced. Run mobile/scripts/bootstrap_android_release_signing.ps1 once from the repository root; Debug validation APKs are not distributable releases."
             echo "release_available=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ -z "${ANDROID_SIGNING_CERT_SHA256}" ]]; then
-            echo "ANDROID_SIGNING_CERT_SHA256 is required to prevent signing with the wrong key." >&2
-            exit 1
-          fi
+
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/seas-release-key.jks
           cat > android/key.properties <<EOF
           storePassword=$ANDROID_KEYSTORE_PASSWORD
@@ -133,30 +130,56 @@ jobs:
           storeFile=app/seas-release-key.jks
           EOF
           python3 scripts/configure_android_release_signing.py
-          # The workflow run number is monotonic for this workflow and guarantees
-          # Android versionCode increases on every successful release build.
-          flutter build apk --release --build-number="${GITHUB_RUN_NUMBER}"
-          APK=build/app/outputs/flutter-apk/app-release.apk
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          if [[ -z "$APKSIGNER" || ! -f "$APK" ]]; then
-            echo "APK or apksigner was not found after release build." >&2
-            exit 1
-          fi
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
-          ACTUAL_SHA="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          EXPECTED_SHA="$(printf '%s' "$ANDROID_SIGNING_CERT_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          if [[ -z "$ACTUAL_SHA" || "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
-            echo "Release certificate fingerprint mismatch. Refusing to publish APK." >&2
-            echo "Expected fingerprint configured; actual fingerprint does not match." >&2
-            exit 1
-          fi
-          cp "$APK" build/app/outputs/flutter-apk/seas-mobile-release.apk
-          echo "release_available=true" >> "$GITHUB_OUTPUT"
 
-      - name: Upload signed Android Release APK
+          BASELINE_CODE="${GITHUB_RUN_NUMBER}"
+          CANDIDATE_CODE="$((GITHUB_RUN_NUMBER + 1))"
+          BASELINE_APK="build/app/outputs/flutter-apk/seas-release-baseline.apk"
+          CANDIDATE_APK="build/app/outputs/flutter-apk/seas-mobile-release.apk"
+
+          flutter build apk --release --build-name=4.0.1 --build-number="$BASELINE_CODE"
+          cp build/app/outputs/flutter-apk/app-release.apk "$BASELINE_APK"
+
+          flutter build apk --release --build-name=4.1.0 --build-number="$CANDIDATE_CODE"
+          cp build/app/outputs/flutter-apk/app-release.apk "$CANDIDATE_APK"
+
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [[ -z "$APKSIGNER" || ! -f "$BASELINE_APK" || ! -f "$CANDIDATE_APK" ]]; then
+            echo "Release APK or apksigner was not found after build." >&2
+            exit 1
+          fi
+
+          EXPECTED_SHA="$(printf '%s' "$ANDROID_SIGNING_CERT_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          for APK in "$BASELINE_APK" "$CANDIDATE_APK"; do
+            "$APKSIGNER" verify --verbose --print-certs "$APK"
+            ACTUAL_SHA="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+            if [[ -z "$ACTUAL_SHA" || "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+              echo "Release certificate fingerprint mismatch for $APK. Refusing to publish." >&2
+              exit 1
+            fi
+          done
+
+          echo "release_available=true" >> "$GITHUB_OUTPUT"
+          echo "baseline_code=$BASELINE_CODE" >> "$GITHUB_OUTPUT"
+          echo "candidate_code=$CANDIDATE_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Install signed Release baseline then update in place
+        if: steps.signed_release.outputs.release_available == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          script: |
+            bash mobile/scripts/android_upgrade_smoke.sh \
+              mobile/build/app/outputs/flutter-apk/seas-release-baseline.apk \
+              mobile/build/app/outputs/flutter-apk/seas-mobile-release.apk \
+              ${{ steps.signed_release.outputs.candidate_code }}
+
+      - name: Upload signed Android Release baseline
         if: steps.signed_release.outputs.release_available == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: seas-mobile-release-signed
+          name: seas-mobile-release-signed-baseline-4.1.0
           path: mobile/build/app/outputs/flutter-apk/seas-mobile-release.apk
           retention-days: 90
