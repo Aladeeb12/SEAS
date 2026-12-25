@@ -106,7 +106,16 @@ jobs:
           echo "=== pgTAP: PostgreSQL RLS policy and guardian scope invariants ==="
           psql "$DB_URL" -X --set ON_ERROR_STOP=1 --tuples-only --no-align \
             --file supabase/tests/security_rls_pgtap.sql | tee "$pgtap_result_file"
-          if ! grep -Eq '^1\.\.9
+          if ! grep -Fxq '1..9' "$pgtap_result_file"; then
+            echo "pgTAP did not complete its planned 9 assertions." >&2
+            exit 1
+          fi
+          if grep -Eq '^not ok([[:space:]]|$)|^Bail out!' "$pgtap_result_file"; then
+            echo "pgTAP reported a failed RLS/security assertion." >&2
+            exit 1
+          fi
+
+          for test_file in \
             supabase/tests/verify_stage_a_rbac_and_isolation.sql \
             supabase/tests/verify_rev5_direct_api_invariants.sql \
             supabase/tests/verify_stage2_identity_and_integration.sql \
@@ -116,11 +125,8 @@ jobs:
           do
             echo "=== PostgreSQL verification: $test_file ==="
             : > "$result_file"
-            psql "$DB_URL" -X --set ON_ERROR_STOP=1 --tuples-only --no-align --field-separator="$(printf '\t')" --file "$test_file" | tee "$result_file"
-            # The legacy SQL suites return (test_code, passed, detail) rows.
-            # psql exits 0 even when a returned passed flag is false, so fail CI
-            # explicitly on any failed assertion as well as SQL exceptions.
-            if ! awk -F '\t' 'NF >= 3 && ($2 == "f" || $2 == "false") { print "FAILED SQL assertion: " $1 " -> " $3; failed = 1 } END { exit failed }' "$result_file"; then
+            psql "$DB_URL" -X --set ON_ERROR_STOP=1 --tuples-only --no-align --field-separator="$(printf '\\t')" --file "$test_file" | tee "$result_file"
+            if ! awk -F '\\t' 'NF >= 3 && ($2 == "f" || $2 == "false") { print "FAILED SQL assertion: " $1 " -> " $3; failed = 1 } END { exit failed }' "$result_file"; then
               echo "PostgreSQL assertions failed in $test_file" >&2
               exit 1
             fi

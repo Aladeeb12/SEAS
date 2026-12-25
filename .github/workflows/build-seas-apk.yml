@@ -135,7 +135,9 @@ jobs:
           set -euo pipefail
           if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEYSTORE_PASSWORD}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ANDROID_KEY_PASSWORD}" || -z "${ANDROID_SIGNING_CERT_SHA256}" ]]; then
             echo "::warning::No official Release APK was produced. Run mobile/scripts/bootstrap_android_release_signing.ps1 once from the repository root; Debug validation APKs are not distributable releases."
-            echo "release_available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "release_available=false"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -177,9 +179,11 @@ jobs:
             fi
           done
 
-          echo "release_available=true" >> "$GITHUB_OUTPUT"
-          echo "baseline_code=$BASELINE_CODE" >> "$GITHUB_OUTPUT"
-          echo "candidate_code=$CANDIDATE_CODE" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_available=true"
+            echo "baseline_code=$BASELINE_CODE"
+            echo "candidate_code=$CANDIDATE_CODE"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install signed Release 4.1.0 then update to 4.1.1 in place
         if: steps.signed_release.outputs.release_available == 'true'

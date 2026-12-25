@@ -67,6 +67,7 @@ jobs:
           persist-credentials: false
 
       - name: Scan repository files and dependency manifests
+        id: trivy_filesystem
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
@@ -79,6 +80,13 @@ jobs:
           format: sarif
           output: trivy-filesystem.sarif
           skip-dirs: .git,mobile/build,mobile/.dart_tool,frontend/node_modules,backend/.venv
+
+      - name: Print Trivy filesystem findings when scan blocks
+        if: steps.trivy_filesystem.outcome == 'failure'
+        run: |
+          # Diagnostic-only repeat: the enforcing SARIF scan above remains failed.
+          trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL \
+            --format table --exit-code 0 .
 
       - name: Upload Trivy filesystem SARIF
         if: ${{ always() && hashFiles('trivy-filesystem.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
