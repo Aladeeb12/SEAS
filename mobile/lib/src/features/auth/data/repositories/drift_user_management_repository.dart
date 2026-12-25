@@ -75,11 +75,13 @@ class DriftUserManagementRepository implements UserManagementRepository {
   }) async {
     final now = DateTime.now().toUtc();
     final cleanLogin = emailOrUsername.trim().toLowerCase();
-    final effectivePerms = role.isStudentOrGuardian
-        ? UserPermissions.readOnlyPortal
-        : (role.isAdmin
-            ? UserPermissions.fullAdmin
-            : (permissions ?? UserPermissions.defaultsForRole(role)));
+    final effectivePerms = role.isPlatformRole
+        ? UserPermissions.noInstitutionOperations
+        : (role.isStudentOrGuardian
+            ? UserPermissions.readOnlyPortal
+            : (role.isInstitutionAdmin
+                ? UserPermissions.fullAdmin
+                : (permissions ?? UserPermissions.defaultsForRole(role))));
 
     return _db.transaction(() async {
       AppUserRow? existing;
@@ -168,9 +170,11 @@ class DriftUserManagementRepository implements UserManagementRepository {
         throw StateError('حساب المستخدم غير موجود: $userId');
       }
       final role = AppRole.fromWire(row.role);
-      final enforcedPerms = role.isStudentOrGuardian
-          ? UserPermissions.readOnlyPortal
-          : (role.isAdmin ? UserPermissions.fullAdmin : permissions);
+      final enforcedPerms = role.isPlatformRole
+          ? UserPermissions.noInstitutionOperations
+          : (role.isStudentOrGuardian
+              ? UserPermissions.readOnlyPortal
+              : (role.isInstitutionAdmin ? UserPermissions.fullAdmin : permissions));
 
       await (_db.update(_db.appUsers)..where((t) => t.id.equals(userId))).write(
         AppUsersCompanion(
