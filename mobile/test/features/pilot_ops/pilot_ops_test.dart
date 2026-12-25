@@ -52,11 +52,28 @@ void main() {
       var institution = await studentRepo.upsertInstitution(
         code: 'fee-gate-school',
         name: 'Fee Gate School',
+      );
+      final existingStudent = await studentRepo.upsertStudent(
+        institutionId: institution.id,
+        academicNumber: 'FEE-000',
+        fullName: 'Existing Active Student',
+      );
+      expect(existingStudent.enrollmentStatus, 'active');
+
+      institution = await studentRepo.upsertInstitution(
+        id: institution.id,
+        code: institution.code,
+        name: institution.name,
         feesEnabled: true,
         feeAdmissionPolicy: 'require_fee_setup',
       );
       expect(institution.feesEnabled, isTrue);
       expect(institution.feeAdmissionPolicy, 'require_fee_setup');
+      final afterEnable = await studentRepo.watchStudents(institution.id).first;
+      expect(
+        afterEnable.singleWhere((row) => row.id == existingStudent.id).enrollmentStatus,
+        'pending_fee',
+      );
 
       final student = await studentRepo.upsertStudent(
         institutionId: institution.id,
