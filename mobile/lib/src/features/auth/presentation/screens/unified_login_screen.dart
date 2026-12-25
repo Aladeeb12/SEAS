@@ -38,8 +38,6 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
   final TextEditingController _cloudEmailCtrl = TextEditingController();
   final TextEditingController _cloudPassCtrl = TextEditingController();
 
-  final TextEditingController _localUserCtrl = TextEditingController();
-  final TextEditingController _localPinCtrl = TextEditingController();
 
   bool _submitting = false;
   bool _obscurePass = true;
@@ -73,20 +71,16 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
   void dispose() {
     _cloudEmailCtrl.dispose();
     _cloudPassCtrl.dispose();
-    _localUserCtrl.dispose();
-    _localPinCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submitCloudSignIn() async {
     final s = SeasStrings.of(context);
     final identifier = _cloudEmailCtrl.text.trim();
-    if (identifier.isEmpty || _cloudPassCtrl.text.isEmpty) {
+    final password = _cloudPassCtrl.text;
+    if (identifier.isEmpty || password.isEmpty) {
       setState(() {
-        _errorMsg = s.t(
-          'أدخل اسم المستخدم أو البريد أو الهاتف، ثم كلمة المرور.',
-          'Enter your username, email or phone, then your password.',
-        );
+        _errorMsg = s.t('أدخل اسم المستخدم أو البريد أو الهاتف، ثم كلمة المرور.', 'Enter your username, email or phone, then your password.');
         _infoMsg = null;
       });
       return;
@@ -95,6 +89,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     final digitsOnly = identifier.replaceAll(RegExp(r'[^0-9]'), '');
     final isEmail = identifier.contains('@');
     final looksLikePhone = !isEmail && digitsOnly.length >= 9 && digitsOnly.length <= 15;
+    final isCloudIdentifier = isEmail || looksLikePhone;
 
     setState(() {
       _submitting = true;
@@ -103,71 +98,64 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
     });
 
     try {
-      if (!isEmail && !looksLikePhone) {
-        // Local usernames remain usable even while the device is online.
+      // Usernames are local credentials; email/phone are cloud credentials.
+      // When offline, the same simple form unlocks a previously activated local account.
+      if (_offlineMode || !isCloudIdentifier) {
         await ref.read(authSessionProvider.notifier).signInLocal(
               emailOrUsername: identifier,
-              pinOrPassword: _cloudPassCtrl.text,
+              pinOrPassword: password,
               rememberMe: _rememberMe,
             );
-      } else {
-        await ref.read(authSessionProvider.notifier).signInWithCloud(
-              email: identifier,
-              password: _cloudPassCtrl.text,
-              rememberMe: _rememberMe,
-            );
+        return;
       }
-    } catch (e) {
-      if (mounted) {
-        final transportUnavailable = e is TimeoutException ||
-            e is ClientException ||
-            e is SocketException;
-        setState(() {
-          if (transportUnavailable) {
-            _offlineMode = true;
-            _connectionChecked = true;
-            _errorMsg = s.t(
-              'تعذر الوصول إلى خادم المؤسسة. يمكنك المتابعة بحساب سبق تفعيله على هذا الجهاز باستخدام اسم المستخدم ورمز الدخول المحلي.',
-              'The institution server is unreachable. You can continue with an account already activated on this device using its local username and PIN.',
-            );
-          } else {
-            _errorMsg = e.toString().replaceFirst('Exception: ', '');
-          }
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
 
-  Future<void> _submitLocalUnlock() async {
-    final s = SeasStrings.of(context);
-    if (_localUserCtrl.text.trim().isEmpty || _localPinCtrl.text.isEmpty) {
-      setState(() {
-        _errorMsg = s.t(
-          'يرجى إدخال اسم المستخدم ورمز الدخول المحلي.',
-          'Please enter your cached username and local PIN.',
-        );
-        _infoMsg = null;
-      });
-      return;
-    }
-
-    setState(() {
-      _submitting = true;
-      _errorMsg = null;
-      _infoMsg = null;
-    });
-
-    try {
-      await ref.read(authSessionProvider.notifier).signInLocal(
-            emailOrUsername: _localUserCtrl.text.trim(),
-            pinOrPassword: _localPinCtrl.text,
+      await ref.read(authSessionProvider.notifier).signInWithCloud(
+            email: identifier,
+            password: password,
             rememberMe: _rememberMe,
           );
     } catch (e) {
-      if (mounted) {
-        setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
+      if (!mounted) return;
+      final transportUnavailable = e is TimeoutException ||
+          e is ClientException ||
+          e is SocketException;
+      if (transportUnavailable && isCloudIdentifier) {
+        // A cloud outage should not force users to learn a second login screen.
+        setState(() {
+          _offlineMode = true;
+          _connectionChecked = true;
+          _infoMsg = s.t(
+            'تعذر الاتصال بالخادم. سنحاول فتح الحساب المحفوظ على هذا الجهاز بنفس البيانات.',
+            'The server is unavailable. Trying the account saved on this device with the same credentials.',
+          );
+        });
+        try {
+          await ref.read(authSessionProvider.notifier).signInLocal(
+                emailOrUsername: identifier,
+                pinOrPassword: password,
+                rememberMe: _rememberMe,
+              );
+          return;
+        } catch (_) {
+          if (mounted) {
+            setState(() => _errorMsg = s.t(
+              'تعذر الدخول. تحقق من البيانات أو اتصل بالإنترنت إذا كان هذا حساباً سحابياً فقط.',
+              'Unable to sign in. Check your details or connect to the internet if this is a cloud-only account.',
+            ));
+          }
+        }
+      } else if (mounted) {
+        // Do not expose raw backend/SQL/HTTP exception details in the login UI.
+        final raw = e.toString().toLowerCase();
+        final message = raw.contains('invalid') ||
+                raw.contains('credential') ||
+                raw.contains('password') ||
+                raw.contains('بيانات الدخول')
+            ? s.t('بيانات الدخول غير صحيحة. تحقق من اسم المستخدم وكلمة المرور.', 'The sign-in details are incorrect. Check your username and password.')
+            : raw.contains('موقوف') || raw.contains('disabled') || raw.contains('inactive')
+                ? s.t('هذا الحساب غير نشط. يرجى مراجعة إدارة المؤسسة.', 'This account is inactive. Please contact your institution administrator.')
+                : s.t('تعذر تسجيل الدخول حالياً. حاول مرة أخرى أو تواصل مع مسؤول المؤسسة.', 'Sign-in is temporarily unavailable. Try again or contact your institution administrator.');
+        setState(() => _errorMsg = message);
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -516,243 +504,168 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
         foregroundColor: tokens.textPrimary,
         elevation: 0,
         actions: [
-          TextButton.icon(
-            onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
-            icon: const Icon(Icons.translate, size: 18),
-            label: Text(s.switchLanguage),
-          ),
           IconButton(
             tooltip: s.toggleTheme,
             icon: Icon(isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
             onPressed: () => unawaited(ref.read(appThemeModeProvider.notifier).toggleThemeMode()),
           ),
+          TextButton.icon(
+            onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
+            icon: const Icon(Icons.translate, size: 18),
+            label: Text(s.switchLanguage),
+          ),
           const SizedBox(width: 8),
         ],
       ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(26),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Center(
-                      child: SeasBrandLockup(
-                        variant: isDark ? SeasLogoVariant.onDark : SeasLogoVariant.onLight,
-                        showTagline: true,
-                        isArabic: s.isArabic,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      '${s.loginSubtitle} (${AppPlatform.platformCode.toUpperCase()})',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
-                    ),
-                    const SizedBox(height: 18),
-                    if (_connectionChecked) ...[
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: tokens.subtleSurface,
-                          borderRadius: BorderRadius.circular(10),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Center(
+                        child: SeasBrandLockup(
+                          variant: isDark ? SeasLogoVariant.onDark : SeasLogoVariant.onLight,
+                          showTagline: true,
+                          isArabic: s.isArabic,
                         ),
-                        child: Row(
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        s.t('سجّل دخولك للمتابعة', 'Sign in to continue'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 15, color: tokens.textSecondary),
+                      ),
+                      const SizedBox(height: 24),
+                      if (_checkingConnection)
+                        const LinearProgressIndicator(minHeight: 2),
+                      if (_offlineMode) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(
-                              _offlineMode ? Icons.wifi_off_rounded : Icons.wifi_rounded,
-                              color: _offlineMode ? tokens.warning : tokens.success,
-                              size: 19,
+                            Icon(Icons.wifi_off_rounded, size: 16, color: tokens.warning),
+                            const SizedBox(width: 6),
+                            Text(
+                              s.t('وضع العمل دون اتصال', 'Offline mode'),
+                              style: TextStyle(fontSize: 12, color: tokens.warning, fontWeight: FontWeight.w600),
                             ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Text(
-                                _offlineMode
-                                    ? s.t('لا يوجد اتصال بالخادم — تسجيل الدخول المحلي متاح للحسابات المحفوظة.', 'Server unavailable — local sign-in is available for saved accounts.')
-                                    : s.t('أدخل بيانات حساب المؤسسة للمتابعة.', 'Enter your institution account to continue.'),
-                                style: TextStyle(fontSize: 12, color: tokens.textSecondary),
-                              ),
+                            TextButton(
+                              onPressed: _checkingConnection ? null : () => unawaited(_detectConnection()),
+                              child: Text(s.t('إعادة المحاولة', 'Retry'), style: const TextStyle(fontSize: 12)),
                             ),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      if (_offlineMode) _buildOfflineForm(s, tokens) else _buildCloudForm(s, tokens),
-                    ] else ...[
-                      const SizedBox(height: 28),
-                      const Center(child: CircularProgressIndicator()),
-                      const SizedBox(height: 12),
-                      Center(child: Text(s.t('جارٍ التحقق من الاتصال...', 'Checking connection...'))),
-                    ],
-                    if (_infoMsg != null) ...[
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(11),
-                        decoration: BoxDecoration(
-                          color: tokens.success.withAlpha(24),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: tokens.success),
-                        ),
-                        child: Text(
-                          _infoMsg!,
-                          style: TextStyle(color: tokens.success, fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ],
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: _cloudEmailCtrl,
+                        enabled: !_submitting,
+                        textInputAction: TextInputAction.next,
+                        keyboardType: TextInputType.text,
+                        autofillHints: const [AutofillHints.username, AutofillHints.email],
+                        decoration: InputDecoration(
+                          labelText: s.t('اسم المستخدم أو البريد أو رقم الهاتف', 'Username, email or phone'),
+                          prefixIcon: const Icon(Icons.person_outline_rounded),
                         ),
                       ),
-                    ],
-                    if (_errorMsg != null) ...[
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(11),
-                        decoration: BoxDecoration(
-                          color: tokens.danger.withAlpha(24),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: tokens.danger),
-                        ),
-                        child: Text(
-                          _errorMsg!,
-                          style: TextStyle(
-                            color: tokens.danger,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: _cloudPassCtrl,
+                        enabled: !_submitting,
+                        obscureText: _obscurePass,
+                        textInputAction: TextInputAction.done,
+                        autofillHints: const [AutofillHints.password],
+                        decoration: InputDecoration(
+                          labelText: s.passwordLabel,
+                          prefixIcon: const Icon(Icons.lock_outline_rounded),
+                          suffixIcon: IconButton(
+                            tooltip: _obscurePass ? s.t('إظهار كلمة المرور', 'Show password') : s.t('إخفاء كلمة المرور', 'Hide password'),
+                            icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                            onPressed: () => setState(() => _obscurePass = !_obscurePass),
                           ),
                         ),
+                        onSubmitted: (_) => unawaited(_submitCloudSignIn()),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: Text(s.t('تذكّرني', 'Remember me'), style: const TextStyle(fontSize: 12.5)),
+                              value: _rememberMe,
+                              onChanged: _submitting ? null : (v) => setState(() => _rememberMe = v ?? true),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _submitting ? null : () => unawaited(_openForgotPasswordDialog()),
+                            child: Text(s.t('نسيت كلمة المرور؟', 'Forgot password?'), style: const TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 54,
+                        child: FilledButton.icon(
+                          onPressed: _submitting ? null : () => unawaited(_submitCloudSignIn()),
+                          icon: _submitting
+                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.login_rounded),
+                          label: Text(_submitting ? s.t('جارٍ تسجيل الدخول...', 'Signing in...') : s.t('تسجيل الدخول', 'Sign in')),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextButton.icon(
+                        onPressed: _submitting ? null : () => unawaited(_openPortalActivationDialog()),
+                        icon: const Icon(Icons.key_outlined, size: 18),
+                        label: Text(s.t('تفعيل حساب الطالب أو ولي الأمر', 'Activate student or guardian account')),
+                      ),
+                      if (_infoMsg != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: tokens.success.withAlpha(20),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(_infoMsg!, textAlign: TextAlign.center, style: TextStyle(color: tokens.success, fontSize: 12)),
+                        ),
+                      ],
+                      if (_errorMsg != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: tokens.danger.withAlpha(18),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: tokens.danger.withAlpha(100)),
+                          ),
+                          child: Text(_errorMsg!, textAlign: TextAlign.center, style: TextStyle(color: tokens.danger, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: _submitting ? null : () => unawaited(_openInitialOfflineProvisionDialog()),
+                        child: Text(s.t('إعداد مؤسسة جديدة على هذا الجهاز', 'Set up a new institution on this device'), style: TextStyle(fontSize: 11, color: tokens.textSecondary)),
                       ),
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildCloudForm(SeasStrings s, SeasTokens tokens) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: tokens.subtleSurface,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Text(
-            s.t(
-              'أدخل البريد أو الهاتف للحساب السحابي، أو اسم المستخدم للحساب المحلي. لا يلزم البريد الإلكتروني للحساب المحلي.',
-              'Use email or phone for cloud accounts, or a username for a local account. Local accounts do not require email.',
-            ),
-            style: TextStyle(fontSize: 12, color: tokens.textSecondary),
-          ),
-        ),
-        const SizedBox(height: 14),
-        TextField(
-          controller: _cloudEmailCtrl,
-          keyboardType: TextInputType.text,
-          decoration: InputDecoration(
-            labelText: s.t('اسم المستخدم أو البريد الإلكتروني أو رقم الهاتف', 'Username, Email Address or Phone Number'),
-            prefixIcon: const Icon(Icons.person_outline),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _cloudPassCtrl,
-          obscureText: _obscurePass,
-          decoration: InputDecoration(
-            labelText: s.passwordLabel,
-            prefixIcon: const Icon(Icons.lock_outline),
-            suffixIcon: IconButton(
-              icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-              onPressed: () => setState(() => _obscurePass = !_obscurePass),
-            ),
-          ),
-          onSubmitted: (_) => unawaited(_submitCloudSignIn()),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: CheckboxListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: Text(s.t('تذكّر جلستي على هذا الجهاز', 'Remember Me'), style: const TextStyle(fontSize: 12.5)),
-                value: _rememberMe,
-                onChanged: (v) => setState(() => _rememberMe = v ?? true),
-              ),
-            ),
-            TextButton(
-              onPressed: _submitting ? null : () => unawaited(_openForgotPasswordDialog()),
-              child: Text(s.t('نسيت كلمة المرور؟', 'Forgot Password?'), style: const TextStyle(fontSize: 12.5)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_submitCloudSignIn()),
-          icon: const Icon(Icons.verified_user_outlined),
-          label: Text(_submitting ? s.t('جاري التحقق...', 'Verifying...') : s.signInCloud),
-        ),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_openPortalActivationDialog()),
-          icon: const Icon(Icons.key_outlined),
-          label: Text(
-            s.t('تفعيل حساب الطالب / ولي الأمر برمز التفعيل', 'Activate Student / Guardian Account'),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildOfflineForm(SeasStrings s, SeasTokens tokens) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _localUserCtrl,
-          decoration: InputDecoration(
-            labelText: s.t('اسم المستخدم المحفوظ على هذا الجهاز', 'Username saved on this device'),
-            prefixIcon: const Icon(Icons.person_outline),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _localPinCtrl,
-          obscureText: _obscurePass,
-          decoration: InputDecoration(
-            labelText: s.t('رمز الدخول المحلي (PBKDF2)', 'Local PIN'),
-            prefixIcon: const Icon(Icons.pin_outlined),
-          ),
-          onSubmitted: (_) => unawaited(_submitLocalUnlock()),
-        ),
-        const SizedBox(height: 16),
-        OutlinedButton.icon(
-          onPressed: _checkingConnection ? null : () => unawaited(_detectConnection()),
-          icon: const Icon(Icons.refresh),
-          label: Text(s.t('إعادة فحص الاتصال', 'Check Connection Again')),
-        ),
-        const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_submitLocalUnlock()),
-          icon: const Icon(Icons.lock_open_outlined),
-          label: Text(_submitting ? s.t('جاري التحقق...', 'Verifying...') : s.signInOfflinePin),
-        ),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_openInitialOfflineProvisionDialog()),
-          icon: const Icon(Icons.add_business_outlined),
-          label: Text(
-            s.t('تهيئة مؤسسة محلية جديدة لأول مرة', 'Provision New Local Institution'),
-          ),
-        ),
-      ],
     );
   }
 }
