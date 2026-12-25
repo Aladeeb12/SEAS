@@ -61,6 +61,42 @@ void main() {
       expect(PasswordKdf.verifySecret('wrong-pin', hashA), isFalse);
     });
 
+    test('offline local sign-in accepts phone numbers and fails closed on ambiguous matches', () async {
+      final teacher = await userRepo.upsertUser(
+        institutionId: 'inst-phone-a',
+        fullName: 'أ. أحمد',
+        emailOrUsername: 'ahmad.teacher',
+        phone: '+967 777 123 456',
+        role: AppRole.teacher,
+        newLocalPin: 'Teacher#2026',
+      );
+
+      final byPhone = await userRepo.authenticateLocal(
+        emailOrUsername: '00967777123456',
+        pinOrPassword: 'Teacher#2026',
+      );
+      expect(byPhone?.id, teacher.id);
+
+      // Same phone on another local identity is ambiguous without a tenant
+      // selector; authentication must not silently pick either account.
+      await userRepo.upsertUser(
+        institutionId: 'inst-phone-b',
+        fullName: 'أ. محمد',
+        emailOrUsername: 'mohammed.teacher',
+        phone: '00967 777 123 456',
+        role: AppRole.teacher,
+        newLocalPin: 'Teacher#2026',
+      );
+
+      expect(
+        await userRepo.authenticateLocal(
+          emailOrUsername: '+967777123456',
+          pinOrPassword: 'Teacher#2026',
+        ),
+        isNull,
+      );
+    });
+
     test('QrTokenHasher hashes opaque tokens without storing plaintext secrets (S5)', () {
       const raw = 'opaque-128bit-token-7K9M';
       final digest = QrTokenHasher.hashOpaqueToken(raw);
