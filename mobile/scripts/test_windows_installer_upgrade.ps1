@@ -20,14 +20,28 @@ New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 
 function Build-Installer([string]$Version, [string]$OutDir) {
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-    & $IsccPath "/DMyAppVersion=$Version" "/O$OutDir" "/FSEAS-OMR-Setup-$Version" $installerScript
-    if ($LASTEXITCODE -ne 0) { throw "ISCC failed for installer version $Version." }
+    $compileLog = Join-Path $OutDir "innosetup-compile.log"
+
+    # Do not let native ISCC stdout become the PowerShell function's return value.
+    # The installer path must be the ONLY object returned to Start-Process.
+    & $IsccPath "/DMyAppVersion=$Version" "/O$OutDir" "/FSEAS-OMR-Setup-$Version" $installerScript *> $compileLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -Path $compileLog -ErrorAction SilentlyContinue
+        throw "ISCC failed for installer version $Version. See $compileLog"
+    }
+
     $path = Join-Path $OutDir "SEAS-OMR-Setup-$Version.exe"
-    if (-not (Test-Path $path)) { throw "Installer output missing: $path" }
-    return $path
+    if (-not (Test-Path -LiteralPath $path)) {
+        Get-Content -Path $compileLog -ErrorAction SilentlyContinue
+        throw "Installer output missing: $path"
+    }
+    return (Resolve-Path -LiteralPath $path).Path
 }
 
 function Run-Installer([string]$Path, [string]$Arguments) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Installer executable does not exist: $Path"
+    }
     $process = Start-Process -FilePath $Path -ArgumentList $Arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode): $Path" }
 }
