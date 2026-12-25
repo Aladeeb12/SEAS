@@ -9,6 +9,7 @@ on:
       - 'supabase/migrations/**'
       - 'supabase/tests/**'
       - 'supabase/config.toml'
+      - 'supabase/config.jsonc'
       - '.github/workflows/ci-quality-and-desktop.yml'
   pull_request:
     branches: [ main, develop, 'feature/**', 'fix/**' ]
@@ -58,7 +59,7 @@ jobs:
           # This job is deliberately unlinked: no project ref, access token,
           # DB password or production URL is supplied to the runner.
           supabase init
-          test -f supabase/config.toml
+          test -f supabase/config.toml || test -f supabase/config.jsonc
 
       - name: Start local Supabase services
         run: |
