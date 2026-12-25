@@ -19,6 +19,8 @@ abstract interface class StudentRepository {
     String? contactEmail,
     String? address,
     bool portalEnabled = true,
+    bool feesEnabled = false,
+    String feeAdmissionPolicy = 'allow',
   });
 
   /// Reactive stream of the active institution profile & branding.
