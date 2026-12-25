@@ -582,6 +582,18 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           .getSingleOrNull();
       if (sess == null) throw StateError('جلسة الحضور غير موجودة.');
 
+      // Re-check policy at approval time as well: fees may have been enabled
+      // after the attendance session was opened or while the device was offline.
+      final rowsBeforeApproval = await (_db.select(_db.attendanceEntries)
+            ..where((t) => t.sessionId.equals(sessionId)))
+          .get();
+      for (final row in rowsBeforeApproval) {
+        await _enforceFeeAttendancePolicy(
+          institutionId: row.institutionId,
+          studentId: row.studentId,
+        );
+      }
+
       await (_db.update(_db.attendanceSessions)..where((t) => t.id.equals(sessionId))).write(
         AttendanceSessionsCompanion(
           approvalStatus: const Value('approved'),
