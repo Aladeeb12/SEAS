@@ -11,6 +11,7 @@ import '../features/auth/domain/repositories/user_management_repository.dart';
 import '../features/exams/data/repositories/drift_exam_repository.dart';
 import '../features/exams/domain/repositories/exam_repository.dart';
 import '../features/omr_grading/data/repositories/drift_submission_repository.dart';
+import '../features/omr_grading/data/services/omr_server_workflow_client.dart';
 import '../features/omr_grading/domain/repositories/submission_repository.dart';
 import '../features/pilot_ops/data/repositories/drift_pilot_operations_repository.dart';
 import '../features/pilot_ops/domain/repositories/pilot_operations_repository.dart';
@@ -62,4 +63,9 @@ final pilotOperationsRepositoryProvider = Provider<PilotOperationsRepository>((r
 
 final stage2IntegrationRepositoryProvider = Provider<Stage2IntegrationRepository>((ref) {
   return DriftStage2IntegrationRepository(ref.watch(appDatabaseProvider));
+});
+
+/// Authenticated server-authoritative OMR workflow client.
+final omrServerWorkflowClientProvider = Provider<OmrServerWorkflowClient>((ref) {
+  return OmrServerWorkflowClient(ref.watch(backendGatewayProvider));
 });

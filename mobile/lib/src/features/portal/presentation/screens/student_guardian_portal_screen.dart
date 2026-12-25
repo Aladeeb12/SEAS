@@ -181,41 +181,51 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: tokens.heroGradient,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
       ),
-      child: Row(
+      child: Wrap(
+        alignment: WrapAlignment.start,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 12,
         children: [
-          if (logoBytes != null) ...[
+          if (logoBytes != null)
             Container(
-              width: 56,
-              height: 56,
+              width: 54,
+              height: 54,
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(16),
               ),
-              child: Image.memory(logoBytes, fit: BoxFit.contain),
-            ),
-            const SizedBox(width: 14),
-          ] else ...[
-            const SeasBrandMark(size: 50, variant: SeasLogoVariant.onDark),
-            const SizedBox(width: 14),
-          ],
-          Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.memory(logoBytes, fit: BoxFit.contain),
+              ),
+            )
+          else
+            const SeasBrandMark(size: 54, variant: SeasLogoVariant.onDark),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   snap?.institutionName ?? widget.session.institutionName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white70, fontSize: 12.5),
                 ),
                 const SizedBox(height: 3),
                 Text(
                   student?.fullName ?? widget.session.fullName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 19,
-                    fontWeight: FontWeight.bold,
+                    height: 1.2,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -225,17 +235,19 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
                           '${student.seatingNumber != null ? " • ${s.t("رقم الجلوس", "Seat")}: ${student.seatingNumber}" : ""}'
                           '${student.classSection != null ? " • ${student.classSection}" : ""}'
                       : (s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
               ],
             ),
           ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
               color: SeasTheme.tealSecondary.withAlpha(45),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: SeasTheme.tealSecondary),
+              border: Border.all(color: SeasTheme.tealSecondary.withAlpha(190)),
             ),
             child: Text(
               s.readOnlyBadge,

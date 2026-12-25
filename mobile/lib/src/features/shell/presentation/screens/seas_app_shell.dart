@@ -21,7 +21,6 @@ import '../../../auth/domain/entities/auth_session.dart';
 import '../../../auth/presentation/screens/unified_login_screen.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
-import '../../../omr_grading/presentation/screens/sheet_studio_and_omr_lab_screen.dart';
 import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
 import '../../../pilot_ops/presentation/screens/homework_screen.dart';
 import '../../../pilot_ops/presentation/screens/notes_and_notifications_screen.dart';
@@ -129,6 +128,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
     final tokens = SeasTheme.tokensOf(context);
     final session = widget.session;
     final pendingCount = ref.watch(pendingSyncCountProvider).valueOrNull ?? 0;
+    // Keep the connectivity listener alive throughout the authenticated app session.
+    ref.watch(syncControllerProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
 
     return StreamBuilder<InstitutionEntity?>(
@@ -165,7 +166,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               label: s.navStudents,
               icon: Icons.groups_outlined,
               selectedIcon: Icons.groups,
-              builder: () => StudentsScreen(institutionId: session.institutionId),
+              builder: () => StudentsScreen(institutionId: session.institutionId, session: session),
             ),
           if (p.manageTeachers || p.manageInstitution)
             _NavItem(
@@ -266,6 +267,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionName: instName,
                 institutionLogoBytes: logoBytes,
                 userId: session.userId,
+                session: session,
               ),
             ),
           if (p.omrScan || p.omrReview || p.essayGrade || p.resultsApprove || p.resultsPublish)
@@ -280,6 +282,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 canManualOverride: p.omrReview,
                 canApproveResults: p.resultsApprove,
                 canPublishResults: p.resultsPublish,
+                session: session,
               ),
             ),
           if (p.viewReports)
@@ -391,7 +394,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                           );
                         } catch (e) {
                           messenger.showSnackBar(
-                            SnackBar(content: Text('تعذر تبديل المؤسسة: $e')),
+                            SnackBar(content: Text(s.t('تعذر تبديل المؤسسة حالياً. تحقق من اتصالك وصلاحياتك ثم حاول مجدداً.', 'Could not switch institutions. Check your connection and permissions, then try again.'))),
                           );
                         }
                       },
@@ -453,20 +456,6 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                       child: Icon(session.hasCloudToken ? Icons.cloud_sync : Icons.sync),
                     ),
                   ),
-                  if (p.omrScan || p.manageExams)
-                    IconButton(
-                      tooltip: s.t('مختبر OMR (قيد المعايرة الفيزيائية)', 'OMR Lab'),
-                      onPressed: () {
-                        unawaited(
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const SheetStudioAndOmrLabScreen(),
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.science_outlined),
-                    ),
                   IconButton(
                     tooltip: s.signOut,
                     onPressed: () =>

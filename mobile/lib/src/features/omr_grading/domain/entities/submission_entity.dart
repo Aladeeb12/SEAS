@@ -12,6 +12,10 @@ class SubmissionEntity {
   final String? gradedBy;
   final String versionCode;
   final String? qrPayload;
+  final String? assignmentId;
+  final String? examVersionId;
+  final int attemptNumber;
+  final String? tokenHash;
   final List<OmrQuestionGrade> questionGrades;
   final double finalScore;
   final double totalMarks;
@@ -38,6 +42,10 @@ class SubmissionEntity {
     this.gradedBy,
     required this.versionCode,
     this.qrPayload,
+    this.assignmentId,
+    this.examVersionId,
+    this.attemptNumber = 1,
+    this.tokenHash,
     required this.questionGrades,
     required this.finalScore,
     required this.totalMarks,

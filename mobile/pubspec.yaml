@@ -4,7 +4,7 @@ publish_to: "none"
 version: 4.0.0+1
 
 environment:
-  sdk: ">=3.4.0 <4.0.0"
+  sdk: ">=3.6.0 <4.0.0"
 
 dependencies:
   flutter:
@@ -32,11 +32,14 @@ dependencies:
   # Cross-Platform Image Processing, File Picking & Connectivity
   image: ^4.3.0
   file_picker: ^8.3.6
+  excel_community: ^2.6.2
   path: ^1.9.0
+  path_provider: ^2.1.5
   connectivity_plus: ^6.1.1
 
   # Mobile Camera Capture & HTTP Transport
   mobile_scanner: ^6.0.2
+  zxing2: ^0.2.4
   http: ^1.2.2
 
   # Non-sensitive UI Preferences ONLY (Locale ar/en, ThemeMode light/dark — NEVER tokens/passwords)

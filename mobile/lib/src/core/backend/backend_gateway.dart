@@ -74,6 +74,7 @@ abstract interface class DataGateway {
     required String institutionId,
     required DateTime sinceUtc,
     required String accessToken,
+    String? afterId,
     int limit = 200,
   });
 

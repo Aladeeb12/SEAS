@@ -35,6 +35,27 @@ class TeacherProfileEntity {
   bool get isActive => employmentStatus == 'active';
 }
 
+/// Teacher profile data staged from a validated workbook row.
+class TeacherProfileImportDraft {
+  final int sourceRow;
+  final String fullName;
+  final String? employeeCode;
+  final String? specialization;
+  final String? phone;
+  final String? email;
+  final String? validationError;
+
+  const TeacherProfileImportDraft({
+    this.sourceRow = 0,
+    required this.fullName,
+    this.employeeCode,
+    this.specialization,
+    this.phone,
+    this.email,
+    this.validationError,
+  });
+}
+
 class TimetableBellScheduleEntity {
   final String id;
   final String institutionId;
@@ -176,6 +197,12 @@ abstract interface class Stage2IntegrationRepository {
     String? specialization,
     String? phone,
     String? email,
+  });
+
+  /// Creates all teacher profiles in one Drift transaction and matching outbox transaction.
+  Future<List<TeacherProfileEntity>> createTeacherProfilesBatch({
+    required String institutionId,
+    required List<TeacherProfileImportDraft> drafts,
   });
 
   Future<TeacherProfileEntity> updateTeacherProfile({

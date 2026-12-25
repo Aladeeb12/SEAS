@@ -225,6 +225,135 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
   }
 
   @override
+  Future<int> importAcademicStructureBatch({
+    required String institutionId,
+    required String academicYearId,
+    required List<AcademicStructureImportDraft> drafts,
+  }) async {
+    if (drafts.isEmpty) return 0;
+
+    for (var i = 0; i < drafts.length; i++) {
+      final draft = drafts[i];
+      final row = draft.sourceRow == 0 ? i + 1 : draft.sourceRow;
+      if (draft.validationError != null) {
+        throw FormatException('صف الهيكل $row: ${draft.validationError}');
+      }
+      final stage = draft.stageName?.trim() ?? '';
+      final level = draft.levelName?.trim() ?? '';
+      final className = draft.className?.trim() ?? '';
+      final section = draft.sectionName?.trim() ?? '';
+      if ([stage, level, className, section].every((value) => value.isEmpty)) {
+        throw FormatException('صف الهيكل $row فارغ.');
+      }
+      if (level.isNotEmpty && stage.isEmpty) throw FormatException('أدخل المرحلة قبل الصف في الصف $row.');
+      if (className.isNotEmpty && level.isEmpty) throw FormatException('أدخل الصف/المستوى قبل الفصل في الصف $row.');
+      if (section.isNotEmpty && className.isEmpty) throw FormatException('أدخل الفصل قبل الشعبة في الصف $row.');
+    }
+
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      final year = await (_db.select(_db.academicYears)
+            ..where((t) => t.id.equals(academicYearId) &
+                t.institutionId.equals(institutionId) &
+                t.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (year == null) throw StateError('العام الدراسي المحدد غير موجود في هذه المؤسسة.');
+
+      String makeKey(String? parentId, String unitLevel, String name, String? scopedYear) =>
+          '${parentId ?? "ROOT"}|${unitLevel.toLowerCase()}|${name.trim().toLowerCase()}|${scopedYear ?? "SHARED"}';
+
+      final existingRows = await (_db.select(_db.academicUnits)
+            ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull()))
+          .get();
+      final idsByKey = <String, String>{};
+      for (final row in existingRows) {
+        final scopedYear = row.unitLevel == 'class' || row.unitLevel == 'section'
+            ? row.academicYearId
+            : null;
+        idsByKey[makeKey(row.parentId, row.unitLevel, row.name, scopedYear)] = row.id;
+      }
+
+      var createdCount = 0;
+      Future<String?> ensureUnit({
+        required String? rawName,
+        required String unitLevel,
+        required String? parentId,
+      }) async {
+        final name = rawName?.trim() ?? '';
+        if (name.isEmpty) return null;
+        final scopedYear = unitLevel == 'class' || unitLevel == 'section'
+            ? academicYearId
+            : null;
+        final key = makeKey(parentId, unitLevel, name, scopedYear);
+        final existingId = idsByKey[key];
+        if (existingId != null) return existingId;
+
+        final id = _uuid.v4();
+        final entity = AcademicUnitEntity(
+          id: id,
+          institutionId: institutionId,
+          academicYearId: scopedYear,
+          parentId: parentId,
+          name: name,
+          unitLevel: unitLevel,
+          displayOrder: 0,
+          createdAtUtc: now,
+          updatedAtUtc: now,
+        );
+        await _db.into(_db.academicUnits).insert(
+          AcademicUnitsCompanion.insert(
+            id: id,
+            institutionId: institutionId,
+            academicYearId: Value(scopedYear),
+            parentId: Value(parentId),
+            code: const Value(null),
+            name: name,
+            unitLevel: Value(unitLevel),
+            displayOrder: const Value(0),
+            createdAt: now,
+            updatedAt: now,
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueOutboxChange(
+          entityType: 'academic_units',
+          entityId: id,
+          operation: 'UPSERT',
+          timestampUtc: now,
+          supabasePayload: entity.toSupabaseJson(),
+        );
+        idsByKey[key] = id;
+        createdCount++;
+        return id;
+      }
+
+      for (final draft in drafts) {
+        final stageId = await ensureUnit(
+          rawName: draft.stageName,
+          unitLevel: 'stage',
+          parentId: null,
+        );
+        final levelId = await ensureUnit(
+          rawName: draft.levelName,
+          unitLevel: 'level',
+          parentId: stageId,
+        );
+        final classId = await ensureUnit(
+          rawName: draft.className,
+          unitLevel: 'class',
+          parentId: levelId,
+        );
+        await ensureUnit(
+          rawName: draft.sectionName,
+          unitLevel: 'section',
+          parentId: classId,
+        );
+      }
+      return createdCount;
+    });
+  }
+
+  @override
   Future<void> softDeleteAcademicUnit(String unitId) async {
     final now = DateTime.now().toUtc();
     await _db.transaction<void>(() async {
@@ -323,6 +452,98 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
         supabasePayload: entity.toSupabaseJson(),
       );
       return entity;
+    });
+  }
+
+  @override
+  Future<int> importSubjectsBatch({
+    required String institutionId,
+    required List<SubjectImportDraft> drafts,
+  }) async {
+    if (drafts.isEmpty) return 0;
+    final seenCodes = <String>{};
+
+    for (var i = 0; i < drafts.length; i++) {
+      final draft = drafts[i];
+      final row = draft.sourceRow == 0 ? i + 1 : draft.sourceRow;
+      if (draft.validationError != null) throw FormatException('صف المادة $row: ${draft.validationError}');
+      final code = draft.code.trim().toUpperCase();
+      if (code.isEmpty || draft.name.trim().isEmpty) {
+        throw FormatException('رمز المادة واسمها مطلوبان في الصف $row.');
+      }
+      if (!seenCodes.add(code)) throw FormatException('رمز المادة $code مكرر داخل ملف الاستيراد.');
+    }
+
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      final existingRows = await (_db.select(_db.subjects)
+            ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull()))
+          .get();
+      final codes = existingRows.map((row) => row.code.trim().toUpperCase()).toSet();
+
+      final stages = await (_db.select(_db.academicUnits)
+            ..where((t) => t.institutionId.equals(institutionId) &
+                t.unitLevel.equals('stage') &
+                t.deletedAt.isNull()))
+          .get();
+      final stageByName = <String, String>{
+        for (final stage in stages) stage.name.trim().toLowerCase(): stage.id,
+      };
+
+      final pending = <({SubjectImportDraft draft, String? stageId})>[];
+      for (final draft in drafts) {
+        final code = draft.code.trim().toUpperCase();
+        if (codes.contains(code)) throw FormatException('رمز المادة $code مسجل مسبقاً.');
+        codes.add(code);
+        final stageName = draft.stageName?.trim() ?? '';
+        final stageId = stageName.isEmpty ? null : stageByName[stageName.toLowerCase()];
+        if (stageName.isNotEmpty && stageId == null) {
+          throw FormatException('المرحلة «$stageName» غير موجودة في الهيكل التعليمي.');
+        }
+        pending.add((draft: draft, stageId: stageId));
+      }
+
+      for (final item in pending) {
+        final id = _uuid.v4();
+        final code = item.draft.code.trim().toUpperCase();
+        final name = item.draft.name.trim();
+        final nameEn = item.draft.nameEn?.trim().isEmpty ?? true
+            ? null
+            : item.draft.nameEn!.trim();
+        final entity = SubjectEntity(
+          id: id,
+          institutionId: institutionId,
+          stageUnitId: item.stageId,
+          code: code,
+          name: name,
+          nameEn: nameEn,
+          isActive: true,
+          createdAtUtc: now,
+          updatedAtUtc: now,
+        );
+        await _db.into(_db.subjects).insert(
+          SubjectsCompanion.insert(
+            id: id,
+            institutionId: institutionId,
+            stageUnitId: Value(item.stageId),
+            code: code,
+            name: name,
+            nameEn: Value(nameEn),
+            isActive: const Value(true),
+            createdAt: now,
+            updatedAt: now,
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueOutboxChange(
+          entityType: 'subjects',
+          entityId: id,
+          operation: 'UPSERT',
+          timestampUtc: now,
+          supabasePayload: entity.toSupabaseJson(),
+        );
+      }
+      return pending.length;
     });
   }
 

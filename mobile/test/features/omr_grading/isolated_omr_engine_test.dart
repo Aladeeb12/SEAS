@@ -22,6 +22,25 @@ void main() {
   const engine = PureDartIsolateOmrEngine();
 
   group('PureDartIsolateOmrEngine (9-Stage Offline Vision Pipeline)', () {
+    test('classifies blank, double, weak, and strong single marks safely', () {
+      expect(
+        classifyOmrFillRatios({'1': 0.10, '2': 0.05, '3': 0.02, '4': 0.01}),
+        OmrAnswerFlag.blank,
+      );
+      expect(
+        classifyOmrFillRatios({'1': 0.82, '2': 0.51, '3': 0.02, '4': 0.01}),
+        OmrAnswerFlag.doubleMark,
+      );
+      expect(
+        classifyOmrFillRatios({'1': 0.56, '2': 0.44, '3': 0.03, '4': 0.01}),
+        OmrAnswerFlag.weakMark,
+      );
+      expect(
+        classifyOmrFillRatios({'1': 0.92, '2': 0.04, '3': 0.03, '4': 0.01}),
+        OmrAnswerFlag.ok,
+      );
+    });
+
     test('grades a clean 20-question QR sheet with 100% accuracy and visual audit JPEG', () async {
       final key = _sampleKey(20);
       final spec = OmrSheetLayoutSpec.forQuestionCount(20, identityMode: SheetIdentityMode.qrCode);
@@ -47,6 +66,7 @@ void main() {
           layoutSpec: spec,
           answerKey: key,
           qrPayload: qr,
+          qrVerificationSecret: 'TEST_ONLY_NON_SECRET_COMPAT',
         ),
       );
 
@@ -63,6 +83,25 @@ void main() {
       // Verify JPEG magic header 0xFF 0xD8
       expect(res.annotatedAuditImageJpeg![0], 0xFF);
       expect(res.annotatedAuditImageJpeg![1], 0xD8);
+    });
+
+    test('does not trust legacy QR identity unless its HMAC is verified', () {
+      final signed = QrPayloadSigner.signV3(
+        examId: 'exam-clean-20',
+        versionCode: 'B',
+        studentCode: '112233',
+        secret: 'institution-test-secret',
+      );
+
+      expect(QrPayloadSigner.parse(signed)?.signatureVerified, isFalse);
+      expect(
+        QrPayloadSigner.parse(signed, secret: 'wrong-secret')?.signatureVerified,
+        isFalse,
+      );
+      expect(
+        QrPayloadSigner.parse(signed, secret: 'institution-test-secret')?.signatureVerified,
+        isTrue,
+      );
     });
 
     test('recovers 100% accuracy under perspective skew AND heavy diagonal hand shadow', () async {

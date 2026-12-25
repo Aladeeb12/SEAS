@@ -18,7 +18,7 @@ import '../../domain/repositories/omr_engine.dart';
 /// 4. 8x8 Projective Homography Matrix (`A4 mm -> Source px`)
 /// 5. Hybrid Identity Resolution (Signed QR Payload OR 6-Digit Student ID Bubble Grid + Version Row)
 /// 6. Local Adaptive Thresholding + `76%` Inner Circular ROI Fill-Ratio Sampling
-/// 7. Anomaly Classification (`OK`, `BLANK`, `DOUBLE_MARK`) & Score Aggregation
+/// 7. Anomaly Classification (`OK`, `BLANK`, `DOUBLE_MARK`, `WEAK_MARK`) & Score Aggregation
 /// 8. Visual Audit Overlay Rendering (Green/Red/Orange rings + Fiducial boxes)
 class PureDartIsolateOmrEngine implements OmrEngine {
   const PureDartIsolateOmrEngine();
@@ -132,8 +132,12 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
   StudentIdReadResult? studentIdRead;
 
   if (input.qrPayload != null && input.qrPayload!.trim().isNotEmpty) {
-    final parsed = QrPayloadSigner.parse(input.qrPayload!);
-    if (parsed != null) {
+    final parsed = QrPayloadSigner.parse(
+      input.qrPayload!,
+      secret: input.qrVerificationSecret,
+    );
+    // Legacy QR content is identity metadata only after a real HMAC verification.
+    if (parsed != null && parsed.signatureVerified) {
       resolvedStudentCode ??= parsed.studentCode;
       resolvedVersionCode ??= parsed.versionCode;
     }
@@ -164,6 +168,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
   var wrongCnt = 0;
   var blankCnt = 0;
   var doubleMarkCnt = 0;
+  var weakMarkCnt = 0;
 
   for (var i = 0; i < input.answerKey.length; i++) {
     final qSpec = input.answerKey[i];
@@ -192,19 +197,17 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
       }
     }
 
+    final flag = classifyOmrFillRatios(ratios, fillThreshold: cfg.fillThreshold);
     final String detected;
-    final OmrAnswerFlag flag;
-    if (marked.isEmpty) {
+    if (flag == OmrAnswerFlag.blank) {
       detected = 'BLANK';
-      flag = OmrAnswerFlag.blank;
       blankCnt++;
-    } else if (marked.length > 1) {
+    } else if (flag == OmrAnswerFlag.doubleMark) {
       detected = 'MULTI';
-      flag = OmrAnswerFlag.doubleMark;
       doubleMarkCnt++;
     } else {
       detected = marked.first;
-      flag = OmrAnswerFlag.ok;
+      if (flag == OmrAnswerFlag.weakMark) weakMarkCnt++;
     }
 
     final isCorrect = flag == OmrAnswerFlag.ok && detected == qSpec.correctOption;
@@ -251,6 +254,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
 
   final requiresReview = blankCnt > 0 ||
       doubleMarkCnt > 0 ||
+      weakMarkCnt > 0 ||
       (studentIdRead?.requiresIdentityReview ?? false);
 
   return OmrSheetGradingResult(
@@ -267,6 +271,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     wrongCount: wrongCnt,
     blankCount: blankCnt,
     doubleMarkCount: doubleMarkCnt,
+    weakMarkCount: weakMarkCnt,
     requiresReview: requiresReview,
     processingMs: sw.elapsedMicroseconds / 1000.0,
     questionGrades: grades,
@@ -389,6 +394,11 @@ img.Image _renderVisualAuditOverlay({
 
       if (g.flag == OmrAnswerFlag.blank) {
         if (key == g.correctOption) {
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx, color: orange);
+          img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx + 1, color: orange);
+        }
+      } else if (g.flag == OmrAnswerFlag.weakMark) {
+        if (key == g.detectedOption || key == g.correctOption) {
           img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx, color: orange);
           img.drawCircle(canvasImage, x: cx, y: cy, radius: ringRadiusPx + 1, color: orange);
         }

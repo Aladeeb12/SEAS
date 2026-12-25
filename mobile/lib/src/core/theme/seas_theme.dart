@@ -250,7 +250,7 @@ final class SeasTheme {
         color: tokens.cardSurface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: tokens.cardBorder),
         ),
       ),
@@ -262,7 +262,7 @@ final class SeasTheme {
             horizontal: isDesktop ? 18 : 16,
             vertical: isDesktop ? 12 : 13,
           ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
           textStyle: TextStyle(
             fontFamily: primaryFont,
             fontFamilyFallback: fallbackFonts,
@@ -285,7 +285,7 @@ final class SeasTheme {
         filled: true,
         fillColor: isDark ? tokens.subtleSurface : Colors.white,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(13),
           borderSide: BorderSide(color: tokens.cardBorder),
         ),
         enabledBorder: OutlineInputBorder(
@@ -318,7 +318,40 @@ final class SeasTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: tokens.cardSurface,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        height: 72,
+        backgroundColor: tokens.cardSurface,
+        surfaceTintColor: Colors.transparent,
+        indicatorColor: tokens.tealAccent.withAlpha(34),
+        labelTextStyle: WidgetStateProperty.resolveWith<TextStyle?>(
+          (states) => TextStyle(
+            fontFamily: primaryFont,
+            fontFamilyFallback: fallbackFonts,
+            fontSize: 11.5,
+            fontWeight: states.contains(WidgetState.selected)
+                ? FontWeight.w700
+                : FontWeight.w500,
+            color: states.contains(WidgetState.selected)
+                ? (isDark ? tokens.tealAccent : tokens.primaryNavy)
+                : tokens.textSecondary,
+          ),
+        ),
+      ),
+      navigationRailTheme: NavigationRailThemeData(
+        backgroundColor: tokens.cardSurface,
+        indicatorColor: tokens.tealAccent.withAlpha(34),
+        selectedIconTheme: IconThemeData(
+          color: isDark ? tokens.tealAccent : tokens.primaryNavy,
+        ),
+        unselectedIconTheme: IconThemeData(color: tokens.textSecondary),
+        selectedLabelTextStyle: TextStyle(
+          fontFamily: primaryFont,
+          fontFamilyFallback: fallbackFonts,
+          fontWeight: FontWeight.w700,
+          color: tokens.textPrimary,
+        ),
       ),
     );
   }

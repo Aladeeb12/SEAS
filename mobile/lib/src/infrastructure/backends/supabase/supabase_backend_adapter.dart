@@ -57,18 +57,32 @@ class SupabaseBackendAdapter
   // AuthGateway
   // --------------------------------------------------------------------------
 
+  String _normalizePhoneForAuth(String raw) {
+    final trimmed = raw.trim();
+    final digits = trimmed.replaceAll(RegExp(r'\D'), '');
+    if (trimmed.startsWith('+') && digits.length >= 9) return '+$digits';
+    if (digits.startsWith('00') && digits.length >= 11) return '+${digits.substring(2)}';
+    if (digits.startsWith('967') && digits.length == 12) return '+$digits';
+    if (digits.length == 10 && digits.startsWith('07')) return '+967${digits.substring(1)}';
+    if (digits.length == 9 && digits.startsWith('7')) return '+967$digits';
+    return trimmed;
+  }
+
   @override
   Future<CloudAuthTokens> signInWithEmailPassword({
     required String email,
     required String password,
   }) async {
+    final identifier = email.trim();
+    final isEmail = identifier.contains('@');
+    final authPhone = isEmail ? null : _normalizePhoneForAuth(identifier);
     final uri = Uri.parse('$_baseUrl/auth/v1/token?grant_type=password');
     final res = await _httpClient
         .post(
           uri,
           headers: _headers(),
           body: jsonEncode(<String, dynamic>{
-            'email': email.trim(),
+            if (isEmail) 'email': identifier else 'phone': authPhone,
             'password': password,
           }),
         )
@@ -93,7 +107,7 @@ class SupabaseBackendAdapter
 
     return CloudAuthTokens(
       userId: userId,
-      email: (userObj['email'] as String?) ?? email.trim(),
+      email: (userObj['email'] as String?) ?? (userObj['phone'] as String?) ?? email.trim(),
       accessToken: accessToken,
       refreshToken: refreshToken,
       expiresAtUtc: DateTime.now().toUtc().add(Duration(seconds: expiresIn)),
@@ -268,13 +282,21 @@ class SupabaseBackendAdapter
     required String institutionId,
     required DateTime sinceUtc,
     required String accessToken,
+    String? afterId,
     int limit = 200,
   }) async {
     final filterColumn = table == 'institutions' ? 'id' : 'institution_id';
-    final sinceIso = Uri.encodeQueryComponent(sinceUtc.toUtc().toIso8601String());
-    final uri = Uri.parse(
-      '$_baseUrl/rest/v1/$table?$filterColumn=eq.$institutionId&updated_at=gt.$sinceIso&order=updated_at.asc&limit=$limit',
-    );
+    final sinceIso = sinceUtc.toUtc().toIso8601String();
+    final query = <String, String>{
+      filterColumn: 'eq.$institutionId',
+      'order': 'updated_at.asc,id.asc',
+      'limit': '$limit',
+      if (afterId == null)
+        'updated_at': 'gt.$sinceIso'
+      else
+        'or': '(updated_at.gt.$sinceIso,and(updated_at.eq.$sinceIso,id.gt.$afterId))',
+    };
+    final uri = Uri.parse('$_baseUrl/rest/v1/$table').replace(queryParameters: query);
     final res = await _httpClient
         .get(uri, headers: _headers(bearerToken: accessToken))
         .timeout(const Duration(seconds: 20));

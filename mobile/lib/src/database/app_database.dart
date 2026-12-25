@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import 'tables/core_tables.dart';
 import 'tables/institutional_tables.dart';
+import 'tables/omr_tables.dart';
 import 'tables/pilot_tables.dart';
 import 'tables/stage2_integration_tables.dart';
 import 'tables/sync_tables.dart';
@@ -16,6 +17,18 @@ part 'app_database.g.dart';
 ///
 /// Mirrors the verified **SEAS OMR Phase 2 Rev 5** Cloud SaaS schema for bounded
 /// offline workflows, instant reactive streams, and idempotent outbox sync.
+class SyncCursorPosition {
+  final DateTime timestampUtc;
+  final String timestampIso;
+  final String? lastId;
+
+  const SyncCursorPosition({
+    required this.timestampUtc,
+    required this.timestampIso,
+    required this.lastId,
+  });
+}
+
 @DriftDatabase(
   tables: [
     Institutions,
@@ -52,6 +65,8 @@ part 'app_database.g.dart';
     StudentFeeCharges,
     QuestionGroups,
     ExamVersionSnapshots,
+    OmrAssignmentCache,
+    PendingOmrScans,
     SyncOutboxEntries,
     MediaUploadQueue,
     SyncCursors,
@@ -68,10 +83,12 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 8;
 
   static QueryExecutor _openPersistentConnection() {
-    return driftDatabase(name: 'seas_omr_enterprise_v4');
+    // Keep the original on-disk identifier so existing v3 installations are reopened and migrated.
+    // Changing this name silently creates a fresh empty database and strands unsynced local data.
+    return driftDatabase(name: 'seas_omr_offline_v3');
   }
 
   @override
@@ -142,6 +159,51 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(studentFeeCharges);
           await m.createTable(questionGroups);
           await m.createTable(examVersionSnapshots);
+        }
+        if (from < 6) {
+          await m.addColumn(syncCursors, syncCursors.lastPulledAtIso);
+          await m.addColumn(syncCursors, syncCursors.lastPulledId);
+
+          // Old cursors stored only millisecond timestamps. Reset ONLY the cursor
+          // metadata once so the first v6 sync safely replays rows from the server.
+          // Entity upserts are idempotent; no local or remote business data is deleted.
+          await customStatement('DELETE FROM sync_cursors');
+        }
+        if (from < 7) {
+          await m.addColumn(submissions, submissions.assignmentId);
+          await m.addColumn(submissions, submissions.examVersionId);
+          await m.addColumn(submissions, submissions.attemptNumber);
+          await m.addColumn(submissions, submissions.tokenHash);
+          await m.createTable(omrAssignmentCache);
+          await m.createTable(pendingOmrScans);
+        }
+        if (from < 8) {
+          // Rev7 enforced UNIQUE(exam_id, student_id), which blocked a student's
+          // later authorised attempt. Rebuild the table without that legacy
+          // uniqueness constraint while preserving every existing row/UUID.
+          await customStatement('ALTER TABLE submissions RENAME TO submissions_v7_before_attempts');
+          await m.createTable(submissions);
+          await customStatement('''
+            INSERT INTO submissions (
+              id, institution_id, exam_id, student_id, graded_by, version_code,
+              qr_payload, read_answers_json, final_score, total_marks,
+              correct_count, wrong_count, blank_count, double_mark_count,
+              requires_review, is_manual_override, local_sheet_image_path,
+              remote_sheet_image_path, device_platform, scanned_at, created_at,
+              updated_at, deleted_at, sync_status, assignment_id,
+              exam_version_id, attempt_number, token_hash
+            )
+            SELECT
+              id, institution_id, exam_id, student_id, graded_by, version_code,
+              qr_payload, read_answers_json, final_score, total_marks,
+              correct_count, wrong_count, blank_count, double_mark_count,
+              requires_review, is_manual_override, local_sheet_image_path,
+              remote_sheet_image_path, device_platform, scanned_at, created_at,
+              updated_at, deleted_at, sync_status, assignment_id,
+              exam_version_id, attempt_number, token_hash
+            FROM submissions_v7_before_attempts
+          ''');
+          await customStatement('DROP TABLE submissions_v7_before_attempts');
         }
         await _createPerformanceIndexes();
       },
@@ -285,19 +347,52 @@ class AppDatabase extends _$AppDatabase {
     return query.watchSingle().map((row) => row.read(countExp) ?? 0);
   }
 
-  /// Reads the incremental pull watermark (`last_pulled_at`) for a synced table.
-  Future<DateTime> getSyncCursor(String tableNameKey) async {
+  /// Reads the exact composite incremental watermark for a synced table.
+  Future<SyncCursorPosition> getSyncCursorPosition(String tableNameKey) async {
     final row = await (select(syncCursors)..where((t) => t.tableNameKey.equals(tableNameKey)))
         .getSingleOrNull();
-    return row?.lastPulledAtUtc ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final timestamp = row?.lastPulledAtIso == null
+        ? (row?.lastPulledAtUtc ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)).toUtc()
+        : DateTime.parse(row!.lastPulledAtIso!).toUtc();
+    return SyncCursorPosition(
+      timestampUtc: timestamp,
+      timestampIso: row?.lastPulledAtIso ?? timestamp.toIso8601String(),
+      lastId: row?.lastPulledId,
+    );
   }
 
-  /// Advances the incremental pull watermark (`last_pulled_at`) for a synced table.
-  Future<void> setSyncCursor(String tableNameKey, DateTime cursorUtc) async {
+  /// Backwards-compatible timestamp accessor used by existing UI/tests.
+  Future<DateTime> getSyncCursor(String tableNameKey) async {
+    return (await getSyncCursorPosition(tableNameKey)).timestampUtc;
+  }
+
+  /// Advances the exact timestamp + stable id keyset after a page is committed locally.
+  Future<void> setSyncCursorPosition({
+    required String tableNameKey,
+    required String timestampIso,
+    required String lastId,
+  }) async {
+    final exactUtc = DateTime.parse(timestampIso).toUtc();
     await into(syncCursors).insertOnConflictUpdate(
       SyncCursorsCompanion.insert(
         tableNameKey: tableNameKey,
-        lastPulledAtUtc: cursorUtc.toUtc(),
+        lastPulledAtUtc: exactUtc,
+        lastPulledAtIso: Value(timestampIso),
+        lastPulledId: Value(lastId),
+      ),
+    );
+  }
+
+  /// Backwards-compatible timestamp setter. A null id uses the timestamp-only
+  /// predicate until the first composite page is committed.
+  Future<void> setSyncCursor(String tableNameKey, DateTime cursorUtc) async {
+    final exact = cursorUtc.toUtc();
+    await into(syncCursors).insertOnConflictUpdate(
+      SyncCursorsCompanion.insert(
+        tableNameKey: tableNameKey,
+        lastPulledAtUtc: exact,
+        lastPulledAtIso: Value(exact.toIso8601String()),
+        lastPulledId: const Value(null),
       ),
     );
   }

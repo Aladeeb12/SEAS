@@ -43,6 +43,13 @@ abstract interface class InstitutionalRepository {
     required String unitLevel,
     int displayOrder = 0,
   });
+
+  /// Imports hierarchical stages/levels/classes/sections atomically.
+  Future<int> importAcademicStructureBatch({
+    required String institutionId,
+    required String academicYearId,
+    required List<AcademicStructureImportDraft> drafts,
+  });
   Future<void> softDeleteAcademicUnit(String unitId);
 
   // Subjects
@@ -55,6 +62,12 @@ abstract interface class InstitutionalRepository {
     required String name,
     String? nameEn,
     bool isActive = true,
+  });
+
+  /// Imports a subject directory atomically and resolves optional stage names.
+  Future<int> importSubjectsBatch({
+    required String institutionId,
+    required List<SubjectImportDraft> drafts,
   });
 
   // Guardians & Multi-Student Links

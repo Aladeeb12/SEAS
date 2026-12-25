@@ -190,12 +190,12 @@ class Submissions extends Table {
   DateTimeColumn get updatedAt => dateTime()();
   DateTimeColumn get deletedAt => dateTime().nullable()();
   TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.pending))();
+  TextColumn get assignmentId => text().nullable()();
+  TextColumn get examVersionId => text().nullable()();
+  IntColumn get attemptNumber => integer().withDefault(const Constant(1))();
+  TextColumn get tokenHash => text().nullable()();
 
   @override
   Set<Column<Object>> get primaryKey => {id};
 
-  @override
-  List<Set<Column<Object>>> get uniqueKeys => [
-        {examId, studentId},
-      ];
 }

@@ -101,6 +101,7 @@ class SupabaseAuthService {
     required String institutionCode,
     required String academicOrSeatingNumber,
     required String activationCode,
+    String guardianPhone = '',
     required String newPassword,
   }) async {
     if (newPassword.length < 8) {
@@ -112,6 +113,7 @@ class SupabaseAuthService {
         'institution_code': institutionCode.trim().toLowerCase(),
         'academic_or_seating_number': academicOrSeatingNumber.trim(),
         'activation_code': activationCode.trim().toUpperCase(),
+        if (guardianPhone.trim().isNotEmpty) 'guardian_phone': guardianPhone.trim(),
         'new_password': newPassword,
       },
       accessToken: SupabaseEnvConfig.publishableKey,
@@ -123,7 +125,7 @@ class SupabaseAuthService {
     required String institutionCode,
     required String institutionType,
     required String adminFullName,
-    required String adminEmail,
+    required String adminIdentifier,
     required String strongPin,
     required StudentRepository studentRepo,
     required UserManagementRepository userRepo,
@@ -143,7 +145,7 @@ class SupabaseAuthService {
     final user = await userRepo.upsertUser(
       institutionId: inst.id,
       fullName: adminFullName.trim(),
-      emailOrUsername: adminEmail.trim(),
+      emailOrUsername: adminIdentifier.trim(),
       role: AppRole.institutionOwner,
       permissions: UserPermissions.fullAdmin,
       newLocalPin: strongPin.trim(),

@@ -2,14 +2,18 @@ name: SEAS OMR CI (Analyze, Test & Windows Desktop)
 
 on:
   push:
-    branches: [ main, develop, 'verify/**', 'feature/**' ]
+    branches: [ main, develop, 'verify/**', 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
       - 'supabase/functions/**'
       - '.github/workflows/ci-quality-and-desktop.yml'
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, 'feature/**' ]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   deno-check-edge-functions:

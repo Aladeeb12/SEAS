@@ -130,6 +130,132 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
   }
 
   @override
+  Future<List<TeacherProfileEntity>> createTeacherProfilesBatch({
+    required String institutionId,
+    required List<TeacherProfileImportDraft> drafts,
+  }) async {
+    if (drafts.isEmpty) return const <TeacherProfileEntity>[];
+
+    final seenEmployeeCodes = <String>{};
+    final seenEmails = <String>{};
+    final seenPhones = <String>{};
+    for (var index = 0; index < drafts.length; index++) {
+      final draft = drafts[index];
+      final rowNumber = draft.sourceRow == 0 ? index + 1 : draft.sourceRow;
+      if (draft.validationError != null) {
+        throw FormatException('صف المعلم $rowNumber: ${draft.validationError}');
+      }
+      if (draft.fullName.trim().length < 2) {
+        throw FormatException('اسم المعلم غير مكتمل في الصف $rowNumber.');
+      }
+      final code = (draft.employeeCode ?? '').trim().toLowerCase();
+      final email = (draft.email ?? '').trim().toLowerCase();
+      final phone = (draft.phone ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+      if (code.isNotEmpty && !seenEmployeeCodes.add(code)) {
+        throw FormatException('الرقم الوظيفي $code مكرر داخل ملف الاستيراد.');
+      }
+      if (email.isNotEmpty && !seenEmails.add(email)) {
+        throw FormatException('البريد $email مكرر داخل ملف الاستيراد.');
+      }
+      if (phone.isNotEmpty && !seenPhones.add(phone)) {
+        throw FormatException('الهاتف $phone مكرر داخل ملف الاستيراد.');
+      }
+    }
+
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      final existing = await (_db.select(_db.teacherProfiles)
+            ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull()))
+          .get();
+      final existingCodes = existing
+          .map((row) => (row.employeeCode ?? '').trim().toLowerCase())
+          .where((value) => value.isNotEmpty)
+          .toSet();
+      final existingEmails = existing
+          .map((row) => (row.email ?? '').trim().toLowerCase())
+          .where((value) => value.isNotEmpty)
+          .toSet();
+      final existingPhones = existing
+          .map((row) => (row.phone ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase())
+          .where((value) => value.isNotEmpty)
+          .toSet();
+
+      // Validate the whole batch against the current institution before inserting anything.
+      for (final draft in drafts) {
+        final code = (draft.employeeCode ?? '').trim().toLowerCase();
+        final email = (draft.email ?? '').trim().toLowerCase();
+        final phone = (draft.phone ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+        if (code.isNotEmpty && existingCodes.contains(code)) {
+          throw FormatException('الرقم الوظيفي $code مسجل مسبقاً لمعلم آخر.');
+        }
+        if (email.isNotEmpty && existingEmails.contains(email)) {
+          throw FormatException('البريد $email مسجل مسبقاً لمعلم آخر.');
+        }
+        if (phone.isNotEmpty && existingPhones.contains(phone)) {
+          throw FormatException('رقم الهاتف $phone مسجل مسبقاً لمعلم آخر.');
+        }
+      }
+
+      final saved = <TeacherProfileEntity>[];
+      for (final draft in drafts) {
+        final id = _uuid.v4();
+        final name = draft.fullName.trim();
+        final code = draft.employeeCode?.trim().isEmpty ?? true ? null : draft.employeeCode!.trim();
+        final specialization = draft.specialization?.trim().isEmpty ?? true
+            ? null : draft.specialization!.trim();
+        final phone = draft.phone?.trim().isEmpty ?? true ? null : draft.phone!.trim();
+        final email = draft.email?.trim().isEmpty ?? true ? null : draft.email!.trim().toLowerCase();
+
+        await _db.into(_db.teacherProfiles).insert(
+          TeacherProfilesCompanion.insert(
+            id: id,
+            institutionId: institutionId,
+            fullName: name,
+            employeeCode: Value(code),
+            specialization: Value(specialization),
+            phone: Value(phone),
+            email: Value(email),
+            createdAt: now,
+            updatedAt: now,
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueOutboxChange(
+          entityType: 'teacher_profiles',
+          entityId: id,
+          operation: 'upsert',
+          supabasePayload: <String, dynamic>{
+            'id': id,
+            'institution_id': institutionId,
+            'full_name': name,
+            'employee_number': code,
+            'specialization': specialization,
+            'phone': phone,
+            'email': email,
+            'employment_status': 'active',
+            'updated_at': now.toIso8601String(),
+          },
+          timestampUtc: now,
+        );
+        saved.add(TeacherProfileEntity(
+          id: id,
+          institutionId: institutionId,
+          employeeCode: code,
+          fullName: name,
+          specialization: specialization,
+          phone: phone,
+          email: email,
+          employmentStatus: 'active',
+        ));
+        if (code != null) existingCodes.add(code.toLowerCase());
+        if (email != null) existingEmails.add(email.toLowerCase());
+        if (phone != null) existingPhones.add(phone.replaceAll(RegExp(r'\s+'), '').toLowerCase());
+      }
+      return saved;
+    });
+  }
+
+  @override
   Future<TeacherProfileEntity> updateTeacherProfile({
     required String institutionId,
     required String teacherProfileId,

@@ -1,14 +1,15 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
+import '../../../auth/domain/entities/auth_session.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../domain/entities/institutional_entities.dart';
 import '../../domain/entities/student_entity.dart';
@@ -19,10 +20,12 @@ import 'student_360_screen.dart';
 /// - Tab 2: Guardians & Multi-Student Links (M:N relationships with per-link result/schedule/announcement permissions)
 class StudentsScreen extends ConsumerStatefulWidget {
   final String institutionId;
+  final AuthSession session;
 
   const StudentsScreen({
     super.key,
     required this.institutionId,
+    required this.session,
   });
 
   @override
@@ -294,7 +297,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
               TextField(
                 controller: phoneCtrl,
                 keyboardType: TextInputType.phone,
-                decoration: InputDecoration(labelText: s.t('رقم الجوال', 'Phone')),
+                decoration: InputDecoration(labelText: s.t('رقم جوال ولي الأمر *', 'Guardian Phone *')),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -309,7 +312,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
           TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
           FilledButton(
             onPressed: () async {
-              if (nameCtrl.text.trim().isEmpty) return;
+              if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(s.t('اسم ولي الأمر ورقم هاتفه مطلوبان.', 'Guardian name and phone are required.'))),
+                );
+                return;
+              }
               await ref.read(institutionalRepositoryProvider).upsertGuardian(
                     id: existing?.id,
                     institutionId: widget.institutionId,
@@ -328,6 +336,95 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     nameCtrl.dispose();
     phoneCtrl.dispose();
     emailCtrl.dispose();
+  }
+
+  Future<void> _issueGuardianActivation({
+    required GuardianEntity guardian,
+    required StudentEntity student,
+  }) async {
+    final s = SeasStrings.of(context);
+    if (!widget.session.hasCloudToken) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.t(
+          'يلزم الاتصال بخادم المدرسة لإصدار رمز التفعيل. يمكنك إعادة المحاولة عند عودة الاتصال.',
+          'Connect to the school server to issue an activation code. Retry when connected.',
+        ))),
+      );
+      return;
+    }
+    if ((guardian.phone ?? '').trim().isEmpty || !guardian.isActive) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.t(
+          'أضف رقم هاتف صحيحاً وفعّل سجل ولي الأمر أولاً.',
+          'Add a valid guardian phone and activate the guardian record first.',
+        ))),
+      );
+      return;
+    }
+    try {
+      final response = await ref.read(omrServerWorkflowClientProvider).invoke(
+        session: widget.session,
+        workflowName: 'guardian-issue-activation-code',
+        payload: <String, dynamic>{'guardian_id': guardian.id, 'student_id': student.id},
+      );
+      final code = (response['activation_code_once'] ?? '').toString();
+      final expiresAt = DateTime.tryParse((response['expires_at'] ?? '').toString())?.toLocal();
+      if (code.isEmpty) throw StateError('لم يُرجع الخادم رمز التفعيل.');
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.t('رمز تفعيل ولي الأمر', 'Guardian Activation Code')),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(s.t(
+                  'سلّم هذا الرمز لولي الأمر. لن يظهر مرة أخرى بعد إغلاق النافذة.',
+                  'Give this code to the guardian. It will not be shown again after closing this dialog.',
+                )),
+                const SizedBox(height: 16),
+                SelectableText(
+                  code,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, letterSpacing: 3),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  expiresAt == null
+                      ? s.t('صالح لمدة 72 ساعة.', 'Valid for 72 hours.')
+                      : s.t('ينتهي في: ${expiresAt.toString()}', 'Expires: ${expiresAt.toString()}'),
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(s.t('تم نسخ الرمز. احفظه قبل إغلاق التنبيه.', 'Code copied. Save it before dismissing the message.'))),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy),
+              label: Text(s.t('نسخ الرمز', 'Copy Code')),
+            ),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.t('تم', 'Done'))),
+          ],
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.t('تعذر إصدار رمز التفعيل. تحقق من اتصالك وصلاحياتك ثم حاول مجدداً.', 'Could not issue the activation code. Check your connection and permissions, then try again.'))),
+      );
+    }
   }
 
   Future<void> _showLinkStudentGuardianDialog({
@@ -454,47 +551,174 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     );
   }
 
-  Future<void> _importCsvRoster() async {
+  Future<void> _saveStudentImportTemplate() async {
+    final s = SeasStrings.of(context);
+    try {
+      final bytes = OfflineXlsxGradebookExporter.buildStudentImportXlsxTemplate();
+      await FilePicker.platform.saveFile(
+        dialogTitle: s.t('حفظ نموذج استيراد الطلاب', 'Save Student Import Template'),
+        fileName: 'seas_students_template.xlsx',
+        bytes: bytes,
+        allowedExtensions: const ['xlsx'],
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تعذر إنشاء النموذج: $e', 'Could not create template: $e'))),
+        );
+      }
+    }
+  }
+
+  Future<void> _importStudentRoster() async {
     final s = SeasStrings.of(context);
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['csv', 'txt'],
+      allowedExtensions: const ['xlsx', 'csv', 'txt'],
       withData: true,
     );
     if (picked == null || picked.files.isEmpty) return;
 
     setState(() => _importing = true);
     try {
-      final pf = picked.files.single;
-      Uint8List? bytes = pf.bytes;
-      if (bytes == null && pf.path != null) {
-        bytes = await File(pf.path!).readAsBytes();
+      final file = picked.files.single;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) {
+        bytes = await File(file.path!).readAsBytes();
       }
-      if (bytes == null) return;
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('ملف الاستيراد فارغ أو تعذر قراءته.');
+      }
 
-      final rows = OfflineXlsxGradebookExporter.parseStudentsCsv(bytes);
-      final repo = ref.read(studentRepositoryProvider);
-      var imported = 0;
-      for (final r in rows) {
-        if (r.academicNumber.isEmpty || r.fullName.isEmpty) continue;
-        await repo.upsertStudent(
-          institutionId: widget.institutionId,
-          academicNumber: r.academicNumber,
-          fullName: r.fullName,
-          classSection: r.classSection,
-          guardianPhone: r.guardianPhone,
-        );
-        imported++;
+      final extension = (file.extension ?? '').toLowerCase();
+      final parsed = extension == 'csv' || extension == 'txt'
+          ? OfflineXlsxGradebookExporter.parseStudentsCsv(bytes)
+          : await OfflineXlsxGradebookExporter.parseStudentsSpreadsheet(bytes);
+      if (parsed.isEmpty) {
+        throw const FormatException('لم نعثر على صفوف طلاب في الملف أو أن عناوين الأعمدة غير صحيحة.');
       }
+
+      final repo = ref.read(studentRepositoryProvider);
+      final existing = await repo.watchStudents(widget.institutionId, includeArchived: true).first;
+      final seen = existing.map((student) => student.academicNumber.trim().toLowerCase()).toSet();
+      final preview = <({ImportedStudentRow row, String? error})>[];
+      final validRows = <ImportedStudentRow>[];
+
+      for (final row in parsed) {
+        String? error = row.validationError;
+        final normalized = row.academicNumber.trim().toLowerCase();
+        if (error == null && normalized.isEmpty) error = 'الرقم الأكاديمي مطلوب';
+        if (error == null && row.fullName.trim().isEmpty) error = 'اسم الطالب مطلوب';
+        if (error == null && seen.contains(normalized)) {
+          error = 'الرقم الأكاديمي مكرر داخل المدرسة أو الملف';
+        }
+        if (error == null) {
+          seen.add(normalized);
+          validRows.add(row);
+        }
+        preview.add((row: row, error: error));
+      }
+
+      if (!mounted) return;
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final tokens = SeasTheme.tokensOf(ctx);
+          return AlertDialog(
+            title: Text(s.t('معاينة استيراد الطلاب', 'Student Import Preview')),
+            content: SizedBox(
+              width: 620,
+              height: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(s.t(
+                    'إجمالي الصفوف: ${preview.length} • صالح: ${validRows.length} • سيُتجاوز: ${preview.length - validRows.length}',
+                    'Rows: ${preview.length} • Valid: ${validRows.length} • Skipped: ${preview.length - validRows.length}',
+                  )),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: preview.length,
+                      itemBuilder: (context, index) {
+                        final item = preview[index];
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            item.error == null ? Icons.check_circle_outline : Icons.error_outline,
+                            color: item.error == null ? tokens.success : tokens.warning,
+                          ),
+                          title: Text(
+                            '${item.row.fullName.isEmpty ? "—" : item.row.fullName} • ${item.row.academicNumber}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(item.error ?? s.t('جاهز للاستيراد', 'Ready to import')),
+                          trailing: Text('#${item.row.sourceRow}'),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    s.t(
+                      'لن يتم حفظ أي صف قبل تأكيدك. الصفوف المكررة أو غير المكتملة ستُتجاوز.',
+                      'Nothing is saved until you confirm. Duplicate or incomplete rows will be skipped.',
+                    ),
+                    style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
+              FilledButton(
+                onPressed: validRows.isEmpty ? null : () => Navigator.of(ctx).pop(true),
+                child: Text(s.t('استيراد ${validRows.length} طالب', 'Import ${validRows.length} Students')),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (approved != true || !mounted) return;
+      final units = await ref.read(institutionalRepositoryProvider)
+          .watchAcademicUnits(widget.institutionId).first;
+      final unitByName = <String, AcademicUnitEntity>{
+        for (final unit in units) unit.name.trim().toLowerCase(): unit,
+      };
+      await repo.upsertStudentsBatch(
+        institutionId: widget.institutionId,
+        students: validRows.map((row) {
+          final section = row.classSection?.trim();
+          final unit = section == null ? null : unitByName[section.toLowerCase()];
+          return StudentImportDraft(
+            academicNumber: row.academicNumber.trim(),
+            fullName: row.fullName.trim(),
+            seatingNumber: row.seatingNumber?.trim(),
+            academicUnitId: unit?.id,
+            classSection: section,
+            guardianPhone: row.guardianPhone?.trim(),
+          );
+        }).toList(growable: false),
+      );
 
       if (mounted) {
+        final skipped = preview.length - validRows.length;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(s.t('تم استيراد $imported طالباً بنجاح ✓', 'Imported $imported students ✓'))),
+          SnackBar(
+            content: Text(s.t(
+              'تم حفظ ${validRows.length} طالب في عملية واحدة. الصفوف المتجاوزة: $skipped ✓',
+              'Saved ${validRows.length} students in one transaction. Skipped rows: $skipped ✓',
+            )),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تعذر استيراد الملف: $e', 'Import failed: $e'))),
+        );
       }
     } finally {
       if (mounted) setState(() => _importing = false);
@@ -624,9 +848,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                     label: Text(s.t('إضافة طالب', 'Add Student')),
                   ),
                   OutlinedButton.icon(
-                    onPressed: _importing ? null : () => unawaited(_importCsvRoster()),
+                    onPressed: _importing ? null : () => unawaited(_importStudentRoster()),
                     icon: const Icon(Icons.upload_file_outlined),
-                    label: Text(_importing ? '...' : s.t('استيراد CSV', 'Import CSV')),
+                    label: Text(_importing ? '...' : s.t('استيراد Excel / CSV', 'Import Excel / CSV')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _importing ? null : () => unawaited(_saveStudentImportTemplate()),
+                    icon: const Icon(Icons.table_view_outlined),
+                    label: Text(s.t('نموذج Excel', 'Excel Template')),
                   ),
                 ],
               ),
@@ -824,14 +1053,23 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       runSpacing: 6,
                       children: [
                         for (final lk in links.where((l) => l.guardianId == g.id))
-                          InputChip(
-                            avatar: const Icon(Icons.school, size: 15),
-                            label: Text(
-                              '${studentById[lk.studentId]?.fullName ?? lk.studentId} (${lk.relationshipType})',
-                            ),
-                            onDeleted: () => unawaited(
-                              ref.read(institutionalRepositoryProvider).removeStudentGuardianLink(lk.id),
-                            ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InputChip(
+                                avatar: const Icon(Icons.school, size: 15),
+                                label: Text('${studentById[lk.studentId]?.fullName ?? lk.studentId} (${lk.relationshipType})'),
+                                onDeleted: () => unawaited(ref.read(institutionalRepositoryProvider).removeStudentGuardianLink(lk.id)),
+                              ),
+                              IconButton(
+                                tooltip: s.t('إصدار رمز تفعيل ولي الأمر لهذا الطالب', 'Issue guardian activation code for this student'),
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.key_outlined, size: 18),
+                                onPressed: lk.canViewResults && studentById[lk.studentId] != null && g.isActive
+                                    ? () => unawaited(_issueGuardianActivation(guardian: g, student: studentById[lk.studentId]!))
+                                    : null,
+                              ),
+                            ],
                           ),
                       ],
                     ),

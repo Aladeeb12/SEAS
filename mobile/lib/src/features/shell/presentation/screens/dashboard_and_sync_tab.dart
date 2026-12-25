@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/config/app_platform.dart';
-import '../../../../core/config/supabase_config.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
@@ -17,7 +16,7 @@ import '../../../auth/domain/entities/auth_session.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../question_bank/domain/entities/question_item_entity.dart';
 
-/// Main Commercial Overview & Cloud SaaS Synchronization Dashboard for **SEAS OMR**.
+/// Main Commercial Overview and Data Synchronization Dashboard for **SEAS OMR**.
 class DashboardAndSyncTab extends ConsumerStatefulWidget {
   final AuthSession session;
   final InstitutionEntity? institution;
@@ -65,45 +64,55 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             gradient: tokens.heroGradient,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(20),
           ),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.start,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 14,
+            runSpacing: 12,
             children: [
-              if (logoBytes != null) ...[
+              if (logoBytes != null)
                 Container(
                   width: 58,
                   height: 58,
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                  child: Image.memory(logoBytes, fit: BoxFit.contain),
-                ),
-                const SizedBox(width: 14),
-              ] else ...[
-                const SeasBrandMark(size: 54, variant: SeasLogoVariant.onDark),
-                const SizedBox(width: 14),
-              ],
-              Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(logoBytes, fit: BoxFit.contain),
+                  ),
+                )
+              else
+                const SeasBrandMark(size: 58, variant: SeasLogoVariant.onDark),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       inst?.name ?? widget.session.institutionName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 19,
-                        fontWeight: FontWeight.bold,
+                        height: 1.25,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     Text(
                       '${widget.session.fullName} • ${s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn}'
                       ' • ${AppPlatform.platformCode.toUpperCase()}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: Colors.white70, fontSize: 12.5),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     Text(
                       s.tagline,
                       style: const TextStyle(
@@ -123,8 +132,8 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                 ),
                 label: Text(
                   widget.session.hasCloudToken
-                      ? s.t('سحابة SEAS متصلة', 'Cloud Connected')
-                      : s.t('وضع محلي مؤقت', 'Local Cache'),
+                      ? s.t('متصل', 'Connected')
+                      : s.t('يعمل دون اتصال', 'Working Offline'),
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -283,7 +292,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         ),
         const SizedBox(height: 16),
 
-        // Cloud SaaS Sync Panel
+        // Connection and Synchronization Panel
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -296,17 +305,13 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        s.t('المزامنة السحابية الآمنة (SEAS OMR Cloud SaaS)', 'SEAS OMR Cloud Sync'),
+                        s.t('حالة الاتصال والمزامنة', 'Connection & Sync Status'),
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  SupabaseEnvConfig.url,
-                  style: TextStyle(fontSize: 11.5, color: tokens.textSecondary, fontFamily: 'Inter'),
-                ),
                 const SizedBox(height: 12),
                 if (widget.session.hasCloudToken) ...[
                   Row(
@@ -327,7 +332,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                         onPressed: () =>
                             unawaited(ref.read(authSessionProvider.notifier).signOutToOffline()),
                         icon: const Icon(Icons.cloud_off_outlined),
-                        label: Text(s.t('فصل السحابة مؤقتاً', 'Disconnect Cloud')),
+                        label: Text(s.t('العمل دون اتصال', 'Continue Offline')),
                       ),
                     ],
                   ),
@@ -369,8 +374,12 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
     required Color color,
     VoidCallback? onTap,
   }) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final cardWidth = screenWidth < 480
+        ? ((screenWidth - 56) / 2).clamp(142.0, 210.0).toDouble()
+        : 210.0;
     return SizedBox(
-      width: 210,
+      width: cardWidth,
       child: Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(14),

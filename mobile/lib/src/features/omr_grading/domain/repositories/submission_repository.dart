@@ -21,6 +21,10 @@ abstract interface class SubmissionRepository {
     required OmrSheetGradingResult gradingResult,
     String? localSheetImagePath,
     String? devicePlatform,
+    String? assignmentId,
+    String? examVersionId,
+    int attemptNumber = 1,
+    String? tokenHash,
   });
 
   /// Applies a teacher's manual override to a flagged question (`BLANK` / `DOUBLE_MARK`),

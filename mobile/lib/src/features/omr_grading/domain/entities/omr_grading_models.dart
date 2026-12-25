@@ -7,6 +7,7 @@ enum OmrAnswerFlag {
   ok('OK'),
   blank('BLANK'),
   doubleMark('DOUBLE_MARK'),
+  weakMark('WEAK_MARK'),
   manualOverride('MANUAL_OVERRIDE');
 
   final String wireValue;
@@ -115,6 +116,29 @@ class OmrQuestionGrade {
       };
 }
 
+
+/// Classifies one OMR answer from measured option fill ratios.
+///
+/// A single option that barely crosses the fill threshold is not treated as
+/// reliable. It is surfaced for human review instead of being graded.
+OmrAnswerFlag classifyOmrFillRatios(
+  Map<String, double> fillRatios, {
+  double fillThreshold = 0.45,
+  double minimumStrongFill = 0.60,
+  double minimumWinnerMargin = 0.15,
+}) {
+  final ranked = fillRatios.values.toList()..sort((a, b) => b.compareTo(a));
+  if (ranked.isEmpty || ranked.first < fillThreshold) return OmrAnswerFlag.blank;
+  final markedCount = ranked.where((ratio) => ratio >= fillThreshold).length;
+  if (markedCount > 1) return OmrAnswerFlag.doubleMark;
+  final strongest = ranked.first;
+  final runnerUp = ranked.length > 1 ? ranked[1] : 0.0;
+  if (strongest < minimumStrongFill || (strongest - runnerUp) < minimumWinnerMargin) {
+    return OmrAnswerFlag.weakMark;
+  }
+  return OmrAnswerFlag.ok;
+}
+
 /// Input payload transferred into the OMR worker Isolate for grading a single sheet image.
 class OmrGradingInput {
   final Uint8List imageBytes;
@@ -123,6 +147,9 @@ class OmrGradingInput {
   final String? qrPayload;
   final String? studentCodeHint;
   final String? versionCodeHint;
+
+  /// Optional institution-provisioned legacy QR HMAC secret. Never hard-code a production secret.
+  final String? qrVerificationSecret;
   final OmrEngineConfig config;
 
   const OmrGradingInput({
@@ -132,6 +159,7 @@ class OmrGradingInput {
     this.qrPayload,
     this.studentCodeHint,
     this.versionCodeHint,
+    this.qrVerificationSecret,
     this.config = const OmrEngineConfig(),
   });
 }
@@ -151,6 +179,7 @@ class OmrSheetGradingResult {
   final int wrongCount;
   final int blankCount;
   final int doubleMarkCount;
+  final int weakMarkCount;
   final bool requiresReview;
   final double processingMs;
   final List<OmrQuestionGrade> questionGrades;
@@ -171,6 +200,7 @@ class OmrSheetGradingResult {
     required this.wrongCount,
     required this.blankCount,
     required this.doubleMarkCount,
+    this.weakMarkCount = 0,
     required this.requiresReview,
     required this.processingMs,
     required this.questionGrades,

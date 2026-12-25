@@ -48,6 +48,7 @@ class SupabaseRestGateway {
     required String institutionId,
     required DateTime sinceUtc,
     required String accessToken,
+    String? afterId,
     int limit = 200,
   }) {
     return _backend.data.pullSince(
@@ -55,7 +56,21 @@ class SupabaseRestGateway {
       institutionId: institutionId,
       sinceUtc: sinceUtc,
       accessToken: accessToken,
+      afterId: afterId,
       limit: limit,
+    );
+  }
+
+  /// Invokes an authenticated Supabase Edge Function via [ServerWorkflowGateway].
+  Future<Map<String, dynamic>> invokeWorkflow({
+    required String workflowName,
+    required Map<String, dynamic> payload,
+    required String accessToken,
+  }) {
+    return _backend.workflows.invokeWorkflow(
+      workflowName: workflowName,
+      payload: payload,
+      accessToken: accessToken,
     );
   }
 

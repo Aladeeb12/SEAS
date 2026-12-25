@@ -83,7 +83,7 @@ void main() {
           institutionCode: 'najah2026',
           institutionType: InstitutionCategory.school.wireValue,
           adminFullName: 'أ. خالد السعيد',
-          adminEmail: 'admin@najah.edu',
+          adminIdentifier: 'admin',
           strongPin: '1234',
           studentRepo: studentRepo,
           userRepo: userRepo,
@@ -96,7 +96,7 @@ void main() {
         institutionCode: 'najah2026',
         institutionType: InstitutionCategory.school.wireValue,
         adminFullName: 'أ. خالد السعيد',
-        adminEmail: 'admin@najah.edu',
+        adminIdentifier: 'admin',
         strongPin: 'Strong#2026',
         studentRepo: studentRepo,
         userRepo: userRepo,
@@ -107,7 +107,7 @@ void main() {
 
       final restored = await authService.loadSavedSession(studentRepo: studentRepo);
       expect(restored, isNotNull);
-      expect(restored!.email, 'admin@najah.edu');
+      expect(restored!.email, 'admin');
 
       await authService.clearSession();
       expect(await authService.loadSavedSession(studentRepo: studentRepo), isNull);

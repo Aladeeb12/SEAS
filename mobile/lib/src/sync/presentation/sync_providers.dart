@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -105,12 +107,14 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     required String institutionCode,
     required String academicOrSeatingNumber,
     required String activationCode,
+    String guardianPhone = '',
     required String newPassword,
   }) async {
     return ref.read(supabaseAuthServiceProvider).activatePortalAccount(
           institutionCode: institutionCode,
           academicOrSeatingNumber: academicOrSeatingNumber,
           activationCode: activationCode,
+          guardianPhone: guardianPhone,
           newPassword: newPassword,
         );
   }
@@ -120,7 +124,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     required String institutionCode,
     required String institutionType,
     required String adminFullName,
-    required String adminEmail,
+    required String adminIdentifier,
     required String strongPin,
   }) async {
     final auth = ref.read(supabaseAuthServiceProvider);
@@ -131,7 +135,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
       institutionCode: institutionCode,
       institutionType: institutionType,
       adminFullName: adminFullName,
-      adminEmail: adminEmail,
+      adminIdentifier: adminIdentifier,
       strongPin: strongPin,
       studentRepo: studentRepo,
       userRepo: userRepo,
@@ -175,48 +179,110 @@ final authSessionProvider = AsyncNotifierProvider<AuthSessionNotifier, AuthSessi
   AuthSessionNotifier.new,
 );
 
-/// Manages on-demand and connectivity-triggered synchronization with Cloud SaaS.
+/// Manages on-demand and automatic connectivity-triggered synchronization with Cloud SaaS.
 class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncRunReport?>> {
   final Ref _ref;
+  final Connectivity _connectivity = Connectivity();
+  late final StreamSubscription<List<ConnectivityResult>> _connectionSubscription;
+  Timer? _reconnectDebounce;
+  Future<SyncRunReport>? _activeSync;
 
-  SyncStatusNotifier(this._ref) : super(const AsyncData(null));
+  SyncStatusNotifier(this._ref) : super(const AsyncData(null)) {
+    _connectionSubscription = _connectivity.onConnectivityChanged.listen((results) {
+      if (results.contains(ConnectivityResult.none)) {
+        _reconnectDebounce?.cancel();
+        _reconnectDebounce = null;
+        return;
+      }
 
-  Future<SyncRunReport> runSyncNow() async {
+      // Debounce network flapping and let the OS finish restoring the transport.
+      _reconnectDebounce?.cancel();
+      _reconnectDebounce = Timer(const Duration(seconds: 2), () {
+        unawaited(_syncAfterReconnect());
+      });
+    });
+  }
+
+  Future<void> _syncAfterReconnect() async {
+    try {
+      final session = await _ref.read(authSessionProvider.future);
+      // Never auto-sync local-only accounts or the read-only Student & Guardian portal.
+      if (session == null || !session.hasCloudToken || session.isStudentOrGuardian) return;
+      await runSyncNow();
+    } catch (_) {
+      // A later connectivity event or an explicit user action can retry.
+    }
+  }
+
+  /// Concurrent manual and automatic triggers share one in-flight sync operation.
+  Future<SyncRunReport> runSyncNow() {
+    final active = _activeSync;
+    if (active != null) return active;
+
+    final future = _executeSync();
+    _activeSync = future;
+    return future.whenComplete(() {
+      if (identical(_activeSync, future)) _activeSync = null;
+    });
+  }
+
+  Future<SyncRunReport> _executeSync() async {
     state = const AsyncLoading();
-    final connectivity = await Connectivity().checkConnectivity();
-    if (connectivity.contains(ConnectivityResult.none)) {
-      final offlineReport = SyncRunReport(
+    try {
+      final connectivity = await _connectivity.checkConnectivity();
+      if (connectivity.contains(ConnectivityResult.none)) {
+        final offlineReport = SyncRunReport(
+          pushedOutboxCount: 0,
+          uploadedMediaCount: 0,
+          pulledRemoteCount: 0,
+          conflictsResolvedCount: 0,
+          failedCount: 0,
+          completedAtUtc: DateTime.now().toUtc(),
+          errorMessage: 'لا يوجد اتصال بالإنترنت حالياً — تم الاحتفاظ بالعمليات محلياً بأمان.',
+        );
+        state = AsyncData(offlineReport);
+        return offlineReport;
+      }
+
+      final session = await _ref.read(authSessionProvider.future);
+      if (session == null || session.isStudentOrGuardian) {
+        final noSessionReport = SyncRunReport(
+          pushedOutboxCount: 0,
+          uploadedMediaCount: 0,
+          pulledRemoteCount: 0,
+          conflictsResolvedCount: 0,
+          failedCount: 0,
+          completedAtUtc: DateTime.now().toUtc(),
+          errorMessage: 'المزامنة متاحة فقط لحسابات الإدارة والكادر التعليمي.',
+        );
+        state = AsyncData(noSessionReport);
+        return noSessionReport;
+      }
+
+      final refreshed = await _ref.read(supabaseAuthServiceProvider).refreshIfNeeded(session);
+      final report = await _ref.read(syncCoordinatorProvider).syncAll(refreshed);
+      state = AsyncData(report);
+      return report;
+    } catch (error) {
+      final failedReport = SyncRunReport(
         pushedOutboxCount: 0,
         uploadedMediaCount: 0,
         pulledRemoteCount: 0,
         conflictsResolvedCount: 0,
-        failedCount: 0,
+        failedCount: 1,
         completedAtUtc: DateTime.now().toUtc(),
-        errorMessage: 'لا يوجد اتصال بالإنترنت حالياً — تم الاحتفاظ بالعمليات محلياً بأمان.',
+        errorMessage: error.toString().replaceFirst('Exception: ', ''),
       );
-      state = AsyncData(offlineReport);
-      return offlineReport;
+      state = AsyncData(failedReport);
+      return failedReport;
     }
+  }
 
-    final session = await _ref.read(authSessionProvider.future);
-    if (session == null || session.isStudentOrGuardian) {
-      final noSessionReport = SyncRunReport(
-        pushedOutboxCount: 0,
-        uploadedMediaCount: 0,
-        pulledRemoteCount: 0,
-        conflictsResolvedCount: 0,
-        failedCount: 0,
-        completedAtUtc: DateTime.now().toUtc(),
-        errorMessage: 'المزامنة متاحة فقط لحسابات الإدارة والكادر التعليمي.',
-      );
-      state = AsyncData(noSessionReport);
-      return noSessionReport;
-    }
-
-    final refreshed = await _ref.read(supabaseAuthServiceProvider).refreshIfNeeded(session);
-    final report = await _ref.read(syncCoordinatorProvider).syncAll(refreshed);
-    state = AsyncData(report);
-    return report;
+  @override
+  void dispose() {
+    _reconnectDebounce?.cancel();
+    unawaited(_connectionSubscription.cancel());
+    super.dispose();
   }
 }
 

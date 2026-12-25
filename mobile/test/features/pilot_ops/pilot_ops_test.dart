@@ -144,6 +144,20 @@ void main() {
         status: 'absent',
         recordedBy: 'teacher-1',
       );
+
+      final beforeApprovalOutbox = await db.select(db.syncOutboxEntries).get();
+      expect(
+        beforeApprovalOutbox.any(
+          (entry) => entry.entityType == 'attendance_sessions' && entry.entityId == sess.id,
+        ),
+        isTrue,
+      );
+      final dailyAttendanceOutbox = beforeApprovalOutbox.where(
+        (entry) => entry.entityType == 'daily_attendance',
+      );
+      expect(dailyAttendanceOutbox, isNotEmpty);
+      expect(dailyAttendanceOutbox.any((entry) => entry.payloadJson.contains('"status":"absent"')), isTrue);
+
       final beforeCount = await pilotRepo.watchNotifications(inst.id, 'teacher-1').first;
       expect(beforeCount, isEmpty);
 
@@ -152,6 +166,24 @@ void main() {
         approvedBy: 'teacher-1',
       );
       expect(sent, equals(1));
+
+      final afterApprovalOutbox = await db.select(db.syncOutboxEntries).get();
+      final approvedAttendanceOutbox = afterApprovalOutbox.where(
+        (entry) => entry.entityType == 'daily_attendance',
+      );
+      expect(
+        approvedAttendanceOutbox.any(
+          (entry) => entry.payloadJson.contains('"approval_status":"approved"'),
+        ),
+        isTrue,
+      );
+      expect(
+        afterApprovalOutbox.any(
+          (entry) => entry.entityType == 'notifications' &&
+              entry.payloadJson.contains('attendance_absent_daily'),
+        ),
+        isTrue,
+      );
 
       // Homework: NEVER auto-assign 0 before explicit grading
       final hw = await pilotRepo.createHomeworkAssignment(
