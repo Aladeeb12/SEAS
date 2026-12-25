@@ -95,6 +95,13 @@ void main() {
       final activeStudents = await studentRepo.watchStudents(institution.id).first;
       expect(activeStudents.singleWhere((row) => row.id == student.id).enrollmentStatus, 'active');
 
+      final secondStudent = await studentRepo.upsertStudent(
+        institutionId: institution.id,
+        academicNumber: 'FEE-002',
+        fullName: 'Student Waiting for Fees',
+      );
+      expect(secondStudent.enrollmentStatus, 'pending_fee');
+
       institution = await studentRepo.upsertInstitution(
         id: institution.id,
         code: institution.code,
@@ -103,6 +110,11 @@ void main() {
         feeAdmissionPolicy: 'allow',
       );
       expect(institution.feesEnabled, isFalse);
+      final afterDisable = await studentRepo.watchStudents(institution.id).first;
+      expect(
+        afterDisable.singleWhere((row) => row.id == secondStudent.id).enrollmentStatus,
+        'active',
+      );
     });
 
     test('Unpaid fee policy blocks attendance until settlement or exemption', () async {
