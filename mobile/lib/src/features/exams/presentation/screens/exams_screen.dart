@@ -688,7 +688,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إصدار أوراق QR الآمنة: ${e.toString().replaceFirst('Bad state: ', '')}')),
+          SnackBar(content: Text('تعذر تجهيز أوراق QR الآمنة. تحقق من اتصالك وصلاحياتك ثم حاول مجدداً.')),
         );
       }
     } finally {
