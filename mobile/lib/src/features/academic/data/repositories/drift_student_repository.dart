@@ -30,8 +30,8 @@ class DriftStudentRepository implements StudentRepository {
     String? contactEmail,
     String? address,
     bool portalEnabled = true,
-    bool feesEnabled = false,
-    String feeAdmissionPolicy = 'allow',
+    bool? feesEnabled,
+    String? feeAdmissionPolicy,
   }) async {
     final now = DateTime.now().toUtc();
     final cleanCode = code.trim().toLowerCase();
@@ -57,9 +57,13 @@ class DriftStudentRepository implements StudentRepository {
       final resolvedAccent = accentColor ?? existing?.accentColor ?? '#20B89A';
       final resolvedLocale = defaultLocale ?? existing?.defaultLocale ?? 'ar';
       final resolvedSubStatus = existing?.subscriptionStatus ?? 'active';
-      if (!const {'allow', 'require_fee_setup', 'block_unpaid_entry'}.contains(feeAdmissionPolicy)) {
-        throw ArgumentError('FEE_ADMISSION_POLICY_INVALID: $feeAdmissionPolicy');
+      final resolvedFeesEnabled = feesEnabled ?? existing?.feesEnabled ?? false;
+      final requestedFeePolicy =
+          feeAdmissionPolicy ?? existing?.feeAdmissionPolicy ?? 'allow';
+      if (!const {'allow', 'require_fee_setup', 'block_unpaid_entry'}.contains(requestedFeePolicy)) {
+        throw ArgumentError('FEE_ADMISSION_POLICY_INVALID: $requestedFeePolicy');
       }
+      final resolvedFeePolicy = resolvedFeesEnabled ? requestedFeePolicy : 'allow';
 
       await _db.into(_db.institutions).insertOnConflictUpdate(
             InstitutionsCompanion.insert(
@@ -78,15 +82,15 @@ class DriftStudentRepository implements StudentRepository {
               contactEmail: Value(resolvedEmail),
               address: Value(resolvedAddress),
               portalEnabled: Value(portalEnabled),
-              feesEnabled: Value(feesEnabled),
-              feeAdmissionPolicy: Value(feesEnabled ? feeAdmissionPolicy : 'allow'),
+              feesEnabled: Value(resolvedFeesEnabled),
+              feeAdmissionPolicy: Value(resolvedFeePolicy),
               createdAt: createdAt,
               updatedAt: now,
               syncStatus: const Value(SyncStateValues.pending),
             ),
           );
 
-      if (!feesEnabled || feeAdmissionPolicy == 'allow') {
+      if (!resolvedFeesEnabled || resolvedFeePolicy == 'allow') {
         final feePendingStudents = await (_db.select(_db.students)
               ..where(
                 (t) =>
@@ -134,8 +138,8 @@ class DriftStudentRepository implements StudentRepository {
         contactEmail: resolvedEmail,
         address: resolvedAddress,
         portalEnabled: portalEnabled,
-        feesEnabled: feesEnabled,
-        feeAdmissionPolicy: feesEnabled ? feeAdmissionPolicy : 'allow',
+        feesEnabled: resolvedFeesEnabled,
+        feeAdmissionPolicy: resolvedFeePolicy,
         createdAtUtc: createdAt.toUtc(),
         updatedAtUtc: now,
         syncStatus: SyncStateValues.pending,
