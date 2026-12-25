@@ -160,6 +160,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Validate Android Release signing bootstrap PowerShell syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "mobile/scripts/bootstrap_android_release_signing.ps1",
+            [ref]$tokens,
+            [ref]$parseErrors
+          ) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Error $_.Message }
+            throw "Android release signing bootstrap script has PowerShell syntax errors."
+          }
+
       - name: Setup Flutter (Stable)
         uses: subosito/flutter-action@v2
         with:
