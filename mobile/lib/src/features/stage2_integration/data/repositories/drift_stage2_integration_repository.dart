@@ -398,10 +398,10 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         );
       }
 
-      if (profile.userId == userId) {
-        return _mapTeacher(profile);
-      }
-
+      // Do not return early when the same account is already linked.
+      // Older offline clients may have persisted profile.user_id before
+      // updating assignment/timetable teacher_id values. Replaying this
+      // operation repairs those relationships idempotently.
       await (_db.update(_db.teacherProfiles)..where((t) => t.id.equals(teacherProfileId))).write(
         TeacherProfilesCompanion(
           userId: Value(userId),

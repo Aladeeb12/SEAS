@@ -212,6 +212,59 @@ void main() {
         ),
         throwsA(isA<StateError>()),
       );
+
+      // Repair a partially linked profile left by an older offline client:
+      // profile.user_id was saved, but assignments still carry the profile ID.
+      final legacyProfile = await s2Repo.createTeacherProfile(
+        institutionId: 'inst-s3',
+        fullName: 'أ. ربط من إصدار سابق',
+        employeeCode: 'LINK-003',
+      );
+      final legacyAssignment = await instRepo.upsertTeacherAssignment(
+        institutionId: 'inst-s3',
+        teacherId: legacyProfile.id,
+        subjectId: subject.id,
+        academicUnitId: unit.id,
+        academicYearId: year.id,
+      );
+      final legacySlot = await pilotRepo.upsertTimetableSlot(
+        institutionId: 'inst-s3',
+        academicYearId: year.id,
+        academicUnitId: unit.id,
+        subjectId: subject.id,
+        teacherId: legacyProfile.id,
+        dayOfWeek: 2,
+        periodNumber: 2,
+        startTime: '09:00',
+        endTime: '09:45',
+      );
+      final legacyUser = await userRepo.upsertUser(
+        institutionId: 'inst-s3',
+        fullName: 'حساب المعلم القديم',
+        emailOrUsername: 'legacy.teacher@seas.example',
+        role: AppRole.teacher,
+        newLocalPin: 'Legacy#2026',
+      );
+      await (db.update(db.teacherProfiles)
+            ..where((row) => row.id.equals(legacyProfile.id)))
+          .write(TeacherProfilesCompanion(userId: Value(legacyUser.id)));
+
+      final repaired = await s2Repo.linkTeacherProfileToUser(
+        institutionId: 'inst-s3',
+        teacherProfileId: legacyProfile.id,
+        userId: legacyUser.id,
+      );
+      expect(repaired.userId, legacyUser.id);
+
+      final repairedAssignment = await (db.select(db.teacherAssignments)
+            ..where((row) => row.id.equals(legacyAssignment.id)))
+          .getSingle();
+      expect(repairedAssignment.teacherId, legacyUser.id);
+
+      final repairedSlot = await (db.select(db.timetableSlots)
+            ..where((row) => row.id.equals(legacySlot.id)))
+          .getSingle();
+      expect(repairedSlot.teacherId, legacyUser.id);
     });
 
     test('Teacher created without account, prevents duplicates, supports pause/activate & eligible slot filtering', () async {
