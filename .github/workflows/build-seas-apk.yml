@@ -171,7 +171,7 @@ jobs:
           profile: pixel_2
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
           script: |
-            bash mobile/scripts/android_upgrade_smoke.sh \
+            bash mobile/scripts/android_release_upgrade_smoke.sh \
               mobile/build/app/outputs/flutter-apk/seas-release-baseline.apk \
               mobile/build/app/outputs/flutter-apk/seas-mobile-release.apk \
               ${{ steps.signed_release.outputs.candidate_code }}
