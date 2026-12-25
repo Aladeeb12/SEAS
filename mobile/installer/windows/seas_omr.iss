@@ -5,10 +5,10 @@
 #endif
 
 [Setup]
-; Stable product identity for every installer produced from this file.
-; Older installers were not present in the repository, so their external AppId
-; cannot be inferred or safely matched here.
-AppId={{7E8D4B71-3FD4-4B97-84C4-9C5E3422F114}
+; Preserve the legacy Inno Setup identity. Older installers that omitted AppId
+; inherit AppName as their AppId; AppName has remained "SEAS OMR". A new GUID
+; here would create a second uninstall identity instead of upgrading that install.
+AppId=SEAS OMR
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
