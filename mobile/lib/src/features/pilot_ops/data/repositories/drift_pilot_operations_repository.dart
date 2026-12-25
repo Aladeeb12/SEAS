@@ -1132,6 +1132,9 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String? exemptionReason,
     required String actorUserId,
   }) async {
+    if (addChargeAmount < 0 || addDiscountAmount < 0) {
+      throw ArgumentError('مبلغ الرسوم والخصم لا يمكن أن يكون سالباً.');
+    }
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
       final existing = await (_db.select(_db.studentFeeAccounts)
@@ -1144,12 +1147,275 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           .getSingleOrNull();
 
       final acctId = existing?.id ?? _uuid.v4();
-      final totalCharged = (existing?.totalCharged ?? 0.0) + addChargeAmount;
-      final totalDiscounts = (existing?.totalDiscounts ?? 0.0) + addDiscountAmount;
+      final ledgerRows = await (_db.select(_db.studentFeeCharges)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.studentId.equals(studentId) &
+                  t.academicYearId.equals(academicYearId) &
+                  t.deletedAt.isNull(),
+            )
+            ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+          .get();
+
+      final ledgerCharged = ledgerRows.fold<double>(0, (sum, row) => sum + row.amount);
+      final ledgerDiscounts =
+          ledgerRows.fold<double>(0, (sum, row) => sum + row.discountAmount);
+      final priorCharged = existing?.totalCharged ?? 0.0;
+      final priorDiscounts = existing?.totalDiscounts ?? 0.0;
+      final legacyCharge = priorCharged - ledgerCharged;
+      final legacyDiscount = priorDiscounts - ledgerDiscounts;
+
+      // A lower aggregate than its immutable child ledger indicates stale or
+      // corrupted local data. Do not silently rewrite financial history.
+      if (legacyCharge < -0.005 || legacyDiscount < -0.005) {
+        throw StateError(
+          'FEE_LEDGER_MISMATCH: إجمالي الحساب أقل من سجلات الرسوم التفصيلية. '
+          'تم إيقاف التعديل لحماية السجل المالي.',
+        );
+      }
+      if (addDiscountAmount > (priorCharged + addChargeAmount - priorDiscounts) + 0.005) {
+        throw ArgumentError('لا يمكن أن يتجاوز الخصم إجمالي الرسوم المتبقية.');
+      }
+
+      String? categoryId;
+      final needsCategory = legacyCharge > 0.005 ||
+          addChargeAmount > 0 ||
+          ledgerRows.any((row) => row.categoryId == null);
+      if (needsCategory) {
+        final categories = await (_db.select(_db.feeCategories)
+              ..where(
+                (t) => t.institutionId.equals(institutionId) &
+                    t.isActive.equals(true) &
+                    t.deletedAt.isNull(),
+              )
+              ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+            .get();
+
+        if (categories.isNotEmpty) {
+          categoryId = categories.first.id;
+        } else {
+          // Existing accounts created before detailed per-student ledgering may
+          // not have any category. Create a reusable, tenant-scoped fallback.
+          final fallback = await (_db.select(_db.feeCategories)
+                ..where(
+                  (t) => t.institutionId.equals(institutionId) &
+                      t.name.equals('رسوم فردية') &
+                      t.deletedAt.isNull(),
+                ))
+              .getSingleOrNull();
+          if (fallback != null) {
+            categoryId = fallback.id;
+          } else {
+            final fallbackId = _uuid.v4();
+            await _db.into(_db.feeCategories).insert(
+                  FeeCategoriesCompanion.insert(
+                    id: fallbackId,
+                    institutionId: institutionId,
+                    name: 'رسوم فردية',
+                    defaultAmount: const Value(0),
+                    currencyCode: Value(currencyCode),
+                    isActive: const Value(true),
+                    createdAt: now,
+                    updatedAt: now,
+                    syncStatus: const Value(SyncStateValues.pending),
+                  ),
+                );
+            categoryId = fallbackId;
+            await _db.enqueueOutboxChange(
+              entityType: 'fee_categories',
+              entityId: fallbackId,
+              operation: 'upsert',
+              timestampUtc: now,
+              supabasePayload: <String, dynamic>{
+                'id': fallbackId,
+                'institution_id': institutionId,
+                'code': 'CAT-${fallbackId.substring(0, 6).toUpperCase()}',
+                'name_ar': 'رسوم فردية',
+                'name_en': 'Individual Fees',
+                'default_amount': 0,
+                'currency_code': currencyCode,
+                'is_active': true,
+                'updated_at': now.toIso8601String(),
+              },
+            );
+          }
+        }
+      }
+
+      // Reconcile pre-existing aggregate-only balances into a real charge row.
+      // This is additive and never changes the historical account total.
+      if (legacyCharge > 0.005) {
+        final resolvedCategory = categoryId;
+        if (resolvedCategory == null) {
+          throw StateError('FEE_CATEGORY_REQUIRED: تعذر إنشاء تصنيف للرسوم السابقة.');
+        }
+        final legacyChargeId = _uuid.v4();
+        final legacyKey = 'legacy:$institutionId:$acctId:$legacyChargeId';
+        await _db.into(_db.studentFeeCharges).insert(
+              StudentFeeChargesCompanion.insert(
+                id: legacyChargeId,
+                institutionId: institutionId,
+                studentId: studentId,
+                academicYearId: academicYearId,
+                categoryId: Value(resolvedCategory),
+                amount: legacyCharge,
+                discountAmount: const Value(0),
+                notes: const Value('ترحيل إجمالي رسوم سابق إلى سجل تفصيلي'),
+                idempotencyKey: legacyKey,
+                targetScope: const Value('student'),
+                createdBy: Value(actorUserId),
+                createdAt: now,
+                updatedAt: now,
+                syncStatus: const Value(SyncStateValues.pending),
+              ),
+            );
+        await _db.enqueueOutboxChange(
+          entityType: 'student_fee_charges',
+          entityId: legacyChargeId,
+          operation: 'upsert',
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': legacyChargeId,
+            'institution_id': institutionId,
+            'account_id': acctId,
+            'student_id': studentId,
+            'fee_category_id': resolvedCategory,
+            'description': 'ترحيل إجمالي رسوم سابق إلى سجل تفصيلي',
+            'gross_amount': legacyCharge,
+            'discount_amount': 0,
+            'due_date': null,
+            'idempotency_key': legacyKey,
+            'target_scope': 'student',
+            'target_academic_unit_id': null,
+            'created_by': actorUserId,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+      }
+
+      if (addChargeAmount > 0) {
+        final resolvedCategory = categoryId;
+        if (resolvedCategory == null) {
+          throw StateError('FEE_CATEGORY_REQUIRED: أنشئ تصنيف رسوم قبل إضافة مبلغ فردي.');
+        }
+        final chargeId = _uuid.v4();
+        final idempotencyKey = 'manual:$institutionId:$acctId:$chargeId';
+        await _db.into(_db.studentFeeCharges).insert(
+              StudentFeeChargesCompanion.insert(
+                id: chargeId,
+                institutionId: institutionId,
+                studentId: studentId,
+                academicYearId: academicYearId,
+                categoryId: Value(resolvedCategory),
+                amount: addChargeAmount,
+                discountAmount: const Value(0),
+                notes: const Value('رسوم فردية'),
+                idempotencyKey: idempotencyKey,
+                targetScope: const Value('student'),
+                createdBy: Value(actorUserId),
+                createdAt: now,
+                updatedAt: now,
+                syncStatus: const Value(SyncStateValues.pending),
+              ),
+            );
+        await _db.enqueueOutboxChange(
+          entityType: 'student_fee_charges',
+          entityId: chargeId,
+          operation: 'upsert',
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': chargeId,
+            'institution_id': institutionId,
+            'account_id': acctId,
+            'student_id': studentId,
+            'fee_category_id': resolvedCategory,
+            'description': 'رسوم فردية',
+            'gross_amount': addChargeAmount,
+            'discount_amount': 0,
+            'due_date': null,
+            'idempotency_key': idempotencyKey,
+            'target_scope': 'student',
+            'target_academic_unit_id': null,
+            'created_by': actorUserId,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+      }
+
+      // Allocate any old aggregate-only discount and the new discount across
+      // individual charges, oldest first. PostgreSQL then recalculates exactly
+      // the same total from those rows after sync.
+      var discountToApply = (legacyDiscount > 0 ? legacyDiscount : 0.0) + addDiscountAmount;
+      final currentCharges = await (_db.select(_db.studentFeeCharges)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.studentId.equals(studentId) &
+                  t.academicYearId.equals(academicYearId) &
+                  t.deletedAt.isNull(),
+            )
+            ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+          .get();
+
+      for (final charge in currentCharges) {
+        final available = (charge.amount - charge.discountAmount).clamp(0.0, double.infinity);
+        final discountPart = available < discountToApply ? available : discountToApply;
+        final resolvedCategory = charge.categoryId ?? categoryId;
+        final needsUpdate = discountPart > 0.000001 || charge.categoryId == null;
+        if (!needsUpdate) continue;
+        if (resolvedCategory == null) {
+          throw StateError('FEE_CATEGORY_REQUIRED: لا يمكن مزامنة رسوم بلا تصنيف.');
+        }
+
+        final nextDiscount = charge.discountAmount + discountPart;
+        await (_db.update(_db.studentFeeCharges)..where((t) => t.id.equals(charge.id))).write(
+          StudentFeeChargesCompanion(
+            categoryId: Value(resolvedCategory),
+            discountAmount: Value(nextDiscount),
+            updatedAt: Value(now),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueOutboxChange(
+          entityType: 'student_fee_charges',
+          entityId: charge.id,
+          operation: 'upsert',
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': charge.id,
+            'institution_id': institutionId,
+            'account_id': acctId,
+            'student_id': studentId,
+            'fee_category_id': resolvedCategory,
+            'description': charge.notes ?? 'رسوم دراسية',
+            'gross_amount': charge.amount,
+            'discount_amount': nextDiscount,
+            'due_date': charge.dueDateIso,
+            'idempotency_key': charge.idempotencyKey,
+            'target_scope': charge.targetScope,
+            'target_academic_unit_id': charge.targetAcademicUnitId,
+            'created_by': charge.createdBy ?? actorUserId,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+        discountToApply -= discountPart;
+      }
+
+      if (discountToApply > 0.005) {
+        throw ArgumentError('الخصم المطلوب أكبر من الرسوم غير المخفّضة.');
+      }
+
+      final totalCharged = priorCharged + addChargeAmount;
+      final totalDiscounts = priorDiscounts + addDiscountAmount;
       final totalPaid = existing?.totalPaid ?? 0.0;
       final exempted = isExempted ?? existing?.isExempted ?? false;
-      final balance = (totalCharged - totalDiscounts) - totalPaid;
+      if (exempted && (exemptionReason == null || exemptionReason.trim().isEmpty)) {
+        throw ArgumentError('سبب الإعفاء مطلوب عند إعفاء الطالب من الرسوم.');
+      }
+      final balance = (totalCharged - totalDiscounts - totalPaid).clamp(0.0, double.infinity);
       final status = exempted ? 'exempted' : (balance <= 0 ? 'clear' : 'partial');
+      final finalExemptionReason = exemptionReason ?? existing?.exemptionReason;
 
       await _db.into(_db.studentFeeAccounts).insertOnConflictUpdate(
             StudentFeeAccountsCompanion.insert(
@@ -1164,9 +1430,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               balanceDue: Value(balance),
               accountStatus: Value(status),
               isExempted: Value(exempted),
-              exemptionReason: Value(exemptionReason ?? existing?.exemptionReason),
+              exemptionReason: Value(finalExemptionReason),
               createdAt: existing?.createdAt ?? now,
               updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
             ),
           );
 
@@ -1188,6 +1455,45 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         );
       }
 
+      await _db.enqueueOutboxChange(
+        entityType: 'student_fee_accounts',
+        entityId: acctId,
+        operation: 'upsert',
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': acctId,
+          'institution_id': institutionId,
+          'student_id': studentId,
+          'academic_year_id': academicYearId,
+          'currency_code': currencyCode,
+          'total_charged': totalCharged,
+          'total_discounts': totalDiscounts,
+          'total_paid': totalPaid,
+          'balance_due': balance,
+          'account_status': status,
+          'is_exempted': exempted,
+          'exemption_reason': finalExemptionReason,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorUserId: actorUserId,
+        actorRole: 'accountant',
+        action: 'STUDENT_FEE_ACCOUNT_ADJUSTED',
+        entityType: 'student_fee_accounts',
+        entityId: acctId,
+        metadata: <String, dynamic>{
+          'added_charge': addChargeAmount,
+          'added_discount': addDiscountAmount,
+          'total_charged': totalCharged,
+          'total_discounts': totalDiscounts,
+          'balance_due': balance,
+          'is_exempted': exempted,
+        },
+      );
+
       return StudentFeeAccountEntity(
         id: acctId,
         institutionId: institutionId,
@@ -1200,7 +1506,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         balanceDue: balance,
         accountStatus: status,
         isExempted: exempted,
-        exemptionReason: exemptionReason ?? existing?.exemptionReason,
+        exemptionReason: finalExemptionReason,
       );
     });
   }
