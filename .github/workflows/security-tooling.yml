@@ -1,0 +1,141 @@
+name: Supply Chain and Workflow Security
+
+on:
+  push:
+    branches: [main, develop, 'feature/**', 'fix/**']
+  pull_request:
+    branches: [main, develop, 'feature/**', 'fix/**']
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: supply-chain-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  actionlint:
+    name: Lint GitHub Actions workflows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -color -verbose
+
+  zizmor:
+    name: Audit GitHub Actions security
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor auditor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          collect: workflows
+          strict-collection: true
+          online-audits: true
+          persona: auditor
+          version: v1.33.1
+          advanced-security: false
+          annotations: true
+
+  trivy-filesystem:
+    name: Trivy filesystem, dependency, secret and misconfiguration scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan repository files and dependency manifests
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+          format: sarif
+          output: trivy-filesystem.sarif
+          skip-dirs: .git,mobile/build,mobile/.dart_tool,frontend/node_modules,backend/.venv
+
+      - name: Upload Trivy filesystem SARIF
+        if: ${{ always() && hashFiles('trivy-filesystem.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-filesystem.sarif
+          category: trivy-filesystem
+
+  trivy-container-image:
+    name: Trivy self-hosted container image scan (when Dockerfile exists)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect a Docker build definition
+        id: dockerfile
+        shell: bash
+        run: |
+          file="$(find . -type f \( -iname Dockerfile -o -iname dockerfile \) -not -path './.git/*' -print -quit)"
+          if [[ -z "$file" ]]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Dockerfile is present. Filesystem and Trivy config scanning still run; image scanning is not applicable yet."
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "path=$file" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build self-hosted image for scanning
+        if: steps.dockerfile.outputs.found == 'true'
+        env:
+          DOCKERFILE_PATH: ${{ steps.dockerfile.outputs.path }}
+          IMAGE_TAG: seas-self-hosted-ci:${{ github.sha }}
+        run: docker build --file "$DOCKERFILE_PATH" --tag "$IMAGE_TAG" .
+
+      - name: Scan self-hosted image
+        if: steps.dockerfile.outputs.found == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          scan-ref: seas-self-hosted-ci:${{ github.sha }}
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+          format: sarif
+          output: trivy-container.sarif
+
+      - name: Upload Trivy container SARIF
+        if: ${{ always() && steps.dockerfile.outputs.found == 'true' && hashFiles('trivy-container.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-container.sarif
+          category: trivy-container

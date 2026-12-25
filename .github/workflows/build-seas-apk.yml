@@ -1,5 +1,7 @@
 name: Build SEAS Android APK
 
+permissions: {}
+
 on:
   push:
     branches: [ main, develop, 'feature/**', 'fix/**' ]
@@ -17,7 +19,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-android:
@@ -27,16 +29,18 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Flutter (Stable)
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: 'stable'
           cache: true
@@ -86,7 +90,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
 
       - name: Install over previous version and verify local database/outbox data
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           # GitHub Linux runners lack KVM; Android Emulator requires explicit
           # TCG CPU mode when the action starts it with -accel off.
@@ -98,12 +102,18 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
           emulator-boot-timeout: 900
           script: |
+            # First boot the real app on-device and verify a real Drift database
+            # is created with the expected schema and login screen.
+            (cd mobile && flutter test integration_test/app_startup_test.dart -d emulator-5554 --reporter expanded)
+            # Clear only this disposable CI emulator between separate smoke suites.
+            # The installer-upgrade script itself performs NO uninstall between v1 and v2.
+            adb uninstall edu.seas.seas_mobile >/dev/null 2>&1 || true
             bash mobile/scripts/android_upgrade_smoke.sh \
               mobile/build/app/outputs/flutter-apk/seas-upgrade-baseline-debug.apk \
               mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk 2
 
       - name: Upload Android update-validation APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: seas-android-debug-update-validation-only
           path: mobile/build/app/outputs/flutter-apk/seas-upgrade-candidate-debug.apk
@@ -173,7 +183,7 @@ jobs:
 
       - name: Install signed Release 4.1.0 then update to 4.1.1 in place
         if: steps.signed_release.outputs.release_available == 'true'
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
@@ -191,7 +201,7 @@ jobs:
 
       - name: Upload official signed Android Release baseline 4.1.0
         if: steps.signed_release.outputs.release_available == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: seas-mobile-release-official-4.1.0
           path: mobile/build/app/outputs/flutter-apk/seas-mobile-release-baseline-4.1.0.apk
