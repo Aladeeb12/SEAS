@@ -131,6 +131,21 @@ begin
             (v_stu3_uid, v_inst_a, 'Student 3', 's3@test.seas', 'student', '{}'::jsonb),
             (v_guard_uid, v_inst_a, 'Guardian 1', 'g1@test.seas', 'guardian', '{}'::jsonb);
 
+        -- Direct SQL test fixtures are created after the one-time users backfill
+        -- migration, so seed their canonical scoped roles explicitly.
+        insert into public.user_roles (user_id, role_code, role_scope, institution_id, is_active)
+        values
+            (v_admin_a, 'institution_admin', 'institution', v_inst_a, true),
+            (v_admin_b, 'institution_admin', 'institution', v_inst_b, true),
+            (v_teacher_1, 'teacher', 'institution', v_inst_a, true),
+            (v_teacher_2, 'teacher', 'institution', v_inst_a, true),
+            (v_officer_a, 'omr_operator', 'institution', v_inst_a, true),
+            (v_stu1_uid, 'student', 'institution', v_inst_a, true),
+            (v_stu2_uid, 'student', 'institution', v_inst_a, true),
+            (v_stu3_uid, 'student', 'institution', v_inst_a, true),
+            (v_guard_uid, 'guardian', 'institution', v_inst_a, true)
+        on conflict do nothing;
+
         -- Seed Academic Structure
         insert into public.academic_years (id, institution_id, name, start_date, end_date, is_current)
         values (v_year_a, v_inst_a, '2026-2027', '2026-09-01', '2027-06-30', true),
