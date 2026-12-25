@@ -109,6 +109,35 @@ void main() {
       expect(restored, isNotNull);
       expect(restored!.email, 'admin');
 
+      final platformSession = AuthSession(
+        userId: 'platform-admin-1',
+        userScope: 'platform',
+        institutionId: '',
+        institutionCode: '',
+        institutionName: 'SEAS Platform',
+        fullName: 'Platform Super Admin',
+        email: 'platform@seas.example',
+        role: AppRole.platformSuperAdmin.wireValue,
+      );
+      expect(platformSession.isPlatformScope, isTrue);
+      expect(platformSession.isPlatformAdmin, isTrue);
+      expect(platformSession.isInstitutionAdmin, isFalse);
+      expect(platformSession.isAdmin, isFalse);
+
+      final institutionSession = AuthSession(
+        userId: 'institution-owner-1',
+        userScope: 'institution',
+        institutionId: 'inst-owner',
+        institutionCode: 'owner',
+        institutionName: 'Institution Owner',
+        fullName: 'Institution Owner',
+        email: 'owner@school.example',
+        role: AppRole.institutionOwner.wireValue,
+      );
+      expect(institutionSession.isInstitutionAdmin, isTrue);
+      expect(institutionSession.isAdmin, isTrue);
+      expect(institutionSession.isPlatformAdmin, isFalse);
+
       await authService.clearSession();
       expect(await authService.loadSavedSession(studentRepo: studentRepo), isNull);
     });

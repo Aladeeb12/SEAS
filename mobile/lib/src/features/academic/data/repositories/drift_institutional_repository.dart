@@ -776,12 +776,29 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
         updatedAtUtc: now,
       );
 
+      // Resolve local teacher profile IDs to the correct cloud relationship.
+      // A profile without a login account is stored as teacher_profile_id with
+      // teacher_id = NULL; once linked, teacher_id contains the real users.id.
+      final teacherProfile = await (_db.select(_db.teacherProfiles)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.deletedAt.isNull() &
+                  (t.id.equals(teacherId) | t.userId.equals(teacherId)),
+            ))
+          .getSingleOrNull();
+
+      final payload = entity.toSupabaseJson()
+        ..['teacher_id'] = teacherProfile == null ? teacherId : teacherProfile.userId
+        ..['teacher_profile_id'] = teacherProfile?.id
+        ..['assignment_status'] = isActive ? 'active' : 'ended';
+
       await _db.enqueueOutboxChange(
         entityType: 'teacher_assignments',
         entityId: assignId,
         operation: 'UPSERT',
         timestampUtc: now,
-        supabasePayload: entity.toSupabaseJson(),
+        supabasePayload: payload,
       );
 
       await _db.appendAuditLog(

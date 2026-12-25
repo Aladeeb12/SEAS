@@ -108,13 +108,20 @@ class AuthSession {
       );
 
   bool get isPlatformAdmin =>
-      activeRoles.contains('platform_super_admin') || appRole.isPlatformAdmin;
+      userScope == 'platform' &&
+      (activeRoles.contains('platform_super_admin') || appRole.isPlatformAdmin);
 
-  bool get isAdmin =>
-      isPlatformAdmin ||
-      activeRoles.contains('institution_owner') ||
-      activeRoles.contains('institution_admin') ||
-      appRole.isAdmin;
+  /// Institutional administration is deliberately distinct from platform
+  /// administration. Platform staff must never enter institution operations
+  /// merely because their role is an administrative role at platform scope.
+  bool get isInstitutionAdmin =>
+      userScope == 'institution' &&
+      (activeRoles.contains('institution_owner') ||
+          activeRoles.contains('institution_admin') ||
+          appRole.isInstitutionAdmin);
+
+  /// Compatibility alias for screens that mean institution administration.
+  bool get isAdmin => isInstitutionAdmin;
 
   bool hasRole(String roleCode) => activeRoles.contains(roleCode) || role == roleCode;
 

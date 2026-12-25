@@ -58,7 +58,12 @@ class _Teacher360ScreenState extends ConsumerState<Teacher360Screen>
     final messenger = ScaffoldMessenger.of(context);
     final users = await ref.read(userManagementRepositoryProvider).watchUsers(widget.institutionId).first;
     final candidates = users
-        .where((u) => u.isActive && !u.role.isStudentOrGuardian)
+        .where(
+          (u) =>
+              u.isActive &&
+              u.institutionId == widget.institutionId &&
+              u.role.wireValue == 'teacher',
+        )
         .toList();
     if (!mounted) return;
     if (candidates.isEmpty) {

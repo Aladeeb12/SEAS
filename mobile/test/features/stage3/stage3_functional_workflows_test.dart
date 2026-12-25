@@ -7,7 +7,9 @@ import 'package:http/testing.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/auth/data/repositories/drift_user_management_repository.dart';
 import 'package:seas_mobile/src/features/auth/domain/entities/auth_session.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/rbac_permissions.dart';
 import 'package:seas_mobile/src/features/exams/data/repositories/drift_exam_repository.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/repositories/drift_submission_repository.dart';
 import 'package:seas_mobile/src/features/omr_grading/domain/entities/omr_grading_models.dart';
@@ -22,6 +24,7 @@ void main() {
   late DriftStage2IntegrationRepository s2Repo;
   late DriftInstitutionalRepository instRepo;
   late DriftStudentRepository studentRepo;
+  late DriftUserManagementRepository userRepo;
   late DriftPilotOperationsRepository pilotRepo;
   late DriftExamRepository examRepo;
   late DriftSubmissionRepository subRepo;
@@ -31,6 +34,7 @@ void main() {
     s2Repo = DriftStage2IntegrationRepository(db);
     instRepo = DriftInstitutionalRepository(db);
     studentRepo = DriftStudentRepository(db);
+    userRepo = DriftUserManagementRepository(db);
     pilotRepo = DriftPilotOperationsRepository(db);
     examRepo = DriftExamRepository(db);
     subRepo = DriftSubmissionRepository(db);
@@ -49,6 +53,167 @@ void main() {
   });
 
   group('Stage 3 — Teachers, Assignments & Timetable Eligibility', () {
+    test('teacher linking validates tenant and role, repairs assignment/timetable relationships, and is idempotent', () async {
+      final year = await instRepo.upsertAcademicYear(
+        institutionId: 'inst-s3',
+        name: '2026-2027',
+        startDateIso: '2026-09-01',
+        endDateIso: '2027-06-30',
+        isCurrent: true,
+      );
+      final subject = await instRepo.upsertSubject(
+        institutionId: 'inst-s3',
+        code: 'LINK-MATH',
+        name: 'الرياضيات',
+      );
+      final unit = await instRepo.upsertAcademicUnit(
+        institutionId: 'inst-s3',
+        academicYearId: year.id,
+        name: 'الصف الأول - أ',
+        unitLevel: 'section',
+      );
+      final profile = await s2Repo.createTeacherProfile(
+        institutionId: 'inst-s3',
+        fullName: 'أ. معلم الربط',
+        employeeCode: 'LINK-001',
+      );
+
+      final assignment = await instRepo.upsertTeacherAssignment(
+        institutionId: 'inst-s3',
+        teacherId: profile.id,
+        subjectId: subject.id,
+        academicUnitId: unit.id,
+        academicYearId: year.id,
+      );
+      var assignmentOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((t) =>
+                t.entityType.equals('teacher_assignments') &
+                t.entityId.equals(assignment.id)))
+          .getSingle();
+      var assignmentPayload = jsonDecode(assignmentOutbox.payloadJson) as Map<String, dynamic>;
+      expect(assignmentPayload['teacher_id'], isNull);
+      expect(assignmentPayload['teacher_profile_id'], profile.id);
+
+      final slot = await pilotRepo.upsertTimetableSlot(
+        institutionId: 'inst-s3',
+        academicYearId: year.id,
+        academicUnitId: unit.id,
+        subjectId: subject.id,
+        teacherId: profile.id,
+        dayOfWeek: 1,
+        periodNumber: 1,
+        startTime: '08:00',
+        endTime: '08:45',
+      );
+      var slotOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((t) =>
+                t.entityType.equals('timetable_slots') &
+                t.entityId.equals(slot.id)))
+          .getSingle();
+      var slotPayload = jsonDecode(slotOutbox.payloadJson) as Map<String, dynamic>;
+      expect(slotPayload['teacher_id'], isNull);
+      expect(slotPayload['teacher_profile_id'], profile.id);
+
+      final localTeacherUser = await userRepo.upsertUser(
+        institutionId: 'inst-s3',
+        fullName: 'حساب المعلم',
+        emailOrUsername: 'link.teacher@seas.example',
+        role: AppRole.teacher,
+        newLocalPin: 'Teacher#2026',
+      );
+      final linked = await s2Repo.linkTeacherProfileToUser(
+        institutionId: 'inst-s3',
+        teacherProfileId: profile.id,
+        userId: localTeacherUser.id,
+      );
+      expect(linked.userId, localTeacherUser.id);
+
+      final linkedAgain = await s2Repo.linkTeacherProfileToUser(
+        institutionId: 'inst-s3',
+        teacherProfileId: profile.id,
+        userId: localTeacherUser.id,
+      );
+      expect(linkedAgain.userId, localTeacherUser.id);
+
+      final assignmentRow = await (db.select(db.teacherAssignments)
+            ..where((t) => t.id.equals(assignment.id)))
+          .getSingle();
+      expect(assignmentRow.teacherId, localTeacherUser.id);
+      assignmentOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((t) =>
+                t.entityType.equals('teacher_assignments') &
+                t.entityId.equals(assignment.id)))
+          .getSingle();
+      assignmentPayload = jsonDecode(assignmentOutbox.payloadJson) as Map<String, dynamic>;
+      expect(assignmentPayload['teacher_id'], localTeacherUser.id);
+      expect(assignmentPayload['teacher_profile_id'], profile.id);
+
+      final slotRow = await (db.select(db.timetableSlots)
+            ..where((t) => t.id.equals(slot.id)))
+          .getSingle();
+      expect(slotRow.teacherId, localTeacherUser.id);
+      slotOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((t) =>
+                t.entityType.equals('timetable_slots') &
+                t.entityId.equals(slot.id)))
+          .getSingle();
+      slotPayload = jsonDecode(slotOutbox.payloadJson) as Map<String, dynamic>;
+      expect(slotPayload['teacher_id'], localTeacherUser.id);
+      expect(slotPayload['teacher_profile_id'], profile.id);
+
+      final secondProfile = await s2Repo.createTeacherProfile(
+        institutionId: 'inst-s3',
+        fullName: 'أ. معلم آخر',
+        employeeCode: 'LINK-002',
+      );
+      await expectLater(
+        s2Repo.linkTeacherProfileToUser(
+          institutionId: 'inst-s3',
+          teacherProfileId: secondProfile.id,
+          userId: localTeacherUser.id,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      final studentUser = await userRepo.upsertUser(
+        institutionId: 'inst-s3',
+        fullName: 'حساب طالب',
+        emailOrUsername: 'link.student@seas.example',
+        role: AppRole.student,
+        newLocalPin: 'Student#2026',
+      );
+      await expectLater(
+        s2Repo.linkTeacherProfileToUser(
+          institutionId: 'inst-s3',
+          teacherProfileId: secondProfile.id,
+          userId: studentUser.id,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      await studentRepo.upsertInstitution(
+        id: 'inst-other',
+        code: 'seas-other',
+        name: 'مؤسسة أخرى',
+        institutionType: 'SCHOOL',
+      );
+      final foreignTeacher = await userRepo.upsertUser(
+        institutionId: 'inst-other',
+        fullName: 'حساب معلم خارجي',
+        emailOrUsername: 'foreign.teacher@seas.example',
+        role: AppRole.teacher,
+        newLocalPin: 'Foreign#2026',
+      );
+      await expectLater(
+        s2Repo.linkTeacherProfileToUser(
+          institutionId: 'inst-s3',
+          teacherProfileId: secondProfile.id,
+          userId: foreignTeacher.id,
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
+
     test('Teacher created without account, prevents duplicates, supports pause/activate & eligible slot filtering', () async {
       final year = await instRepo.upsertAcademicYear(
         institutionId: 'inst-s3',

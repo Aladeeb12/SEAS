@@ -217,6 +217,18 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             ),
           );
 
+      // Mirror the cloud's dual-key teacher relationship. Local rows keep a
+      // stable teacher identifier, while the outbox sends the profile FK and
+      // only sends teacher_id when a login user is already linked.
+      final teacherProfile = await (_db.select(_db.teacherProfiles)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.deletedAt.isNull() &
+                  (t.id.equals(teacherId) | t.userId.equals(teacherId)),
+            ))
+          .getSingleOrNull();
+
       await _db.enqueueOutboxChange(
         entityType: 'timetable_slots',
         entityId: slotId,
@@ -229,7 +241,8 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           'term_id': termId,
           'academic_unit_id': academicUnitId,
           'subject_id': subjectId,
-          'teacher_id': teacherId,
+          'teacher_id': teacherProfile == null ? teacherId : teacherProfile.userId,
+          'teacher_profile_id': teacherProfile?.id,
           'day_of_week': dayOfWeek,
           'period_number': periodNumber,
           'start_time': startTime,

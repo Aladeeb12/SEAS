@@ -351,6 +351,37 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         throw StateError('TEACHER_PROFILE_NOT_FOUND: $teacherProfileId');
       }
 
+      // Local accounts are institution-scoped and have a single local role.
+      // Only an active teacher account in the same institution can be linked.
+      // This prevents an offline link from silently attaching a student,
+      // platform identity, suspended account, or another institution's user.
+      final targetUser = await (_db.select(_db.appUsers)
+            ..where(
+              (t) =>
+                  t.id.equals(userId) &
+                  t.institutionId.equals(institutionId) &
+                  t.isActive.equals(true) &
+                  t.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+
+      if (targetUser == null) {
+        throw StateError(
+          'TEACHER_LINK_USER_NOT_FOUND_OR_CROSS_TENANT: The account is not an active user of this institution.',
+        );
+      }
+      if (targetUser.role != 'teacher') {
+        throw StateError(
+          'TEACHER_LINK_REQUIRES_TEACHER_ROLE: Only an active teacher login account can be linked locally.',
+        );
+      }
+
+      if (profile.userId != null && profile.userId != userId) {
+        throw StateError(
+          'TEACHER_PROFILE_ALREADY_LINKED: This teacher profile is already linked to another account.',
+        );
+      }
+
       final duplicateLink = await (_db.select(_db.teacherProfiles)
             ..where(
               (t) =>
@@ -365,6 +396,10 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         throw StateError(
           'DUPLICATE_TEACHER_USER_LINK: User $userId is already linked to another teacher profile.',
         );
+      }
+
+      if (profile.userId == userId) {
+        return _mapTeacher(profile);
       }
 
       await (_db.update(_db.teacherProfiles)..where((t) => t.id.equals(teacherProfileId))).write(
@@ -386,6 +421,106 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           'updated_at': now.toIso8601String(),
         },
         timestampUtc: now,
+      );
+
+      // Re-key offline assignments from the temporary profile identifier to
+      // the real login user ID. The outbox payload carries BOTH relational
+      // keys, so the cloud stores teacher_id -> users.id and
+      // teacher_profile_id -> teacher_profiles.id without fake user IDs.
+      final assignments = await (_db.select(_db.teacherAssignments)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.teacherId.equals(teacherProfileId) &
+                  t.deletedAt.isNull(),
+            ))
+          .get();
+
+      for (final assignment in assignments) {
+        await (_db.update(_db.teacherAssignments)
+              ..where((t) => t.id.equals(assignment.id)))
+            .write(
+          TeacherAssignmentsCompanion(
+            teacherId: Value(userId),
+            updatedAt: Value(now),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueOutboxChange(
+          entityType: 'teacher_assignments',
+          entityId: assignment.id,
+          operation: 'UPSERT',
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': assignment.id,
+            'institution_id': institutionId,
+            'teacher_id': userId,
+            'teacher_profile_id': teacherProfileId,
+            'subject_id': assignment.subjectId,
+            'academic_unit_id': assignment.academicUnitId,
+            'academic_year_id': assignment.academicYearId,
+            'term_id': assignment.termId,
+            'is_active': assignment.isActive,
+            'assignment_status': assignment.isActive ? 'active' : 'ended',
+            'created_at': assignment.createdAt.toIso8601String(),
+            'updated_at': now.toIso8601String(),
+            'deleted_at': null,
+          },
+        );
+      }
+
+      // Apply the same relationship repair to existing offline timetable slots.
+      final slots = await (_db.select(_db.timetableSlots)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.teacherId.equals(teacherProfileId) &
+                  t.deletedAt.isNull(),
+            ))
+          .get();
+
+      for (final slot in slots) {
+        await (_db.update(_db.timetableSlots)..where((t) => t.id.equals(slot.id))).write(
+          TimetableSlotsCompanion(
+            teacherId: Value(userId),
+            updatedAt: Value(now),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueOutboxChange(
+          entityType: 'timetable_slots',
+          entityId: slot.id,
+          operation: 'UPSERT',
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': slot.id,
+            'institution_id': institutionId,
+            'academic_year_id': slot.academicYearId,
+            'term_id': slot.termId,
+            'academic_unit_id': slot.academicUnitId,
+            'subject_id': slot.subjectId,
+            'teacher_id': userId,
+            'teacher_profile_id': teacherProfileId,
+            'day_of_week': slot.dayOfWeek,
+            'period_number': slot.periodNumber,
+            'start_time': slot.startTime,
+            'end_time': slot.endTime,
+            'room_name': slot.roomName,
+            'is_active': slot.isActive,
+            'created_at': slot.createdAt.toIso8601String(),
+            'updated_at': now.toIso8601String(),
+            'deleted_at': null,
+          },
+        );
+      }
+
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorRole: 'institution_admin',
+        action: 'teacher_profile_linked_to_user',
+        entityType: 'teacher_profiles',
+        entityId: teacherProfileId,
+        metadata: <String, dynamic>{'linked_user_id': userId},
       );
 
       return TeacherProfileEntity(
