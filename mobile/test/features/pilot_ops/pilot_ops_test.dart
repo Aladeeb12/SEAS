@@ -1,4 +1,4 @@
-import 'package:drift/drift.dart' show DatabaseConnection;
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
@@ -503,13 +503,15 @@ void main() {
       expect(reversalOutbox, hasLength(1));
       expect(reversalOutbox.single.payloadJson, contains('"requesting_user_id":"admin-2"'));
       expect(reversalOutbox.single.payloadJson, contains('"reason":"تسوية محاسبية معتمدة"'));
-      final directReversalOutbox = await (db.select(db.syncOutboxEntries)
+      final allPaymentOutbox = await (db.select(db.syncOutboxEntries)
             ..where((row) =>
                 row.entityType.equals('student_fee_payments') &
-                row.entityId.equals(pay.id) &
-                row.payloadJson.like('%"payment_status":"reversed"%')))
+                row.entityId.equals(pay.id)))
           .get();
-      expect(directReversalOutbox, isEmpty);
+      expect(
+        allPaymentOutbox.any((row) => row.payloadJson.contains('"payment_status":"reversed"')),
+        isFalse,
+      );
     });
   });
 }
