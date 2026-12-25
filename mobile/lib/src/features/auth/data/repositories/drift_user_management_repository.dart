@@ -251,15 +251,25 @@ class DriftUserManagementRepository implements UserManagementRepository {
     required String pinOrPassword,
   }) async {
     final cleanLogin = emailOrUsername.trim().toLowerCase();
-    final row = await (_db.select(_db.appUsers)
+    final enteredPhone = cleanLogin.replaceAll(RegExp(r'[^0-9]'), '');
+    final rows = await (_db.select(_db.appUsers)
           ..where(
-            (t) =>
-                t.emailOrUsername.equals(cleanLogin) &
-                t.isActive.equals(true) &
-                t.deletedAt.isNull(),
+            (t) => t.isActive.equals(true) & t.deletedAt.isNull(),
           ))
-        .getSingleOrNull();
-    if (row == null) return null;
+        .get();
+
+    // Offline login supports the same phone identifier advertised by the login
+    // screen. Never choose an account if a shared phone maps to multiple users.
+    final matches = rows.where((candidate) {
+      if (candidate.emailOrUsername.trim().toLowerCase() == cleanLogin) {
+        return true;
+      }
+      if (enteredPhone.length < 9 || enteredPhone.length > 15) return false;
+      final storedPhone = (candidate.phone ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+      return storedPhone.isNotEmpty && storedPhone == enteredPhone;
+    }).toList(growable: false);
+    if (matches.length != 1) return null;
+    final row = matches.single;
 
     final stored = row.localPinHash;
     if (stored == null || stored.isEmpty) {
