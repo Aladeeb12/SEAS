@@ -61,7 +61,7 @@ Deno.serve(async (req: Request) => {
         },
         { onConflict: "institution_id,academic_number" },
       )
-      .select("id, academic_number, full_name, user_id")
+      .select("id, academic_number, full_name, user_id, enrollment_status")
       .single();
 
     if (stuErr || !student) {
@@ -221,6 +221,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(
       {
         student_id: student.id,
+        enrollment_status: student.enrollment_status,
         guardian_id: guardianId,
         guardian_reused: guardianReused,
         activation_code_once: activationCodeOnce,
