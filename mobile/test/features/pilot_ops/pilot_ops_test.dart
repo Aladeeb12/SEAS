@@ -280,6 +280,13 @@ void main() {
       );
       expect(verified.paymentStatus, equals('verified'));
       expect(verified.receiptNumber, startsWith('RCP-'));
+      final approvalOutbox = await (db.select(db.syncOutboxEntries)
+            ..where((row) =>
+                row.entityType.equals('fee_payment_verifications') & row.entityId.equals(pay.id)))
+          .get();
+      expect(approvalOutbox, hasLength(1));
+      expect(approvalOutbox.single.payloadJson, contains('"approve":true'));
+      expect(approvalOutbox.single.payloadJson, contains('"requesting_user_id":"admin-1"'));
       expect(
         await pilotRepo.isStudentResultHeld(institutionId: inst.id, examId: 'ex-1', studentId: stu.id),
         isFalse,
