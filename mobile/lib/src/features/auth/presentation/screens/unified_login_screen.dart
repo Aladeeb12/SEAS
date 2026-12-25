@@ -31,7 +31,6 @@ class UnifiedLoginScreen extends ConsumerStatefulWidget {
 
 class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
   bool _offlineMode = false;
-  bool _connectionChecked = false;
   bool _checkingConnection = false;
 
   final TextEditingController _cloudEmailCtrl = TextEditingController();
@@ -57,10 +56,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
       if (!mounted) return;
       setState(() {
         _offlineMode = results.contains(ConnectivityResult.none);
-        _connectionChecked = true;
       });
     } catch (_) {
-      if (mounted) setState(() => _connectionChecked = true);
     } finally {
       if (mounted) setState(() => _checkingConnection = false);
     }
@@ -122,7 +119,6 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
         // A cloud outage should not force users to learn a second login screen.
         setState(() {
           _offlineMode = true;
-          _connectionChecked = true;
           _infoMsg = s.t(
             'تعذر الاتصال بالخادم. سنحاول فتح الحساب المحفوظ على هذا الجهاز بنفس البيانات.',
             'The server is unavailable. Trying the account saved on this device with the same credentials.',
