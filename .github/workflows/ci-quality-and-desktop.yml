@@ -125,8 +125,8 @@ jobs:
           do
             echo "=== PostgreSQL verification: $test_file ==="
             : > "$result_file"
-            psql "$DB_URL" -X --set ON_ERROR_STOP=1 --tuples-only --no-align --field-separator="$(printf '\\t')" --file "$test_file" | tee "$result_file"
-            if ! awk -F '\\t' 'NF >= 3 && ($2 == "f" || $2 == "false") { print "FAILED SQL assertion: " $1 " -> " $3; failed = 1 } END { exit failed }' "$result_file"; then
+            psql "$DB_URL" -X --set ON_ERROR_STOP=1 --tuples-only --no-align --field-separator="$(printf '\t')" --file "$test_file" | tee "$result_file"
+            if ! awk -F '\t' 'NF >= 3 && ($2 == "f" || $2 == "false") { print "FAILED SQL assertion: " $1 " -> " $3; failed = 1 } END { exit failed }' "$result_file"; then
               echo "PostgreSQL assertions failed in $test_file" >&2
               exit 1
             fi

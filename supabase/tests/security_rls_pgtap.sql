@@ -77,7 +77,7 @@ select extensions.ok(
 select extensions.ok(
     has_function_privilege('authenticated', 'private.guardian_student_ids()', 'EXECUTE')
     and has_function_privilege('authenticated', 'private.guardian_student_ids_with_results()', 'EXECUTE'),
-    'authenticated can invoke only the explicitly granted guardian helper functions'
+    'authenticated has EXECUTE permission for the guardian helper functions'
 );
 
 select * from extensions.finish();
