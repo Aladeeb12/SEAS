@@ -121,6 +121,47 @@ class DriftStudentRepository implements StudentRepository {
           );
         }
       }
+ else {
+        final activeStudents = await (_db.select(_db.students)
+              ..where(
+                (t) =>
+                    t.institutionId.equals(instId) &
+                    t.enrollmentStatus.equals('active') &
+                    t.deletedAt.isNull(),
+              ))
+            .get();
+        for (final student in activeStudents) {
+          final hasFeeSetup = await (_db.select(_db.studentFeeAccounts)
+                ..where(
+                  (t) =>
+                      t.institutionId.equals(instId) &
+                      t.studentId.equals(student.id) &
+                      (t.isExempted.equals(true) | t.totalCharged.isBiggerThanValue(0)),
+                ))
+              .getSingleOrNull();
+          if (hasFeeSetup != null) continue;
+
+          await (_db.update(_db.students)..where((t) => t.id.equals(student.id))).write(
+            StudentsCompanion(
+              enrollmentStatus: const Value('pending_fee'),
+              updatedAt: Value(now),
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+          final mapped = _mapRow(student);
+          await _db.enqueueOutboxChange(
+            entityType: 'students',
+            entityId: student.id,
+            operation: 'UPSERT',
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              ...mapped.toSupabaseJson(),
+              'enrollment_status': 'pending_fee',
+              'updated_at': now.toIso8601String(),
+            },
+          );
+        }
+      }
 
       final entity = InstitutionEntity(
         id: instId,
