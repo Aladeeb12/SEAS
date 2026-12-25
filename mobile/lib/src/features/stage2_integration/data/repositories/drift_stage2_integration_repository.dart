@@ -982,6 +982,16 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
       throw ArgumentError('batchKey is required for idempotent batch fee generation.');
     }
 
+    final institutionSettings = await (_db.select(_db.institutions)
+          ..where((t) => t.id.equals(institutionId) & t.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (institutionSettings == null) {
+      throw StateError('INSTITUTION_NOT_FOUND: تعذر تحميل إعدادات المؤسسة.');
+    }
+    if (!institutionSettings.feesEnabled) {
+      throw StateError('FEES_DISABLED: فعّل الرسوم الدراسية قبل إنشاء رسوم جماعية.');
+    }
+
     final now = DateTime.now().toUtc();
     var created = 0;
     var skipped = 0;
