@@ -42,15 +42,38 @@ Deno.serve(async (req: Request) => {
     }
 
     // Confirm payment belongs to caller's institution
-    const { data: payRow } = await adminClient
+    const { data: payRow, error: payLookupError } = await adminClient
       .from("student_fee_payments")
-      .select("id, institution_id")
+      .select("id, institution_id, payment_status, verified_by, receipt_number")
       .eq("id", paymentId)
       .eq("institution_id", institutionId)
       .maybeSingle();
 
+    if (payLookupError) {
+      return jsonResponse({ error: `PAYMENT_LOOKUP_FAILED: ${payLookupError.message}` }, 500);
+    }
     if (!payRow) {
       return jsonResponse({ error: "NOT_FOUND: Tuition payment not found in this institution." }, 404);
+    }
+
+    // Safe retry after a lost HTTP response: the RPC may already have committed.
+    // Only the same approver may replay the same final decision as success.
+    const requestedFinalStatus = approve ? "verified" : "rejected";
+    if (payRow.payment_status === requestedFinalStatus && payRow.verified_by === ctx.userId) {
+      return jsonResponse({
+        status: "ok",
+        idempotent_replay: true,
+        result: {
+          payment_id: paymentId,
+          payment_status: payRow.payment_status,
+          receipt_number: payRow.receipt_number,
+        },
+      }, 200);
+    }
+    if (payRow.payment_status !== "pending" && payRow.payment_status !== "submitted") {
+      return jsonResponse({
+        error: `PAYMENT_ALREADY_FINALIZED: payment status is ${payRow.payment_status}.`,
+      }, 409);
     }
 
     const { data: rpcResult, error: rpcErr } = await adminClient.schema("private").rpc(
