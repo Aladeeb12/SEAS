@@ -16,7 +16,7 @@ update public.institutions i
        or exists (select 1 from public.student_fee_accounts a where a.institution_id = i.id)
    );
 
-do $
+do $$
 begin
     alter table public.institutions
         add constraint institutions_fee_admission_policy_check
@@ -75,9 +75,13 @@ revoke all on function private.enforce_student_fee_admission_status() from publi
 grant execute on function private.enforce_student_fee_admission_status() to authenticated, service_role;
 
 drop trigger if exists trg_student_fee_admission_status on public.students;
-create trigger trg_student_fee_admission_status
-    before insert or update of enrollment_status, institution_id
-    on public.students
+drop trigger if exists trg_student_fee_admission_status_insert on public.students;
+drop trigger if exists trg_student_fee_admission_status_update on public.students;
+create trigger trg_student_fee_admission_status_insert
+    before insert on public.students
+    for each row execute function private.enforce_student_fee_admission_status();
+create trigger trg_student_fee_admission_status_update
+    before update of enrollment_status, institution_id on public.students
     for each row execute function private.enforce_student_fee_admission_status();
 
 create or replace function private.apply_institution_fee_admission_policy()
@@ -185,15 +189,23 @@ revoke all on function private.enforce_unpaid_fee_attendance() from public, anon
 grant execute on function private.enforce_unpaid_fee_attendance() to authenticated, service_role;
 
 drop trigger if exists trg_daily_attendance_fee_gate on public.daily_attendance;
-create trigger trg_daily_attendance_fee_gate
-    before insert or update of institution_id, student_id
-    on public.daily_attendance
+drop trigger if exists trg_daily_attendance_fee_gate_insert on public.daily_attendance;
+drop trigger if exists trg_daily_attendance_fee_gate_update on public.daily_attendance;
+create trigger trg_daily_attendance_fee_gate_insert
+    before insert on public.daily_attendance
+    for each row execute function private.enforce_unpaid_fee_attendance();
+create trigger trg_daily_attendance_fee_gate_update
+    before update of institution_id, student_id on public.daily_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
 
 drop trigger if exists trg_lesson_attendance_fee_gate on public.lesson_attendance;
-create trigger trg_lesson_attendance_fee_gate
-    before insert or update of institution_id, student_id
-    on public.lesson_attendance
+drop trigger if exists trg_lesson_attendance_fee_gate_insert on public.lesson_attendance;
+drop trigger if exists trg_lesson_attendance_fee_gate_update on public.lesson_attendance;
+create trigger trg_lesson_attendance_fee_gate_insert
+    before insert on public.lesson_attendance
+    for each row execute function private.enforce_unpaid_fee_attendance();
+create trigger trg_lesson_attendance_fee_gate_update
+    before update of institution_id, student_id on public.lesson_attendance
     for each row execute function private.enforce_unpaid_fee_attendance();
 
 create or replace function private.enforce_fees_enabled_for_new_charges()
@@ -227,9 +239,13 @@ revoke all on function private.enforce_fees_enabled_for_new_charges() from publi
 grant execute on function private.enforce_fees_enabled_for_new_charges() to authenticated, service_role;
 
 drop trigger if exists trg_student_fee_charges_fees_enabled on public.student_fee_charges;
-create trigger trg_student_fee_charges_fees_enabled
-    before insert or update of gross_amount, institution_id
-    on public.student_fee_charges
+drop trigger if exists trg_student_fee_charges_fees_enabled_insert on public.student_fee_charges;
+drop trigger if exists trg_student_fee_charges_fees_enabled_update on public.student_fee_charges;
+create trigger trg_student_fee_charges_fees_enabled_insert
+    before insert on public.student_fee_charges
+    for each row execute function private.enforce_fees_enabled_for_new_charges();
+create trigger trg_student_fee_charges_fees_enabled_update
+    before update of gross_amount, institution_id on public.student_fee_charges
     for each row execute function private.enforce_fees_enabled_for_new_charges();
 
 comment on column public.institutions.fees_enabled is
