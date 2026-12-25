@@ -1171,6 +1171,15 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String? exemptionReason,
     required String actorUserId,
   }) async {
+    final institutionSettings = await (_db.select(_db.institutions)
+          ..where((t) => t.id.equals(institutionId) & t.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (institutionSettings == null) {
+      throw StateError('INSTITUTION_NOT_FOUND: تعذر تحميل إعدادات المؤسسة.');
+    }
+    if (!institutionSettings.feesEnabled && addChargeAmount > 0) {
+      throw StateError('FEES_DISABLED: لا يمكن إضافة رسوم جديدة قبل تفعيل الرسوم للمؤسسة.');
+    }
     if (addChargeAmount < 0 || addDiscountAmount < 0) {
       throw ArgumentError('مبلغ الرسوم والخصم لا يمكن أن يكون سالباً.');
     }
