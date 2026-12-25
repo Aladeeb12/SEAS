@@ -47,6 +47,7 @@ void main() {
       name: 'مدرسة SEAS المرحلة الثالثة',
       institutionType: 'SCHOOL',
       academicYear: '2026-2027',
+      feesEnabled: true,
     );
   });
 
