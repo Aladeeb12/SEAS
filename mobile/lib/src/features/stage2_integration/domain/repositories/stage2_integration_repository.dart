@@ -103,6 +103,7 @@ class StudentFeeChargeEntity {
   final String academicYearId;
   final String? categoryId;
   final double amount;
+  final double discountAmount;
   final String? dueDateIso;
   final String? notes;
   final String idempotencyKey;
@@ -117,6 +118,7 @@ class StudentFeeChargeEntity {
     required this.academicYearId,
     this.categoryId,
     required this.amount,
+    this.discountAmount = 0.0,
     this.dueDateIso,
     this.notes,
     required this.idempotencyKey,
