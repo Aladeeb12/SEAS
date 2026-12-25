@@ -114,7 +114,7 @@ begin
             (v_admin_b, v_inst_b, 'Admin B', 'admin_b@test.seas', 'institution_admin', '{}'::jsonb),
             (v_teacher_1, v_inst_a, 'Teacher 1', 't1@test.seas', 'teacher', '{}'::jsonb),
             (v_teacher_2, v_inst_a, 'Teacher 2', 't2@test.seas', 'teacher', '{}'::jsonb),
-            (v_officer_a, v_inst_a, 'Officer A', 'off@test.seas', 'exam_officer', '{"omr.scan": true}'::jsonb),
+            (v_officer_a, v_inst_a, 'Officer A', 'off@test.seas', 'omr_operator', '{"omr.scan": true}'::jsonb),
             (v_stu1_uid, v_inst_a, 'Student 1', 's1@test.seas', 'student', '{}'::jsonb),
             (v_stu2_uid, v_inst_a, 'Student 2', 's2@test.seas', 'student', '{}'::jsonb),
             (v_stu3_uid, v_inst_a, 'Student 3', 's3@test.seas', 'student', '{}'::jsonb),
@@ -225,7 +225,7 @@ begin
         reset role;
         v_codes := array_append(v_codes, 'T4_ROLE_PERMISSION_SEPARATION');
         v_passed := array_append(v_passed, v_officer_blocked);
-        v_details := array_append(v_details, format('exam_officer unauthorized publish rows updated = %s (expected 0)', v_cnt));
+        v_details := array_append(v_details, format('omr_operator unauthorized publish rows updated = %s (expected 0)', v_cnt));
 
         -- ====================================================================
         -- Setup Attempts & Hashed QR Tokens for T5..T10
@@ -248,30 +248,30 @@ begin
         -- T9a: Scan active token -> accepted + consumed
         v_scan_json := private.process_token_scan_atomic(
             v_inst_a, v_hash_tok1, '11111111-1111-1111-1111-111111111111'::uuid,
-            v_officer_a, 'exam_officer', 'windows_scanner_batch', 'WIN-01', 'windows', 70.00, 100.00, 0.980
+            v_officer_a, 'omr_operator', 'windows_scanner_batch', 'WIN-01', 'windows', 70.00, 100.00, 0.980
         );
         v_sheet1 := (v_scan_json->>'answer_sheet_id')::uuid;
 
         -- T9b: Retry same idempotency_key -> idempotent_ok (no duplicate!)
         v_scan_json := private.process_token_scan_atomic(
             v_inst_a, v_hash_tok1, '11111111-1111-1111-1111-111111111111'::uuid,
-            v_officer_a, 'exam_officer', 'windows_scanner_batch', 'WIN-01', 'windows', 70.00, 100.00, 0.980
+            v_officer_a, 'omr_operator', 'windows_scanner_batch', 'WIN-01', 'windows', 70.00, 100.00, 0.980
         );
         -- T9c: Scan consumed token with DIFFERENT idempotency key -> DUPLICATE_SCAN_CONFLICT
         v_scan_json := private.process_token_scan_atomic(
             v_inst_a, v_hash_tok1, '22222222-2222-2222-2222-222222222222'::uuid,
-            v_officer_a, 'exam_officer', 'android_camera_capture', 'AND-01', 'android', 95.00, 100.00, 0.990
+            v_officer_a, 'omr_operator', 'android_camera_capture', 'AND-01', 'android', 95.00, 100.00, 0.990
         );
         -- T9d: Scan expired token (stored='active', expires<now) -> accepted with pending_review + EXPIRED_TOKEN_USED
         v_scan_json := private.process_token_scan_atomic(
             v_inst_a, v_hash_tok_exp, '33333333-3333-3333-3333-333333333333'::uuid,
-            v_officer_a, 'exam_officer', 'windows_scanner_batch', 'WIN-01', 'windows', 45.00, 50.00, 0.960
+            v_officer_a, 'omr_operator', 'windows_scanner_batch', 'WIN-01', 'windows', 45.00, 50.00, 0.960
         );
         v_sheet2 := (v_scan_json->>'answer_sheet_id')::uuid;
         -- T9e: Scan revoked token -> quarantined (REVOKED_TOKEN_QUARANTINED)
         v_scan_json := private.process_token_scan_atomic(
             v_inst_a, v_hash_tok_rev, '44444444-4444-4444-4444-444444444444'::uuid,
-            v_officer_a, 'exam_officer', 'android_camera_capture', 'AND-01', 'android', 80.00, 100.00, 0.990
+            v_officer_a, 'omr_operator', 'android_camera_capture', 'AND-01', 'android', 80.00, 100.00, 0.990
         );
 
         -- Verify ZERO plaintext raw token stored in assignment_tokens or audit_logs
