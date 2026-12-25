@@ -1213,7 +1213,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
                     id: fallbackId,
                     institutionId: institutionId,
                     name: 'رسوم فردية',
-                    defaultAmount: const Value(0),
+                    defaultAmount: const Value(0.0),
                     currencyCode: Value(currencyCode),
                     isActive: const Value(true),
                     createdAt: now,
@@ -1359,7 +1359,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           .get();
 
       for (final charge in currentCharges) {
-        final available = (charge.amount - charge.discountAmount).clamp(0.0, double.infinity);
+        final available = (charge.amount - charge.discountAmount).clamp(0.0, double.infinity).toDouble();
         final discountPart = available < discountToApply ? available : discountToApply;
         final resolvedCategory = charge.categoryId ?? categoryId;
         final needsUpdate = discountPart > 0.000001 || charge.categoryId == null;
@@ -1413,7 +1413,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       if (exempted && (exemptionReason == null || exemptionReason.trim().isEmpty)) {
         throw ArgumentError('سبب الإعفاء مطلوب عند إعفاء الطالب من الرسوم.');
       }
-      final balance = (totalCharged - totalDiscounts - totalPaid).clamp(0.0, double.infinity);
+      final balance = (totalCharged - totalDiscounts - totalPaid).clamp(0.0, double.infinity).toDouble();
       final status = exempted ? 'exempted' : (balance <= 0 ? 'clear' : 'partial');
       final finalExemptionReason = exemptionReason ?? existing?.exemptionReason;
 
