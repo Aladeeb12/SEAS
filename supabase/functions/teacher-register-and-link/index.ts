@@ -39,7 +39,7 @@ type TeacherProfileRow = {
 const normalizeTeacherName = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase();
 const normalizeEmployeeNumber = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase();
 const normalizeTeacherEmail = (value: unknown) => String(value ?? "").trim().toLowerCase();
-const normalizeTeacherPhone = (value: unknown) => String(value ?? "").replace(/[ \\t\\r\\n]+/g, "").toLowerCase();
+const normalizeTeacherPhone = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toLowerCase();
 
 async function findExistingTeacherProfile(
   adminClient: ReturnType<typeof getAdminClient>,
