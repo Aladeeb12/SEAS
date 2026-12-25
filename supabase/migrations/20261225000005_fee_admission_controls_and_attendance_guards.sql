@@ -210,10 +210,14 @@ begin
      where i.id = new.institution_id
        and i.deleted_at is null;
 
-    if not coalesce(v_fees_enabled, false)
-       and (tg_op = 'INSERT' or new.gross_amount > old.gross_amount) then
-        raise exception 'FEES_DISABLED: new fee charges are blocked while institution fees are disabled.'
-            using errcode = 'check_violation';
+    if not coalesce(v_fees_enabled, false) then
+        if tg_op = 'INSERT' then
+            raise exception 'FEES_DISABLED: new fee charges are blocked while institution fees are disabled.'
+                using errcode = 'check_violation';
+        elsif new.gross_amount > old.gross_amount then
+            raise exception 'FEES_DISABLED: fee charges cannot be increased while institution fees are disabled.'
+                using errcode = 'check_violation';
+        end if;
     end if;
     return new;
 end;
