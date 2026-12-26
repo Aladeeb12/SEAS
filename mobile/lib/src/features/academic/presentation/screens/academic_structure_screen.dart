@@ -6,9 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
-import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/institutional_entities.dart';
-import '../../domain/entities/student_entity.dart';
 
 /// Phase 3 Educational Structure Management Screen:
 /// - Tab 1: Academic Years & Terms
