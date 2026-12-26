@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -5,15 +6,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:seas_mobile/src/core/l10n/seas_strings.dart';
 import 'package:seas_mobile/src/core/security/password_kdf.dart';
+import 'package:seas_mobile/src/core/security/secure_token_store.dart';
 import 'package:seas_mobile/src/core/theme/seas_theme.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/database/database_providers.dart';
+import 'package:seas_mobile/src/database/repository_providers.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
 import 'package:seas_mobile/src/features/pilot_ops/data/repositories/drift_pilot_operations_repository.dart';
 import 'package:seas_mobile/src/features/pilot_ops/presentation/screens/homework_screen.dart';
 import 'package:seas_mobile/src/features/reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import 'package:seas_mobile/src/features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+AppDatabase _openWidgetTestMemoryDb() {
+  return AppDatabase.forTesting(
+    DatabaseConnection(
+      NativeDatabase.memory(),
+      closeStreamsSynchronously: true,
+    ),
+  );
+}
 
 void main() {
   group('Smart Cohesiveness — Teacher Excel (.xlsx) Import & Auto-Account Provisioning', () {
@@ -252,29 +265,36 @@ void main() {
   });
 
   group('Smart Cohesiveness — Logical Homework RBAC (Teacher Create vs Admin Oversight)', () {
-    testWidgets('Admin Oversight mode hides New Homework button while Teacher mode shows it', (tester) async {
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(db.close);
+    Widget wrapHomeworkScreen(AppDatabase db, InMemorySecureTokenStore secureStore, Widget child) {
+      return ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          secureTokenStoreProvider.overrideWithValue(secureStore),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          supportedLocales: const <Locale>[Locale('ar'), Locale('en')],
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            SeasStrings.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          theme: SeasTheme.light(isDesktop: false, locale: const Locale('ar')),
+          home: Scaffold(body: child),
+        ),
+      );
+    }
 
-      Widget wrap(Widget child) => ProviderScope(
-            overrides: [appDatabaseProvider.overrideWithValue(db)],
-            child: MaterialApp(
-              locale: const Locale('ar'),
-              supportedLocales: const <Locale>[Locale('ar'), Locale('en')],
-              localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
-                SeasStrings.delegate,
-                GlobalMaterialLocalizations.delegate,
-                GlobalWidgetsLocalizations.delegate,
-                GlobalCupertinoLocalizations.delegate,
-              ],
-              theme: SeasTheme.light(isDesktop: false, locale: const Locale('ar')),
-              home: Scaffold(body: child),
-            ),
-          );
+    testWidgets('Admin Oversight mode hides New Homework button and displays oversight banner', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final db = _openWidgetTestMemoryDb();
+      final secureStore = InMemorySecureTokenStore();
 
-      // 1. Admin / Management Oversight Mode -> NO "واجب جديد" button!
       await tester.pumpWidget(
-        wrap(
+        wrapHomeworkScreen(
+          db,
+          secureStore,
           const HomeworkScreen(
             institutionId: 'inst-hw',
             currentUserId: 'owner-1',
@@ -284,13 +304,26 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
       expect(find.text('واجب جديد'), findsNothing);
       expect(find.textContaining('وضع الإشراف والنتائج'), findsOneWidget);
 
-      // 2. Teacher Mode -> "واجب جديد" button IS shown!
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(db.close);
+    });
+
+    testWidgets('Teacher mode shows New Homework button without oversight banner', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final db = _openWidgetTestMemoryDb();
+      final secureStore = InMemorySecureTokenStore();
+
       await tester.pumpWidget(
-        wrap(
+        wrapHomeworkScreen(
+          db,
+          secureStore,
           const HomeworkScreen(
             institutionId: 'inst-hw',
             currentUserId: 'teacher-1',
@@ -300,8 +333,15 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
       expect(find.text('واجب جديد'), findsOneWidget);
+      expect(find.textContaining('وضع الإشراف والنتائج'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(db.close);
     });
   });
 }
