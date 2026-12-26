@@ -183,8 +183,12 @@ void main() {
       );
 
       final units = await instRepo.watchAcademicUnits('inst-ro').first;
-      final sec10A = units.firstWhere((u) => u.name.contains('الأول الثانوي') && u.name.contains('أ'));
-      final sec12A = units.firstWhere((u) => u.name.contains('الثالث الثانوي') && u.name.contains('أ'));
+      final sec10A = units.firstWhere(
+        (u) => u.unitLevel == 'section' && u.name.contains('الأول الثانوي') && u.name.contains('شعبة أ'),
+      );
+      final sec12A = units.firstWhere(
+        (u) => u.unitLevel == 'section' && u.name.contains('الثالث الثانوي') && u.name.contains('شعبة أ'),
+      );
       final math = (await instRepo.watchSubjects('inst-ro').first).first;
 
       final teacherProv = await s2Repo.createTeacherProfileWithAutoAccount(

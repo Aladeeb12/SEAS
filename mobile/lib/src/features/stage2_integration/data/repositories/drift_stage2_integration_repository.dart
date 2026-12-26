@@ -2085,10 +2085,12 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           for (var i = 0; i < classesOnly.length; i++) {
             final curClass = classesOnly[i];
             final nextClass = (i + 1 < classesOnly.length) ? classesOnly[i + 1] : null;
+            // Always map the class unit itself so students enrolled directly on a class also promote/graduate cleanly.
+            effectiveMap[curClass.id] = nextClass?.id ?? 'GRADUATE';
             final curSections = sourceUnits.where((u) => u.parentId == curClass.id).toList()
               ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
             if (curSections.isEmpty) {
-              effectiveMap[curClass.id] = nextClass?.id ?? 'GRADUATE';
+              continue;
             } else if (nextClass == null) {
               for (final sec in curSections) {
                 effectiveMap[sec.id] = 'GRADUATE';
