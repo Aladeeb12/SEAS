@@ -509,13 +509,13 @@ void main() {
 
       final s2Repo = DriftStage2IntegrationRepository(
         db,
-        backend: backend,
-        sessionProvider: () => sessionHolder.current,
+        gateway: backend,
+        sessionHolder: sessionHolder,
       );
       final pilotRepo = DriftPilotOperationsRepository(
         db,
-        backend: backend,
-        sessionProvider: () => sessionHolder.current,
+        gateway: backend,
+        sessionHolder: sessionHolder,
       );
 
       final year = await instRepo.upsertAcademicYear(
@@ -552,14 +552,14 @@ void main() {
       );
 
       // 1. Offline Exam Version Creation -> stays draft (isLocked=false, serverConfirmed=false)!
-      final draftVer = await s2Repo.createLockedExamVersion(
+      final draftVer = await s2Repo.createLockedExamVersionSnapshot(
         institutionId: 'inst-s3',
         examId: exam.id,
         versionCode: 'A',
-        questionsSnapshot: const <Map<String, dynamic>>[
+        totalMarks: 10.0,
+        frozenQuestions: const <Map<String, dynamic>>[
           <String, dynamic>{'question_type': 'MCQ', 'question_text': 'Q1', 'correct_answer': '1', 'max_marks': 10.0},
         ],
-        actorUserId: 'owner-1',
       );
       expect(draftVer.isLocked, isFalse);
       expect(draftVer.serverConfirmed, isFalse);
@@ -716,8 +716,8 @@ void main() {
       ).asBackendGateway();
       final s2Repo = DriftStage2IntegrationRepository(
         db,
-        backend: backend,
-        sessionProvider: () => sessionHolder.current,
+        gateway: backend,
+        sessionHolder: sessionHolder,
       );
 
       final exam = await examRepo.upsertExam(
@@ -735,14 +735,14 @@ void main() {
       );
 
       await expectLater(
-        s2Repo.createLockedExamVersion(
+        s2Repo.createLockedExamVersionSnapshot(
           institutionId: 'inst-s3',
           examId: exam.id,
           versionCode: 'A',
-          questionsSnapshot: const <Map<String, dynamic>>[
+          totalMarks: 1.0,
+          frozenQuestions: const <Map<String, dynamic>>[
             <String, dynamic>{'question_type': 'MCQ', 'question_text': 'Q1', 'correct_answer': '1', 'max_marks': 1.0},
           ],
-          actorUserId: 'teacher-unauth',
         ),
         throwsA(isA<Exception>()),
       );
