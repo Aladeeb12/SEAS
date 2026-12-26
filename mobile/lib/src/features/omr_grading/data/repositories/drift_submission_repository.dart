@@ -128,6 +128,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
         entityId: entity.id,
         operation: 'UPSERT',
         timestampUtc: now,
+        institutionId: institutionId,
         supabasePayload: entity.toSupabaseJson(),
       );
 
@@ -206,6 +207,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
         doubleMarkCount: dbl,
         requiresReview: blank > 0 || dbl > 0,
         isManualOverride: true,
+        approvalStatus: current.approvalStatus,
         localSheetImagePath: current.localSheetImagePath,
         remoteSheetImagePath: current.remoteSheetImagePath,
         devicePlatform: current.devicePlatform,
@@ -235,6 +237,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
         entityId: updated.id,
         operation: 'UPSERT',
         timestampUtc: now,
+        institutionId: updated.institutionId,
         supabasePayload: updated.toSupabaseJson(),
       );
 
@@ -259,6 +262,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
         doubleMarkCount: row.doubleMarkCount,
         requiresReview: row.requiresReview,
         isManualOverride: row.isManualOverride,
+        approvalStatus: row.approvalStatus,
         localSheetImagePath: row.localSheetImagePath,
         remoteSheetImagePath: row.remoteSheetImagePath,
         devicePlatform: row.devicePlatform,

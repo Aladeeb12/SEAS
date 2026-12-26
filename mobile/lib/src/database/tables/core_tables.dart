@@ -182,6 +182,7 @@ class Submissions extends Table {
   IntColumn get doubleMarkCount => integer().withDefault(const Constant(0))();
   BoolColumn get requiresReview => boolean().withDefault(const Constant(false))();
   BoolColumn get isManualOverride => boolean().withDefault(const Constant(false))();
+  TextColumn get approvalStatus => text().withDefault(const Constant('auto_graded'))();
   TextColumn get localSheetImagePath => text().nullable()();
   TextColumn get remoteSheetImagePath => text().nullable()();
   TextColumn get devicePlatform => text().nullable()();

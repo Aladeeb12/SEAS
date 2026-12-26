@@ -1,23 +1,65 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../../core/backend/active_session_holder.dart';
+import '../../../../core/backend/backend_gateway.dart';
 import '../../../../database/app_database.dart';
 import '../../../../database/tables/core_tables.dart';
+import '../../../auth/domain/entities/auth_session.dart';
 import '../../domain/repositories/stage2_integration_repository.dart';
 
-/// Complete Drift v5 implementation of [Stage2IntegrationRepository] powering
-/// Stage 2 & Stage 3 functional workflows with atomic transactions, strict
-/// idempotency, immutable audit trails, and `sync_outbox` queuing.
+/// Complete Drift v6 implementation of [Stage2IntegrationRepository] powering
+/// Stage 2 & Stage 3 functional workflows with server-authoritative Edge Function
+/// execution via [BackendGateway], atomic transactions, strict idempotency,
+/// immutable audit trails, and tenant-scoped `sync_outbox` queuing.
 class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
   static const Uuid _uuid = Uuid();
   static const Set<String> _allowedOmrTypes = <String>{'MCQ', 'TRUE_FALSE'};
 
   final AppDatabase _db;
+  final BackendGateway? _gateway;
+  final ActiveSessionHolder? _sessionHolder;
 
-  DriftStage2IntegrationRepository(this._db);
+  DriftStage2IntegrationRepository(
+    this._db, {
+    BackendGateway? gateway,
+    ActiveSessionHolder? sessionHolder,
+  })  : _gateway = gateway,
+        _sessionHolder = sessionHolder;
+
+  AuthSession? get _activeSession => _sessionHolder?.current;
+
+  bool get _hasCloudGateway => _gateway != null;
+
+  bool _isTransientNetworkError(Object err) {
+    if (err is SocketException || err is TimeoutException || err is HandshakeException) {
+      return true;
+    }
+    final msg = err.toString().toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('timeout') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('connection refused') ||
+        msg.contains('connection closed') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('[500]') ||
+        msg.contains('[502]') ||
+        msg.contains('[503]') ||
+        msg.contains('[504]') ||
+        msg.contains('[429]');
+  }
+
+  void _bindSessionContext(AuthSession session) {
+    _gateway?.auth.setSessionContext(
+      sessionKey: session.sessionKey,
+      activeInstitutionId: session.institutionId.isEmpty ? null : session.institutionId,
+    );
+  }
 
   TeacherProfileEntity _mapTeacher(TeacherProfileRow r) => TeacherProfileEntity(
         id: r.id,
@@ -721,10 +763,49 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     }
 
     final now = DateTime.now().toUtc();
+    final dbScope = targetScope == 'institution'
+        ? 'all'
+        : (targetScope == 'academic_unit' ? 'class' : targetScope);
+    final session = _activeSession;
+    var serverConfirmed = false;
+
+    // Online-first server-authoritative batch charge generation via Edge Function
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        await _gateway.workflows.invokeWorkflow(
+          workflowName: 'fees-generate-batch-charges',
+          payload: <String, dynamic>{
+            'institution_id': institutionId,
+            'academic_year_id': academicYearId,
+            'category_id': categoryId,
+            'batch_key': cleanBatchKey,
+            'gross_amount': amount,
+            'discount_amount': 0.0,
+            'target_scope': dbScope,
+            'target_academic_unit_id': targetAcademicUnitId,
+            if (studentId != null) 'student_id': studentId,
+            'due_date': dueDateIso,
+            'description': notes ?? 'Tuition Charge',
+          },
+          accessToken: session.accessToken!,
+        );
+        serverConfirmed = true;
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
     var created = 0;
     var skipped = 0;
 
     await _db.transaction(() async {
+      final catRow = await (_db.select(_db.feeCategories)
+            ..where((c) => c.id.equals(categoryId) & c.institutionId.equals(institutionId)))
+          .getSingleOrNull();
+      final currencyCode = catRow?.currencyCode ?? 'YER';
+      final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
+
       final query = _db.select(_db.students)
         ..where((s) => s.institutionId.equals(institutionId) & s.deletedAt.isNull());
       if (targetScope == 'student' && studentId != null && studentId.isNotEmpty) {
@@ -764,42 +845,56 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
             .getSingleOrNull();
 
         final String accountId;
+        final double nextCharged;
+        final double nextDiscounts;
+        final double nextPaid;
+        final double nextBalance;
+        final bool nextExempted;
+        final String nextStatus;
+
         if (feeAccount == null) {
           accountId = _uuid.v4();
+          nextCharged = amount;
+          nextDiscounts = 0.0;
+          nextPaid = 0.0;
+          nextBalance = amount;
+          nextExempted = false;
+          nextStatus = 'partial';
           await _db.into(_db.studentFeeAccounts).insert(
                 StudentFeeAccountsCompanion.insert(
                   id: accountId,
                   institutionId: institutionId,
                   studentId: student.id,
                   academicYearId: academicYearId,
-                  totalCharged: Value(amount),
-                  balanceDue: Value(amount),
-                  accountStatus: const Value('partial'),
+                  currencyCode: Value(currencyCode),
+                  totalCharged: Value(nextCharged),
+                  balanceDue: Value(nextBalance),
+                  accountStatus: Value(nextStatus),
                   createdAt: now,
                   updatedAt: now,
-                  syncStatus: const Value(SyncStateValues.pending),
+                  syncStatus: Value(syncState),
                 ),
               );
         } else {
           accountId = feeAccount.id;
-          final nextCharged = feeAccount.totalCharged + amount;
-          final nextBalance = nextCharged - feeAccount.totalDiscounts - feeAccount.totalPaid;
+          nextCharged = feeAccount.totalCharged + amount;
+          nextDiscounts = feeAccount.totalDiscounts;
+          nextPaid = feeAccount.totalPaid;
+          final rawBal = nextCharged - nextDiscounts - nextPaid;
+          nextBalance = rawBal < 0 ? 0.0 : rawBal;
+          nextExempted = feeAccount.isExempted;
+          nextStatus = nextExempted ? 'exempted' : (nextBalance <= 0 ? 'clear' : 'partial');
           await (_db.update(_db.studentFeeAccounts)..where((a) => a.id.equals(accountId))).write(
             StudentFeeAccountsCompanion(
               totalCharged: Value(nextCharged),
-              balanceDue: Value(nextBalance < 0 ? 0.0 : nextBalance),
-              accountStatus: Value(
-                feeAccount.isExempted ? 'exempted' : (nextBalance <= 0 ? 'clear' : 'partial'),
-              ),
+              balanceDue: Value(nextBalance),
+              accountStatus: Value(nextStatus),
               updatedAt: Value(now),
-              syncStatus: const Value(SyncStateValues.pending),
+              syncStatus: Value(syncState),
             ),
           );
         }
 
-        final dbScope = targetScope == 'institution'
-            ? 'all'
-            : (targetScope == 'academic_unit' ? 'class' : targetScope);
         final chargeId = _uuid.v4();
         await _db.into(_db.studentFeeCharges).insert(
               StudentFeeChargesCompanion.insert(
@@ -817,29 +912,56 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
                 createdBy: Value(createdBy),
                 createdAt: now,
                 updatedAt: now,
-                syncStatus: const Value(SyncStateValues.pending),
+                syncStatus: Value(syncState),
               ),
             );
-        await _db.enqueueOutboxChange(
-          entityType: 'student_fee_charges',
-          entityId: chargeId,
-          operation: 'upsert',
-          supabasePayload: <String, dynamic>{
-            'id': chargeId,
-            'institution_id': institutionId,
-            'account_id': accountId,
-            'student_id': student.id,
-            'fee_category_id': categoryId,
-            'description': notes ?? 'Tuition Charge',
-            'gross_amount': amount,
-            'discount_amount': 0.0,
-            'due_date': dueDateIso,
-            'idempotency_key': idempotencyKey,
-            'target_scope': dbScope,
-            'target_academic_unit_id': targetAcademicUnitId,
-          },
-          timestampUtc: now,
-        );
+
+        if (!serverConfirmed) {
+          // Ensure parent `student_fee_accounts` row is queued BEFORE child `student_fee_charges`!
+          await _db.enqueueOutboxChange(
+            entityType: 'student_fee_accounts',
+            entityId: accountId,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            supabasePayload: <String, dynamic>{
+              'id': accountId,
+              'institution_id': institutionId,
+              'student_id': student.id,
+              'academic_year_id': academicYearId,
+              'currency_code': currencyCode,
+              'total_charged': nextCharged,
+              'total_discounts': nextDiscounts,
+              'total_paid': nextPaid,
+              'balance_due': nextBalance,
+              'account_status': nextStatus,
+              'is_exempted': nextExempted,
+              'updated_at': now.toIso8601String(),
+            },
+            timestampUtc: now,
+          );
+          await _db.enqueueOutboxChange(
+            entityType: 'student_fee_charges',
+            entityId: chargeId,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            supabasePayload: <String, dynamic>{
+              'id': chargeId,
+              'institution_id': institutionId,
+              'account_id': accountId,
+              'student_id': student.id,
+              'fee_category_id': categoryId,
+              'description': notes ?? 'Tuition Charge',
+              'gross_amount': amount,
+              'discount_amount': 0.0,
+              'due_date': dueDateIso,
+              'idempotency_key': idempotencyKey,
+              'target_scope': dbScope,
+              'target_academic_unit_id': targetAcademicUnitId,
+              'updated_at': now.toIso8601String(),
+            },
+            timestampUtc: now,
+          );
+        }
         created += 1;
       }
     });
@@ -863,25 +985,70 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
       throw ArgumentError('REVERSAL_REASON_REQUIRED: يجب إدخال سبب واضح لعكس الدفعة (4 أحرف على الأقل).');
     }
     final now = DateTime.now().toUtc();
+    final payment = await (_db.select(_db.studentFeePayments)
+          ..where((p) => p.id.equals(paymentId) & p.institutionId.equals(institutionId)))
+        .getSingleOrNull();
+    if (payment == null) {
+      throw StateError('PAYMENT_NOT_FOUND: $paymentId');
+    }
+    if (payment.paymentStatus != 'verified') {
+      throw StateError('ONLY_VERIFIED_PAYMENTS_CAN_BE_REVERSED: الحالة الحالية ${payment.paymentStatus}.');
+    }
+
+    final commandPayload = <String, dynamic>{
+      'institution_id': institutionId,
+      'payment_id': paymentId,
+      'reason': cleanReason,
+      'idempotency_key': 'reverse:$paymentId',
+    };
+
+    var serverConfirmed = false;
+    final session = _activeSession;
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        await _gateway.workflows.invokeWorkflow(
+          workflowName: 'tuition-reverse-payment',
+          payload: commandPayload,
+          accessToken: session.accessToken!,
+        );
+        serverConfirmed = true;
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
+    // When a cloud gateway is configured but we are offline / hit transient network error:
+    // NEVER finalize `reversed` or alter balance before server confirmation!
+    if (_hasCloudGateway && !serverConfirmed) {
+      await _db.transaction(() async {
+        await (_db.update(_db.studentFeePayments)..where((p) => p.id.equals(paymentId))).write(
+          StudentFeePaymentsCompanion(
+            paymentStatus: const Value('pending_server_reversal'),
+            rejectionReason: Value(cleanReason),
+            updatedAt: Value(now),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueServerCommand(
+          functionName: 'tuition-reverse-payment',
+          requestId: 'reverse:$paymentId',
+          institutionId: institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
+      });
+      return;
+    }
 
     await _db.transaction(() async {
-      final payment = await (_db.select(_db.studentFeePayments)
-            ..where((p) => p.id.equals(paymentId) & p.institutionId.equals(institutionId)))
-          .getSingleOrNull();
-      if (payment == null) {
-        throw StateError('PAYMENT_NOT_FOUND: $paymentId');
-      }
-      if (payment.paymentStatus != 'verified') {
-        throw StateError('ONLY_VERIFIED_PAYMENTS_CAN_BE_REVERSED: الحالة الحالية ${payment.paymentStatus}.');
-      }
-
       // Mark payment reversed (NEVER delete verified payment!)
       await (_db.update(_db.studentFeePayments)..where((p) => p.id.equals(paymentId))).write(
         StudentFeePaymentsCompanion(
           paymentStatus: const Value('reversed'),
           rejectionReason: Value(cleanReason),
           updatedAt: Value(now),
-          syncStatus: const Value(SyncStateValues.pending),
+          syncStatus: Value(serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending),
         ),
       );
 
@@ -909,24 +1076,20 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
             balanceDue: Value(balanceDue),
             accountStatus: Value(nextStatus),
             updatedAt: Value(now),
-            syncStatus: const Value(SyncStateValues.pending),
+            syncStatus: Value(serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending),
           ),
         );
       }
 
-      await _db.enqueueOutboxChange(
-        entityType: 'student_fee_payments',
-        entityId: paymentId,
-        operation: 'upsert',
-        supabasePayload: <String, dynamic>{
-          'id': paymentId,
-          'institution_id': institutionId,
-          'payment_status': 'reversed',
-          'rejection_reason': cleanReason,
-          'updated_at': now.toIso8601String(),
-        },
-        timestampUtc: now,
-      );
+      if (!serverConfirmed) {
+        await _db.enqueueServerCommand(
+          functionName: 'tuition-reverse-payment',
+          requestId: 'reverse:$paymentId',
+          institutionId: institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
+      }
 
       await _db.appendAuditLog(
         institutionId: institutionId,
@@ -941,6 +1104,7 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           'account_id': payment.accountId,
           'reversed_amount': payment.amount,
           'receipt_number': payment.receiptNumber,
+          'server_confirmed': serverConfirmed,
         },
       );
     });
@@ -1089,8 +1253,10 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
                   examId: r.examId,
                   versionCode: r.versionCode,
                   isLocked: r.isLocked,
+                  serverConfirmed: r.serverConfirmed,
                   totalMarks: r.totalMarks,
                   questionsSnapshotJson: r.questionsSnapshotJson,
+                  snapshotHash: r.snapshotHash,
                   lockedAt: r.lockedAt,
                 ),
               )
@@ -1109,34 +1275,91 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     for (final q in frozenQuestions) {
       assertValidOmrQuestionType((q['question_type'] ?? 'MCQ').toString());
     }
-    final id = _uuid.v4();
+    final cleanCode = versionCode.trim().toUpperCase();
     final now = DateTime.now().toUtc();
     final encoded = jsonEncode(frozenQuestions);
+    final hash = ExamVersionSnapshotEntity.computeSnapshotHash(frozenQuestions);
+    final questionIds = frozenQuestions
+        .map((q) => (q['id'] ?? q['source_question_id'] ?? '').toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+
+    var versionId = _uuid.v4();
+    var resolvedTotal = totalMarks;
+    var serverConfirmed = false;
+    final commandPayload = <String, dynamic>{
+      'institution_id': institutionId,
+      'exam_id': examId,
+      'version_code': cleanCode,
+      'question_ids': questionIds,
+      'idempotency_key': 'exam-ver:$examId:$cleanCode',
+    };
+
+    final session = _activeSession;
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        final resp = await _gateway.workflows.invokeWorkflow(
+          workflowName: 'exam-create-version',
+          payload: commandPayload,
+          accessToken: session.accessToken!,
+        );
+        final serverId = resp['exam_version_id']?.toString();
+        if (serverId != null && serverId.isNotEmpty) {
+          versionId = serverId;
+        }
+        final serverMarks = (resp['total_marks'] as num?)?.toDouble();
+        if (serverMarks != null && serverMarks > 0) {
+          resolvedTotal = serverMarks;
+        }
+        serverConfirmed = true;
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
+    // With a cloud gateway configured, NEVER present an unconfirmed offline version as locked!
+    final effectiveLocked = _hasCloudGateway ? serverConfirmed : true;
+    final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
 
     await _db.transaction(() async {
-      await _db.into(_db.examVersionSnapshots).insert(
+      await _db.into(_db.examVersionSnapshots).insertOnConflictUpdate(
             ExamVersionSnapshotsCompanion.insert(
-              id: id,
+              id: versionId,
               institutionId: institutionId,
               examId: examId,
-              versionCode: versionCode.trim().toUpperCase(),
-              totalMarks: totalMarks,
+              versionCode: cleanCode,
+              isLocked: Value(effectiveLocked),
+              serverConfirmed: Value(serverConfirmed),
+              totalMarks: resolvedTotal,
               questionsSnapshotJson: encoded,
+              snapshotHash: Value(hash),
               lockedAt: now,
               createdAt: now,
-              syncStatus: const Value(SyncStateValues.pending),
+              syncStatus: Value(syncState),
             ),
           );
+      if (!serverConfirmed) {
+        await _db.enqueueServerCommand(
+          functionName: 'exam-create-version',
+          requestId: 'exam-ver:$examId:$cleanCode',
+          institutionId: institutionId,
+          body: <String, dynamic>{...commandPayload, 'local_snapshot_id': versionId},
+          timestampUtc: now,
+        );
+      }
     });
 
     return ExamVersionSnapshotEntity(
-      id: id,
+      id: versionId,
       institutionId: institutionId,
       examId: examId,
-      versionCode: versionCode.trim().toUpperCase(),
-      isLocked: true,
-      totalMarks: totalMarks,
+      versionCode: cleanCode,
+      isLocked: effectiveLocked,
+      serverConfirmed: serverConfirmed,
+      totalMarks: resolvedTotal,
       questionsSnapshotJson: encoded,
+      snapshotHash: hash,
       lockedAt: now,
     );
   }
@@ -1208,14 +1431,23 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
       examId: row.examId,
       versionCode: row.versionCode,
       isLocked: row.isLocked,
+      serverConfirmed: row.serverConfirmed,
       totalMarks: row.totalMarks,
       questionsSnapshotJson: row.questionsSnapshotJson,
+      snapshotHash: row.snapshotHash,
       lockedAt: row.lockedAt,
     );
   }
 
+  @override
+  Future<bool> verifyExamVersionSnapshotIntegrity(String snapshotId) async {
+    final entity = await getExamVersionSnapshot(snapshotId);
+    if (entity == null) return false;
+    return entity.verifySnapshotIntegrity();
+  }
+
   // --------------------------------------------------------------------------
-  // 5. Results Separation (Review -> Approve -> Publish)
+  // 5. Results Separation (Review -> Approve -> Publish) — Server-Authoritative
   // --------------------------------------------------------------------------
 
   @override
@@ -1226,30 +1458,68 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     String? reason,
   }) async {
     final now = DateTime.now().toUtc();
-    await _db.transaction(() async {
-      final sub = await (_db.select(_db.submissions)
-            ..where((s) => s.id.equals(submissionId) & s.institutionId.equals(institutionId)))
-          .getSingleOrNull();
-      if (sub == null) throw StateError('SUBMISSION_NOT_FOUND: $submissionId');
-      if (sub.requiresReview) {
-        throw StateError(
-          'REVIEW_REQUIRED_BEFORE_APPROVAL: لا يمكن اعتماد ورقة ما زالت تحتوي حالات غامضة تتطلب مراجعة بشرية.',
-        );
-      }
+    final sub = await (_db.select(_db.submissions)
+          ..where((s) => s.id.equals(submissionId) & s.institutionId.equals(institutionId)))
+        .getSingleOrNull();
+    if (sub == null) throw StateError('SUBMISSION_NOT_FOUND: $submissionId');
+    if (sub.requiresReview) {
+      throw StateError(
+        'REVIEW_REQUIRED_BEFORE_APPROVAL: لا يمكن اعتماد ورقة ما زالت تحتوي حالات غامضة تتطلب مراجعة بشرية.',
+      );
+    }
 
+    final commandPayload = <String, dynamic>{
+      'action': 'approve_sheet',
+      'institution_id': institutionId,
+      'sheet_id': submissionId,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'idempotency_key': 'approve:$submissionId',
+    };
+
+    var serverConfirmed = false;
+    final session = _activeSession;
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        await _gateway.workflows.invokeWorkflow(
+          workflowName: 'results-approve-and-publish',
+          payload: commandPayload,
+          accessToken: session.accessToken!,
+        );
+        serverConfirmed = true;
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
+    final nextApprovalStatus =
+        (_hasCloudGateway && !serverConfirmed) ? 'pending_server_approval' : 'approved';
+    final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
+
+    await _db.transaction(() async {
       await (_db.update(_db.submissions)..where((s) => s.id.equals(submissionId))).write(
         SubmissionsCompanion(
-          isManualOverride: const Value(true),
+          approvalStatus: Value(nextApprovalStatus),
           updatedAt: Value(now),
-          syncStatus: const Value(SyncStateValues.pending),
+          syncStatus: Value(syncState),
         ),
       );
+
+      if (!serverConfirmed) {
+        await _db.enqueueServerCommand(
+          functionName: 'results-approve-and-publish',
+          requestId: 'approve:$submissionId',
+          institutionId: institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
+      }
 
       await _db.appendAuditLog(
         institutionId: institutionId,
         actorUserId: actorUserId,
         actorRole: 'results_approver',
-        action: 'SUBMISSION_APPROVED',
+        action: serverConfirmed ? 'SUBMISSION_APPROVED' : 'SUBMISSION_APPROVAL_QUEUED',
         entityType: 'submissions',
         entityId: submissionId,
         reason: reason,
@@ -1257,6 +1527,8 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           'exam_id': sub.examId,
           'student_id': sub.studentId,
           'final_score': sub.finalScore,
+          'approval_status': nextApprovalStatus,
+          'server_confirmed': serverConfirmed,
         },
       );
     });
@@ -1270,54 +1542,82 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     String? reason,
   }) async {
     final now = DateTime.now().toUtc();
-    await _db.transaction(() async {
-      final unresolved = await (_db.select(_db.submissions)
-            ..where(
-              (s) =>
-                  s.institutionId.equals(institutionId) &
-                  s.examId.equals(examId) &
-                  s.requiresReview.equals(true) &
-                  s.deletedAt.isNull(),
-            ))
-          .get();
-      if (unresolved.isNotEmpty) {
-        throw StateError(
-          'UNRESOLVED_REVIEWS_EXIST: يوجد ${unresolved.length} ورقة لم تُراجع بشرياً بعد — أكمل المراجعة قبل نشر النتائج.',
-        );
-      }
+    final unresolved = await (_db.select(_db.submissions)
+          ..where(
+            (s) =>
+                s.institutionId.equals(institutionId) &
+                s.examId.equals(examId) &
+                s.requiresReview.equals(true) &
+                s.deletedAt.isNull(),
+          ))
+        .get();
+    if (unresolved.isNotEmpty) {
+      throw StateError(
+        'UNRESOLVED_REVIEWS_EXIST: يوجد ${unresolved.length} ورقة لم تُراجع بشرياً بعد — أكمل المراجعة قبل نشر النتائج.',
+      );
+    }
 
+    final commandPayload = <String, dynamic>{
+      'action': 'publish_exam',
+      'institution_id': institutionId,
+      'exam_id': examId,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'idempotency_key': 'publish:$examId',
+    };
+
+    var serverConfirmed = false;
+    final session = _activeSession;
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        await _gateway.workflows.invokeWorkflow(
+          workflowName: 'results-approve-and-publish',
+          payload: commandPayload,
+          accessToken: session.accessToken!,
+        );
+        serverConfirmed = true;
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
+    final nextExamStatus =
+        (_hasCloudGateway && !serverConfirmed) ? 'pending_server_publish' : 'published';
+    final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
+
+    await _db.transaction(() async {
       await (_db.update(_db.exams)
             ..where((e) => e.id.equals(examId) & e.institutionId.equals(institutionId)))
           .write(
         ExamsCompanion(
-          status: const Value('published'),
+          status: Value(nextExamStatus),
           updatedAt: Value(now),
-          syncStatus: const Value(SyncStateValues.pending),
+          syncStatus: Value(syncState),
         ),
       );
 
-      await _db.enqueueOutboxChange(
-        entityType: 'exams',
-        entityId: examId,
-        operation: 'upsert',
-        supabasePayload: <String, dynamic>{
-          'id': examId,
-          'institution_id': institutionId,
-          'status': 'published',
-          'results_published_at': now.toIso8601String(),
-          'updated_at': now.toIso8601String(),
-        },
-        timestampUtc: now,
-      );
+      if (!serverConfirmed) {
+        await _db.enqueueServerCommand(
+          functionName: 'results-approve-and-publish',
+          requestId: 'publish:$examId',
+          institutionId: institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
+      }
 
       await _db.appendAuditLog(
         institutionId: institutionId,
         actorUserId: actorUserId,
         actorRole: 'results_approver',
-        action: 'EXAM_RESULTS_PUBLISHED',
+        action: serverConfirmed ? 'EXAM_RESULTS_PUBLISHED' : 'EXAM_RESULTS_PUBLISH_QUEUED',
         entityType: 'exams',
         entityId: examId,
         reason: reason,
+        metadata: <String, dynamic>{
+          'status': nextExamStatus,
+          'server_confirmed': serverConfirmed,
+        },
       );
     });
   }

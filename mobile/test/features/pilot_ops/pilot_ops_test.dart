@@ -91,6 +91,22 @@ void main() {
       final c2 = await instRepo.upsertAcademicUnit(institutionId: inst.id, name: 'Grade 9B', unitLevel: 'class');
       final subj = await instRepo.upsertSubject(institutionId: inst.id, code: 'MATH', name: 'Math');
 
+      // Seed active assignments for teacher-1 on both classes (B5 repo-level eligibility guard)
+      await instRepo.upsertTeacherAssignment(
+        institutionId: inst.id,
+        teacherId: 'teacher-1',
+        subjectId: subj.id,
+        academicUnitId: c1.id,
+        academicYearId: year.id,
+      );
+      await instRepo.upsertTeacherAssignment(
+        institutionId: inst.id,
+        teacherId: 'teacher-1',
+        subjectId: subj.id,
+        academicUnitId: c2.id,
+        academicYearId: year.id,
+      );
+
       await pilotRepo.upsertTimetableSlot(
         institutionId: inst.id,
         academicYearId: year.id,

@@ -149,6 +149,9 @@ Deno.serve(async (req: Request) => {
       });
 
       if (!insErr) {
+        await adminClient.schema("private").rpc("recalculate_student_fee_account", {
+          p_account_id: acct.id,
+        });
         createdCount += 1;
       } else {
         skippedCount += 1;

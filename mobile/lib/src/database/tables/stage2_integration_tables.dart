@@ -160,8 +160,10 @@ class ExamVersionSnapshots extends Table {
   TextColumn get examId => text()();
   TextColumn get versionCode => text()();
   BoolColumn get isLocked => boolean().withDefault(const Constant(true))();
+  BoolColumn get serverConfirmed => boolean().withDefault(const Constant(false))();
   RealColumn get totalMarks => real()();
   TextColumn get questionsSnapshotJson => text()();
+  TextColumn get snapshotHash => text().nullable()();
   DateTimeColumn get lockedAt => dateTime()();
   DateTimeColumn get createdAt => dateTime()();
   TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.pending))();

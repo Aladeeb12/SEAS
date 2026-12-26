@@ -44,7 +44,14 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
   Future<AuthSession?> build() async {
     final auth = ref.watch(supabaseAuthServiceProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
-    return auth.loadSavedSession(studentRepo: studentRepo);
+    final loaded = await auth.loadSavedSession(studentRepo: studentRepo);
+    ref.read(activeSessionHolderProvider).current = loaded;
+    return loaded;
+  }
+
+  void _setSession(AuthSession? session) {
+    ref.read(activeSessionHolderProvider).current = session;
+    state = AsyncData(session);
   }
 
   Future<AuthSession> signInWithCloud({
@@ -62,7 +69,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
       studentRepo: studentRepo,
       fallbackLocalSession: current,
     );
-    state = AsyncData(session);
+    _setSession(session);
     return session;
   }
 
@@ -81,7 +88,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
       studentRepo: studentRepo,
       userRepo: userRepo,
     );
-    state = AsyncData(session);
+    _setSession(session);
     return session;
   }
 
@@ -90,6 +97,8 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
   }
 
   /// Stage 2/3: Switches active institution strictly for THIS device session.
+  /// Pending outbox rows of the previous institution remain safely tagged with
+  /// their original `institution_id` and are NEVER pushed under the new session.
   Future<AuthSession?> switchActiveInstitution(String targetInstitutionId) async {
     final current = state.valueOrNull;
     if (current == null || !current.hasCloudToken) return current;
@@ -97,7 +106,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
           currentSession: current,
           targetInstitutionId: targetInstitutionId,
         );
-    state = AsyncData(updated);
+    _setSession(updated);
     return updated;
   }
 
@@ -136,7 +145,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
       studentRepo: studentRepo,
       userRepo: userRepo,
     );
-    state = AsyncData(session);
+    _setSession(session);
     return session;
   }
 
@@ -153,7 +162,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
       institutionType: institutionType,
     );
     await ref.read(supabaseAuthServiceProvider).saveSession(updated);
-    state = AsyncData(updated);
+    _setSession(updated);
   }
 
   Future<void> signOutToOffline() async {
@@ -161,13 +170,13 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     if (current == null) return;
     final auth = ref.read(supabaseAuthServiceProvider);
     final offline = await auth.signOutToOfflineMode(current);
-    state = AsyncData(offline);
+    _setSession(offline);
   }
 
   Future<void> signOutCompletely() async {
     final current = state.valueOrNull;
     await ref.read(supabaseAuthServiceProvider).clearSession(accessToken: current?.accessToken);
-    state = const AsyncData(null);
+    _setSession(null);
   }
 }
 

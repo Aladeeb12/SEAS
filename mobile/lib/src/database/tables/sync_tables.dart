@@ -8,12 +8,25 @@ class SyncOutboxEntries extends Table {
   String get tableName => 'sync_outbox';
 
   TextColumn get id => text()(); // UUID v4
-  TextColumn get entityType => text()(); // institutions | academic_units | students | exams | submissions
-  TextColumn get entityId => text()(); // UUID of the modified entity
-  TextColumn get operation => text()(); // UPSERT | DELETE
+  TextColumn get entityType => text()(); // institutions | students | ... | `fn:<edge-function>` for server commands
+  TextColumn get entityId => text()(); // UUID of the modified entity (or request id for server commands)
+  TextColumn get operation => text()(); // UPSERT | DELETE | RPC
   TextColumn get payloadJson => text()(); // Ready-to-upsert Supabase JSON payload
   IntColumn get retryCount => integer().withDefault(const Constant(0))();
   TextColumn get lastError => text().nullable()();
+
+  /// Tenant that owned the session when the mutation was created. Rows are only pushed
+  /// while the SAME institution is active, so a session switch can never leak or mis-attribute them.
+  TextColumn get institutionId => text().nullable()();
+
+  /// `pending` (eligible for push) | `dead` (permanent failure, needs human action; data is kept).
+  TextColumn get status => text().withDefault(const Constant('pending'))();
+
+  /// Exponential-backoff gate: the row is skipped until this UTC instant.
+  DateTimeColumn get nextRetryAt => dateTime().nullable()();
+
+  /// `transient` | `permanent` | `duplicate` classification of the last failure.
+  TextColumn get errorClass => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
 

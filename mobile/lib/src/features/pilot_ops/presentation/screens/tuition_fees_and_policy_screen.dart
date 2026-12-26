@@ -656,6 +656,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                 final p = payments[idx];
                 final stName = stuMap[p.studentId]?.fullName ?? p.studentId;
                 final isPending = p.paymentStatus == 'pending' || p.paymentStatus == 'submitted';
+                final isAwaitingServer = p.paymentStatus.startsWith('pending_server_');
                 return Card(
                   child: ListTile(
                     leading: Icon(
@@ -709,7 +710,16 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                             spacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Chip(label: Text(p.paymentStatus)),
+                              Chip(
+                                label: Text(
+                                  isAwaitingServer
+                                      ? s.t('بانتظار تأكيد الخادم', 'Awaiting Server')
+                                      : p.paymentStatus,
+                                ),
+                                backgroundColor: isAwaitingServer
+                                    ? tokens.warning.withAlpha(35)
+                                    : null,
+                              ),
                               if (p.paymentStatus == 'verified' && widget.canApprovePayments)
                                 OutlinedButton.icon(
                                   onPressed: () => unawaited(_openReversePaymentDialog(p)),

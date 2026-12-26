@@ -68,7 +68,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   static QueryExecutor _openPersistentConnection() {
     return driftDatabase(name: 'seas_omr_enterprise_v4');
@@ -142,6 +142,19 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(studentFeeCharges);
           await m.createTable(questionGroups);
           await m.createTable(examVersionSnapshots);
+        }
+        if (from < 6) {
+          await m.addColumn(syncOutboxEntries, syncOutboxEntries.institutionId);
+          await m.addColumn(syncOutboxEntries, syncOutboxEntries.status);
+          await m.addColumn(syncOutboxEntries, syncOutboxEntries.nextRetryAt);
+          await m.addColumn(syncOutboxEntries, syncOutboxEntries.errorClass);
+          await m.addColumn(submissions, submissions.approvalStatus);
+          await m.addColumn(examVersionSnapshots, examVersionSnapshots.serverConfirmed);
+          await m.addColumn(examVersionSnapshots, examVersionSnapshots.snapshotHash);
+          // Backfill tenant ownership of legacy rows from their own payload.
+          await customStatement(
+            "UPDATE sync_outbox SET institution_id = json_extract(payload_json, '\$.institution_id') WHERE institution_id IS NULL",
+          );
         }
         await _createPerformanceIndexes();
       },
@@ -217,9 +230,15 @@ class AppDatabase extends _$AppDatabase {
     required String operation,
     required Map<String, dynamic> supabasePayload,
     DateTime? timestampUtc,
+    String? institutionId,
   }) async {
     final now = (timestampUtc ?? DateTime.now()).toUtc();
     final encoded = jsonEncode(supabasePayload);
+    // Tenant ownership of the row is captured at creation time, never at push time.
+    final ownerInstitutionId = institutionId ??
+        (entityType == 'institutions'
+            ? supabasePayload['id'] as String?
+            : supabasePayload['institution_id'] as String?);
 
     final existing = await (select(syncOutboxEntries)
           ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(entityId)))
@@ -232,6 +251,10 @@ class AppDatabase extends _$AppDatabase {
           payloadJson: Value(encoded),
           retryCount: const Value(0),
           lastError: const Value(null),
+          institutionId: Value(ownerInstitutionId),
+          status: const Value('pending'),
+          nextRetryAt: const Value(null),
+          errorClass: const Value(null),
           updatedAt: Value(now),
         ),
       );
@@ -245,10 +268,42 @@ class AppDatabase extends _$AppDatabase {
         entityId: entityId,
         operation: operation,
         payloadJson: encoded,
+        institutionId: Value(ownerInstitutionId),
         createdAt: now,
         updatedAt: now,
       ),
     );
+  }
+
+  /// Queues a server-authoritative command (Edge Function) that MUST be confirmed by the
+  /// backend before any local state is finalized. Stored in the same transactional outbox
+  /// (`entity_type = 'fn:<function-name>'`, `operation = 'RPC'`) so it survives restarts.
+  Future<void> enqueueServerCommand({
+    required String functionName,
+    required String requestId,
+    required String institutionId,
+    required Map<String, dynamic> body,
+    DateTime? timestampUtc,
+  }) {
+    return enqueueOutboxChange(
+      entityType: 'fn:$functionName',
+      entityId: requestId,
+      operation: 'RPC',
+      institutionId: institutionId,
+      supabasePayload: <String, dynamic>{...body, 'institution_id': institutionId},
+      timestampUtc: timestampUtc,
+    );
+  }
+
+  /// `true` when a not-yet-confirmed server command of [functionName] targets [targetKey].
+  Future<bool> hasPendingServerCommand({
+    required String functionName,
+    required String targetKey,
+  }) async {
+    final rows = await (select(syncOutboxEntries)
+          ..where((t) => t.entityType.equals('fn:$functionName') & t.payloadJson.contains(targetKey)))
+        .get();
+    return rows.isNotEmpty;
   }
 
   /// Records a local immutable audit trail entry mirroring `public.audit_logs`.
@@ -285,11 +340,58 @@ class AppDatabase extends _$AppDatabase {
     return query.watchSingle().map((row) => row.read(countExp) ?? 0);
   }
 
+  /// Watches pending (non-dead) outbox count strictly scoped to [institutionId].
+  Stream<int> watchPendingOutboxCountForInstitution(String institutionId) {
+    final countExp = syncOutboxEntries.id.count();
+    final query = selectOnly(syncOutboxEntries)
+      ..addColumns([countExp])
+      ..where(
+        syncOutboxEntries.institutionId.equals(institutionId) &
+            syncOutboxEntries.status.equals('pending'),
+      );
+    return query.watchSingle().map((row) => row.read(countExp) ?? 0);
+  }
+
+  /// Counts pending (non-dead) outbox rows strictly scoped to [institutionId].
+  Future<int> countPendingOutboxForInstitution(String institutionId) async {
+    final rows = await (select(syncOutboxEntries)
+          ..where(
+            (t) => t.institutionId.equals(institutionId) & t.status.equals('pending'),
+          ))
+        .get();
+    return rows.length;
+  }
+
+  /// Watches dead-lettered outbox rows requiring operator intervention (data preserved).
+  Stream<List<SyncOutboxRow>> watchDeadOutboxEntries(String institutionId) {
+    return (select(syncOutboxEntries)
+          ..where((t) => t.institutionId.equals(institutionId) & t.status.equals('dead'))
+          ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
+        .watch();
+  }
+
+  /// Re-arms a dead-lettered outbox row for retry once the operator resolved the root cause.
+  Future<void> retryDeadOutboxEntry(String outboxId) async {
+    await (update(syncOutboxEntries)..where((t) => t.id.equals(outboxId))).write(
+      const SyncOutboxEntriesCompanion(
+        status: Value('pending'),
+        retryCount: Value(0),
+        nextRetryAt: Value(null),
+        errorClass: Value(null),
+      ),
+    );
+  }
+
   /// Reads the incremental pull watermark (`last_pulled_at`) for a synced table.
   Future<DateTime> getSyncCursor(String tableNameKey) async {
     final row = await (select(syncCursors)..where((t) => t.tableNameKey.equals(tableNameKey)))
         .getSingleOrNull();
     return row?.lastPulledAtUtc ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  }
+
+  /// Tenant-scoped incremental pull watermark so switching institutions NEVER skips remote changes.
+  Future<DateTime> getSyncCursorForInstitution(String institutionId, String tableNameKey) {
+    return getSyncCursor('$institutionId::$tableNameKey');
   }
 
   /// Advances the incremental pull watermark (`last_pulled_at`) for a synced table.
@@ -300,5 +402,14 @@ class AppDatabase extends _$AppDatabase {
         lastPulledAtUtc: cursorUtc.toUtc(),
       ),
     );
+  }
+
+  /// Tenant-scoped incremental pull watermark setter.
+  Future<void> setSyncCursorForInstitution(
+    String institutionId,
+    String tableNameKey,
+    DateTime cursorUtc,
+  ) {
+    return setSyncCursor('$institutionId::$tableNameKey', cursorUtc);
   }
 }

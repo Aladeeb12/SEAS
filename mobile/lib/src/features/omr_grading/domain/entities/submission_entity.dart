@@ -21,6 +21,7 @@ class SubmissionEntity {
   final int doubleMarkCount;
   final bool requiresReview;
   final bool isManualOverride;
+  final String approvalStatus;
   final String? localSheetImagePath;
   final String? remoteSheetImagePath;
   final String? devicePlatform;
@@ -47,6 +48,7 @@ class SubmissionEntity {
     required this.doubleMarkCount,
     required this.requiresReview,
     this.isManualOverride = false,
+    this.approvalStatus = 'auto_graded',
     this.localSheetImagePath,
     this.remoteSheetImagePath,
     this.devicePlatform,

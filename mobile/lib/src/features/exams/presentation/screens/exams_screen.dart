@@ -587,8 +587,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                             for (final v in versions)
                                               Chip(
                                                 visualDensity: VisualDensity.compact,
-                                                avatar: const Icon(Icons.lock, size: 14),
-                                                label: Text('نسخة ${v.versionCode} (${v.totalMarks.toStringAsFixed(0)} درجة)'),
+                                                avatar: Icon(
+                                                  v.isLocked ? Icons.lock : Icons.hourglass_top,
+                                                  size: 14,
+                                                  color: v.isLocked ? SeasTheme.navyPrimary : SeasTheme.warningAmber,
+                                                ),
+                                                label: Text(
+                                                  v.isLocked
+                                                      ? 'نسخة ${v.versionCode} (${v.totalMarks.toStringAsFixed(0)} درجة)'
+                                                      : 'نسخة ${v.versionCode} — مسودة بانتظار قفل الخادم',
+                                                ),
                                               ),
                                           ],
                                         ),

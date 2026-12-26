@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 // Pure domain entities and repository interface for SEAS OMR Stage 2 & Stage 3 Functional Workflows.
 //
 // Covers:
@@ -149,8 +153,10 @@ class ExamVersionSnapshotEntity {
   final String examId;
   final String versionCode;
   final bool isLocked;
+  final bool serverConfirmed;
   final double totalMarks;
   final String questionsSnapshotJson;
+  final String? snapshotHash;
   final DateTime lockedAt;
 
   const ExamVersionSnapshotEntity({
@@ -159,10 +165,43 @@ class ExamVersionSnapshotEntity {
     required this.examId,
     required this.versionCode,
     required this.isLocked,
+    this.serverConfirmed = false,
     required this.totalMarks,
     required this.questionsSnapshotJson,
+    this.snapshotHash,
     required this.lockedAt,
   });
+
+  /// Canonical SHA-256 hash over frozen version questions (order, text, answer, marks, options).
+  static String computeSnapshotHash(List<Map<String, dynamic>> frozenQuestions) {
+    final canonical = frozenQuestions
+        .map(
+          (q) => <String, dynamic>{
+            'id': (q['id'] ?? q['source_question_id'] ?? '').toString(),
+            'question_number': q['question_number'],
+            'question_type': (q['question_type'] ?? 'MCQ').toString().toUpperCase(),
+            'question_text': (q['question_text'] ?? '').toString(),
+            'correct_answer': (q['correct_answer'] ?? '').toString(),
+            'max_marks': (q['max_marks'] as num?)?.toDouble() ?? 1.0,
+            'options': q['options'] ?? const <dynamic>[],
+          },
+        )
+        .toList();
+    return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
+  }
+
+  /// Verifies that [questionsSnapshotJson] still matches [snapshotHash] bit-for-bit.
+  bool verifySnapshotIntegrity() {
+    if (snapshotHash == null || snapshotHash!.isEmpty) return false;
+    try {
+      final decoded = (jsonDecode(questionsSnapshotJson) as List<dynamic>)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      return computeSnapshotHash(decoded) == snapshotHash;
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 abstract interface class Stage2IntegrationRepository {
@@ -336,6 +375,9 @@ abstract interface class Stage2IntegrationRepository {
   });
 
   Future<ExamVersionSnapshotEntity?> getExamVersionSnapshot(String snapshotId);
+
+  /// Recomputes SHA-256 over the stored snapshot payload and verifies it matches `snapshotHash`.
+  Future<bool> verifyExamVersionSnapshotIntegrity(String snapshotId);
 
   // 5. Results Separation (Review -> Approve -> Publish)
   Future<void> approveExamSubmission({

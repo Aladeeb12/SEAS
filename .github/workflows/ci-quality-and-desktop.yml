@@ -2,16 +2,47 @@ name: SEAS OMR CI (Analyze, Test & Windows Desktop)
 
 on:
   push:
-    branches: [ main, develop, 'verify/**', 'feature/**' ]
+    branches: [ main, develop, 'verify/**', 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
       - 'supabase/functions/**'
+      - 'supabase/migrations/**'
+      - 'supabase/migrations_rollback/**'
+      - 'supabase/tests/**'
       - '.github/workflows/ci-quality-and-desktop.yml'
   pull_request:
     branches: [ main, develop ]
   workflow_dispatch:
 
 jobs:
+  postgres17-migrations-and-http-rls:
+    name: PostgreSQL 17 Migrations, Rollback & HTTP RLS Suite
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Run 18 Migrations, 6 SQL Suites, Rollback/Reapply & Local HTTP RLS Tests
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: seas_ci_e2e
+        run: python3 -u supabase/tests/ci_run_pg17_suite.py
+
   deno-check-edge-functions:
     name: Deno Check Supabase Edge Functions
     runs-on: ubuntu-latest

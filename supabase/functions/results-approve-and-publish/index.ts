@@ -76,45 +76,21 @@ Deno.serve(async (req: Request) => {
       const sheetId = String(body.sheet_id ?? "").trim();
       if (!sheetId) return jsonResponse({ error: "INVALID_INPUT: sheet_id is required." }, 400);
 
-      const { data: sheet } = await adminClient
-        .from("answer_sheets")
-        .select("id, exam_id, student_id, approval_status, final_score")
-        .eq("id", sheetId)
-        .eq("institution_id", instId)
-        .is("deleted_at", null)
-        .maybeSingle();
-
-      if (!sheet) return jsonResponse({ error: "ANSWER_SHEET_NOT_FOUND" }, 404);
-      if (sheet.approval_status === "pending_review") {
-        return jsonResponse(
-          { error: "REVIEW_REQUIRED_BEFORE_APPROVAL: Complete human review before approving." },
-          400,
-        );
+      // Atomic server transaction: review guard + approval + official result recompute + audit log.
+      const { data: appData, error: appErr } = await adminClient.schema("private").rpc(
+        "approve_answer_sheet_atomic",
+        {
+          p_institution_id: instId,
+          p_sheet_id: sheetId,
+          p_actor_id: ctx.userId,
+          p_reason: reason,
+        },
+      );
+      if (appErr) {
+        const m = appErr.message ?? "APPROVE_FAILED";
+        return jsonResponse({ error: m }, m.includes("ANSWER_SHEET_NOT_FOUND") ? 404 : 400);
       }
-
-      const { error: appErr } = await adminClient
-        .from("answer_sheets")
-        .update({
-          approval_status: "approved",
-          approved_by: ctx.userId,
-          approved_at: new Date().toISOString(),
-        })
-        .eq("id", sheetId)
-        .eq("institution_id", instId);
-
-      if (appErr) return jsonResponse({ error: `APPROVE_FAILED: ${appErr.message}` }, 400);
-
-      await appendAuditLog(adminClient, {
-        institutionId: instId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.primaryRole ?? "results_approver",
-        action: "ANSWER_SHEET_APPROVED",
-        entityType: "answer_sheets",
-        entityId: sheetId,
-        reason,
-        metadata: { exam_id: sheet.exam_id, student_id: sheet.student_id, final_score: sheet.final_score },
-      });
-      return jsonResponse({ status: "approved", sheet_id: sheetId }, 200);
+      return jsonResponse({ status: "approved", sheet_id: sheetId, result: appData }, 200);
     }
 
     if (action === "publish_exam") {
@@ -124,43 +100,21 @@ Deno.serve(async (req: Request) => {
       const examId = String(body.exam_id ?? "").trim();
       if (!examId) return jsonResponse({ error: "INVALID_INPUT: exam_id is required." }, 400);
 
-      const { data: unresolved } = await adminClient
-        .from("answer_sheets")
-        .select("id")
-        .eq("institution_id", instId)
-        .eq("exam_id", examId)
-        .eq("approval_status", "pending_review")
-        .eq("is_excluded_from_scoring", false)
-        .is("deleted_at", null);
-
-      if ((unresolved ?? []).length > 0) {
-        return jsonResponse(
-          { error: `UNRESOLVED_REVIEWS_EXIST: ${(unresolved ?? []).length} sheet(s) still require review.` },
-          400,
-        );
+      // Atomic server transaction: unresolved-review guard + publish stamp + audit log.
+      const { data: pubData, error: pubErr } = await adminClient.schema("private").rpc(
+        "publish_exam_results_atomic",
+        {
+          p_institution_id: instId,
+          p_exam_id: examId,
+          p_actor_id: ctx.userId,
+          p_reason: reason,
+        },
+      );
+      if (pubErr) {
+        const m = pubErr.message ?? "PUBLISH_FAILED";
+        return jsonResponse({ error: m }, m.includes("EXAM_NOT_FOUND") ? 404 : 400);
       }
-
-      const { error: pubErr } = await adminClient
-        .from("exams")
-        .update({
-          results_published_at: new Date().toISOString(),
-          results_published_by: ctx.userId,
-        })
-        .eq("id", examId)
-        .eq("institution_id", instId);
-
-      if (pubErr) return jsonResponse({ error: `PUBLISH_FAILED: ${pubErr.message}` }, 400);
-
-      await appendAuditLog(adminClient, {
-        institutionId: instId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.primaryRole ?? "results_approver",
-        action: "EXAM_RESULTS_PUBLISHED",
-        entityType: "exams",
-        entityId: examId,
-        reason,
-      });
-      return jsonResponse({ status: "published", exam_id: examId }, 200);
+      return jsonResponse({ status: "published", exam_id: examId, result: pubData }, 200);
     }
 
     if (action === "post_approval_correction") {

@@ -15,3 +15,15 @@ final pendingSyncCountProvider = StreamProvider<int>((ref) {
   final db = ref.watch(appDatabaseProvider);
   return db.watchPendingOutboxCount();
 });
+
+/// Live stream of pending outbox entries strictly scoped to the active institution.
+final pendingSyncCountForInstitutionProvider = StreamProvider.family<int, String>((ref, institutionId) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.watchPendingOutboxCountForInstitution(institutionId);
+});
+
+/// Live stream of dead-lettered (permanent-failure) sync outbox rows for the active institution.
+final deadSyncOutboxCountProvider = StreamProvider.family<int, String>((ref, institutionId) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.watchDeadOutboxEntries(institutionId).map((rows) => rows.length);
+});

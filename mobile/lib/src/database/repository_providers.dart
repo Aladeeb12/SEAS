@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/backend/active_session_holder.dart';
 import '../core/backend/backend_gateway.dart';
 import '../core/security/secure_token_store.dart';
 import '../features/academic/data/repositories/drift_institutional_repository.dart';
@@ -24,6 +25,11 @@ import 'database_providers.dart';
 /// Provider-Independent Backend Abstraction (`v1.0` wired to Supabase Cloud SaaS).
 final backendGatewayProvider = Provider<BackendGateway>((ref) {
   return SupabaseBackendAdapter().asBackendGateway();
+});
+
+/// Shared active session holder updated by [AuthSessionNotifier] for server-authoritative repositories.
+final activeSessionHolderProvider = Provider<ActiveSessionHolder>((ref) {
+  return ActiveSessionHolder();
 });
 
 /// OS-Encrypted Token & Session Store (`S1` Remediation — overridable in tests).
@@ -57,9 +63,17 @@ final submissionRepositoryProvider = Provider<SubmissionRepository>((ref) {
 });
 
 final pilotOperationsRepositoryProvider = Provider<PilotOperationsRepository>((ref) {
-  return DriftPilotOperationsRepository(ref.watch(appDatabaseProvider));
+  return DriftPilotOperationsRepository(
+    ref.watch(appDatabaseProvider),
+    gateway: ref.watch(backendGatewayProvider),
+    sessionHolder: ref.watch(activeSessionHolderProvider),
+  );
 });
 
 final stage2IntegrationRepositoryProvider = Provider<Stage2IntegrationRepository>((ref) {
-  return DriftStage2IntegrationRepository(ref.watch(appDatabaseProvider));
+  return DriftStage2IntegrationRepository(
+    ref.watch(appDatabaseProvider),
+    gateway: ref.watch(backendGatewayProvider),
+    sessionHolder: ref.watch(activeSessionHolderProvider),
+  );
 });

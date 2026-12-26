@@ -128,7 +128,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
     final s = SeasStrings.of(context);
     final tokens = SeasTheme.tokensOf(context);
     final session = widget.session;
-    final pendingCount = ref.watch(pendingSyncCountProvider).valueOrNull ?? 0;
+    final pendingCount =
+        ref.watch(pendingSyncCountForInstitutionProvider(session.institutionId)).valueOrNull ?? 0;
     final studentRepo = ref.watch(studentRepositoryProvider);
 
     return StreamBuilder<InstitutionEntity?>(

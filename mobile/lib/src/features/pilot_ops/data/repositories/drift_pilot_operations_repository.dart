@@ -1,20 +1,125 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../../core/backend/active_session_holder.dart';
+import '../../../../core/backend/backend_gateway.dart';
 import '../../../../database/app_database.dart';
 import '../../../../database/tables/core_tables.dart';
+import '../../../auth/domain/entities/auth_session.dart';
 import '../../domain/entities/pilot_entities.dart';
 import '../../domain/repositories/pilot_operations_repository.dart';
 
 /// Transactional Drift implementation of [PilotOperationsRepository] enforcing
-/// all Rapid School Pilot invariants locally + queueing idempotent outbox syncs.
+/// all Rapid School Pilot & Stage 3 invariants locally + server-authoritative
+/// Edge Functions + full tenant-scoped `sync_outbox` queuing.
 class DriftPilotOperationsRepository implements PilotOperationsRepository {
   final AppDatabase _db;
+  final BackendGateway? _gateway;
+  final ActiveSessionHolder? _sessionHolder;
   static const Uuid _uuid = Uuid();
 
-  const DriftPilotOperationsRepository(this._db);
+  const DriftPilotOperationsRepository(
+    this._db, {
+    BackendGateway? gateway,
+    ActiveSessionHolder? sessionHolder,
+  })  : _gateway = gateway,
+        _sessionHolder = sessionHolder;
+
+  AuthSession? get _activeSession => _sessionHolder?.current;
+  bool get _hasCloudGateway => _gateway != null;
+
+  bool _isTransientNetworkError(Object err) {
+    if (err is SocketException || err is TimeoutException || err is HandshakeException) {
+      return true;
+    }
+    final msg = err.toString().toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('timeout') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('connection refused') ||
+        msg.contains('connection closed') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('[500]') ||
+        msg.contains('[502]') ||
+        msg.contains('[503]') ||
+        msg.contains('[504]') ||
+        msg.contains('[429]');
+  }
+
+  void _bindSessionContext(AuthSession session) {
+    _gateway?.auth.setSessionContext(
+      sessionKey: session.sessionKey,
+      activeInstitutionId: session.institutionId.isEmpty ? null : session.institutionId,
+    );
+  }
+
+  /// Resolves active [TeacherProfileRow] and verifies an active teaching assignment
+  /// for `(institutionId, academicYearId, academicUnitId, subjectId)`.
+  Future<TeacherProfileRow?> _assertTeacherAssigned({
+    required String institutionId,
+    required String academicYearId,
+    required String academicUnitId,
+    required String subjectId,
+    required String teacherIdOrUserId,
+    String? teacherProfileId,
+  }) async {
+    TeacherProfileRow? profile;
+    if (teacherProfileId != null && teacherProfileId.isNotEmpty) {
+      profile = await (_db.select(_db.teacherProfiles)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.id.equals(teacherProfileId) &
+                  t.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+    }
+    profile ??= await (_db.select(_db.teacherProfiles)
+          ..where(
+            (t) =>
+                t.institutionId.equals(institutionId) &
+                (t.id.equals(teacherIdOrUserId) | t.userId.equals(teacherIdOrUserId)) &
+                t.deletedAt.isNull(),
+          ))
+        .getSingleOrNull();
+
+    if (profile != null && profile.employmentStatus != 'active') {
+      throw StateError(
+        'TEACHER_PROFILE_INACTIVE: ملف المعلم (${profile.fullName}) غير نشط ولا يمكن جدولة حصص أو واجبات له.',
+      );
+    }
+
+    final candidateKeys = <String>{
+      teacherIdOrUserId,
+      if (teacherProfileId != null && teacherProfileId.isNotEmpty) teacherProfileId,
+      if (profile != null) profile.id,
+      if (profile?.userId != null) profile!.userId!,
+    };
+
+    final assignments = await (_db.select(_db.teacherAssignments)
+          ..where(
+            (a) =>
+                a.institutionId.equals(institutionId) &
+                a.academicYearId.equals(academicYearId) &
+                a.academicUnitId.equals(academicUnitId) &
+                a.subjectId.equals(subjectId) &
+                a.isActive.equals(true) &
+                a.deletedAt.isNull(),
+          ))
+        .get();
+
+    final hasMatch = assignments.any((a) => candidateKeys.contains(a.teacherId));
+    if (!hasMatch) {
+      throw StateError(
+        'TEACHER_NOT_ASSIGNED_TO_SUBJECT_CLASS: المعلم غير مكلّف بتكليف نشط لهذه المادة والفصل/الشعبة في العام الدراسي الحالي.',
+      );
+    }
+    return profile;
+  }
 
   static String _normPhone(String? raw) => (raw ?? '').replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
 
@@ -166,6 +271,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     required String academicUnitId,
     required String subjectId,
     required String teacherId,
+    String? teacherProfileId,
     required int dayOfWeek,
     required int periodNumber,
     required String startTime,
@@ -174,6 +280,18 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
   }) async {
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
+      // B5 Server-Parity Guard: enforce active teacher profile & active assignment BEFORE saving!
+      final profile = await _assertTeacherAssigned(
+        institutionId: institutionId,
+        academicYearId: academicYearId,
+        academicUnitId: academicUnitId,
+        subjectId: subjectId,
+        teacherIdOrUserId: teacherId,
+        teacherProfileId: teacherProfileId,
+      );
+      final resolvedTeacherId = profile?.userId ?? teacherId;
+      final resolvedProfileId = teacherProfileId ?? profile?.id;
+
       final slotId = id ?? _uuid.v4();
       final existingSlots = await (_db.select(_db.timetableSlots)
             ..where(
@@ -187,12 +305,17 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             ))
           .get();
 
+      final teacherKeys = <String>{
+        teacherId,
+        resolvedTeacherId,
+        if (resolvedProfileId != null) resolvedProfileId,
+      };
       for (final s in existingSlots) {
         if (s.id == slotId) continue;
         if (s.academicUnitId == academicUnitId) {
           throw StateError('تعارض في الجدول: هذا الفصل لديه حصة أخرى مسجلة في نفس اليوم والحصة.');
         }
-        if (s.teacherId == teacherId) {
+        if (teacherKeys.contains(s.teacherId)) {
           throw StateError('تعارض في الجدول: هذا المعلم مكلّف بحصة أخرى في نفس اليوم والوقت.');
         }
       }
@@ -205,7 +328,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               termId: Value(termId),
               academicUnitId: academicUnitId,
               subjectId: subjectId,
-              teacherId: teacherId,
+              teacherId: resolvedTeacherId,
               dayOfWeek: dayOfWeek,
               periodNumber: periodNumber,
               startTime: startTime,
@@ -221,6 +344,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         entityType: 'timetable_slots',
         entityId: slotId,
         operation: 'UPSERT',
+        institutionId: institutionId,
         timestampUtc: now,
         supabasePayload: <String, dynamic>{
           'id': slotId,
@@ -229,7 +353,9 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           'term_id': termId,
           'academic_unit_id': academicUnitId,
           'subject_id': subjectId,
-          'teacher_id': teacherId,
+          if (profile?.userId != null) 'teacher_id': profile!.userId,
+          if (resolvedProfileId != null) 'teacher_profile_id': resolvedProfileId,
+          if (profile == null && resolvedProfileId == null) 'teacher_id': resolvedTeacherId,
           'day_of_week': dayOfWeek,
           'period_number': periodNumber,
           'start_time': startTime,
@@ -247,7 +373,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         termId: termId,
         academicUnitId: academicUnitId,
         subjectId: subjectId,
-        teacherId: teacherId,
+        teacherId: resolvedTeacherId,
         dayOfWeek: dayOfWeek,
         periodNumber: periodNumber,
         startTime: startTime,
@@ -260,14 +386,41 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
   @override
   Future<void> deleteTimetableSlot(String slotId) async {
     final now = DateTime.now().toUtc();
-    await (_db.update(_db.timetableSlots)..where((t) => t.id.equals(slotId))).write(
-      TimetableSlotsCompanion(
-        isActive: const Value(false),
-        deletedAt: Value(now),
-        updatedAt: Value(now),
-        syncStatus: const Value(SyncStateValues.pending),
-      ),
-    );
+    await _db.transaction<void>(() async {
+      final existing = await (_db.select(_db.timetableSlots)..where((t) => t.id.equals(slotId)))
+          .getSingleOrNull();
+      if (existing == null) return;
+      await (_db.update(_db.timetableSlots)..where((t) => t.id.equals(slotId))).write(
+        TimetableSlotsCompanion(
+          isActive: const Value(false),
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+      await _db.enqueueOutboxChange(
+        entityType: 'timetable_slots',
+        entityId: slotId,
+        operation: 'DELETE',
+        institutionId: existing.institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': slotId,
+          'institution_id': existing.institutionId,
+          'academic_year_id': existing.academicYearId,
+          'academic_unit_id': existing.academicUnitId,
+          'subject_id': existing.subjectId,
+          'teacher_id': existing.teacherId,
+          'day_of_week': existing.dayOfWeek,
+          'period_number': existing.periodNumber,
+          'start_time': existing.startTime,
+          'end_time': existing.endTime,
+          'is_active': false,
+          'deleted_at': now.toIso8601String(),
+          'updated_at': now.toIso8601String(),
+        },
+      );
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -351,6 +504,28 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             ),
           );
 
+      await _db.enqueueOutboxChange(
+        entityType: 'attendance_sessions',
+        entityId: sessId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': sessId,
+          'institution_id': institutionId,
+          'academic_year_id': academicYearId,
+          'academic_unit_id': academicUnitId,
+          'attendance_mode': attendanceMode,
+          'timetable_slot_id': timetableSlotId,
+          'subject_id': subjectId,
+          'teacher_id': teacherId,
+          'attendance_date': attendanceDateIso,
+          'approval_status': 'draft',
+          'recorded_by': recordedBy,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+
       // Pre-populate students of this class; if lesson mode and student is approved daily absent -> inherit absent!
       final classStudents = await (_db.select(_db.students)
             ..where(
@@ -382,9 +557,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             inherited = true;
           }
         }
+        final entryId = _uuid.v4();
         await _db.into(_db.attendanceEntries).insert(
               AttendanceEntriesCompanion.insert(
-                id: _uuid.v4(),
+                id: entryId,
                 institutionId: institutionId,
                 sessionId: sessId,
                 attendanceMode: Value(attendanceMode),
@@ -400,6 +576,24 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
                 syncStatus: const Value(SyncStateValues.pending),
               ),
             );
+        await _enqueueAttendanceEntryOutbox(
+          entryId: entryId,
+          institutionId: institutionId,
+          sessionId: sessId,
+          attendanceMode: attendanceMode,
+          timetableSlotId: timetableSlotId,
+          subjectId: subjectId,
+          teacherId: teacherId,
+          studentId: st.id,
+          academicUnitId: academicUnitId,
+          attendanceDateIso: attendanceDateIso,
+          status: initialStatus,
+          inheritedFromDaily: inherited,
+          reason: null,
+          recordedBy: recordedBy,
+          approvalStatus: 'draft',
+          now: now,
+        );
       }
 
       return AttendanceSessionEntity(
@@ -437,7 +631,10 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             ..where((t) => t.sessionId.equals(sessionId) & t.studentId.equals(studentId)))
           .getSingleOrNull();
 
+      final sess = await (_db.select(_db.attendanceSessions)..where((t) => t.id.equals(sessionId)))
+          .getSingleOrNull();
       final entryId = existing?.id ?? _uuid.v4();
+      final nextApproval = existing?.approvalStatus ?? 'draft';
       await _db.into(_db.attendanceEntries).insertOnConflictUpdate(
             AttendanceEntriesCompanion.insert(
               id: entryId,
@@ -451,12 +648,31 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               status: Value(status),
               reason: Value(reason),
               recordedBy: recordedBy,
-              approvalStatus: Value(existing?.approvalStatus ?? 'draft'),
+              approvalStatus: Value(nextApproval),
               createdAt: existing?.createdAt ?? now,
               updatedAt: now,
               syncStatus: const Value(SyncStateValues.pending),
             ),
           );
+
+      await _enqueueAttendanceEntryOutbox(
+        entryId: entryId,
+        institutionId: institutionId,
+        sessionId: sessionId,
+        attendanceMode: attendanceMode,
+        timetableSlotId: timetableSlotId ?? sess?.timetableSlotId,
+        subjectId: sess?.subjectId,
+        teacherId: sess?.teacherId ?? recordedBy,
+        studentId: studentId,
+        academicUnitId: academicUnitId,
+        attendanceDateIso: attendanceDateIso,
+        status: status,
+        inheritedFromDaily: existing?.inheritedFromDaily ?? false,
+        reason: reason,
+        recordedBy: recordedBy,
+        approvalStatus: nextApproval,
+        now: now,
+      );
 
       await _db.appendAuditLog(
         institutionId: institutionId,
@@ -475,24 +691,140 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     });
   }
 
+  Future<void> _enqueueAttendanceEntryOutbox({
+    required String entryId,
+    required String institutionId,
+    required String sessionId,
+    required String attendanceMode,
+    String? timetableSlotId,
+    String? subjectId,
+    String? teacherId,
+    required String studentId,
+    required String academicUnitId,
+    required String attendanceDateIso,
+    required String status,
+    required bool inheritedFromDaily,
+    String? reason,
+    required String recordedBy,
+    required String approvalStatus,
+    required DateTime now,
+  }) {
+    if (attendanceMode == 'lesson' && timetableSlotId != null) {
+      return _db.enqueueOutboxChange(
+        entityType: 'lesson_attendance',
+        entityId: entryId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': entryId,
+          'institution_id': institutionId,
+          'session_id': sessionId,
+          'timetable_slot_id': timetableSlotId,
+          'student_id': studentId,
+          'academic_unit_id': academicUnitId,
+          if (subjectId != null) 'subject_id': subjectId,
+          if (teacherId != null) 'teacher_id': teacherId,
+          'attendance_date': attendanceDateIso,
+          'status': status,
+          'inherited_from_daily': inheritedFromDaily,
+          'override_reason': reason,
+          'recorded_by': recordedBy,
+          'approval_status': approvalStatus,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+    }
+    return _db.enqueueOutboxChange(
+      entityType: 'daily_attendance',
+      entityId: entryId,
+      operation: 'UPSERT',
+      institutionId: institutionId,
+      timestampUtc: now,
+      supabasePayload: <String, dynamic>{
+        'id': entryId,
+        'institution_id': institutionId,
+        'session_id': sessionId,
+        'student_id': studentId,
+        'academic_unit_id': academicUnitId,
+        'attendance_date': attendanceDateIso,
+        'status': status,
+        'reason': reason,
+        'recorded_by': recordedBy,
+        'approval_status': approvalStatus,
+        'updated_at': now.toIso8601String(),
+      },
+    );
+  }
+
   @override
   Future<int> approveAttendanceSessionAndNotify({
     required String sessionId,
     required String approvedBy,
   }) async {
     final now = DateTime.now().toUtc();
-    return _db.transaction(() async {
-      final sess = await (_db.select(_db.attendanceSessions)..where((t) => t.id.equals(sessionId)))
-          .getSingleOrNull();
-      if (sess == null) throw StateError('جلسة الحضور غير موجودة.');
+    final sess = await (_db.select(_db.attendanceSessions)..where((t) => t.id.equals(sessionId)))
+        .getSingleOrNull();
+    if (sess == null) throw StateError('جلسة الحضور غير موجودة.');
 
+    final commandPayload = <String, dynamic>{
+      'institution_id': sess.institutionId,
+      'session_id': sessionId,
+      'idempotency_key': 'att-approve:$sessionId',
+    };
+
+    var serverConfirmed = false;
+    int? serverNotifiedCount;
+    final session = _activeSession;
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        final resp = await _gateway.workflows.invokeWorkflow(
+          workflowName: 'attendance-approve',
+          payload: commandPayload,
+          accessToken: session.accessToken!,
+        );
+        serverConfirmed = true;
+        final resObj = resp['result'];
+        if (resObj is Map<String, dynamic>) {
+          serverNotifiedCount = (resObj['notifications_sent'] as num?)?.toInt();
+        }
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
+    // With cloud gateway configured but offline: mark `pending_server_approval` and queue command;
+    // NEVER claim session approved or dispatch final notifications before server confirms!
+    if (_hasCloudGateway && !serverConfirmed) {
+      await _db.transaction<void>(() async {
+        await (_db.update(_db.attendanceSessions)..where((t) => t.id.equals(sessionId))).write(
+          AttendanceSessionsCompanion(
+            approvalStatus: const Value('pending_server_approval'),
+            updatedAt: Value(now),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueServerCommand(
+          functionName: 'attendance-approve',
+          requestId: 'att-approve:$sessionId',
+          institutionId: sess.institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
+      });
+      return 0;
+    }
+
+    final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
+    return _db.transaction(() async {
       await (_db.update(_db.attendanceSessions)..where((t) => t.id.equals(sessionId))).write(
         AttendanceSessionsCompanion(
           approvalStatus: const Value('approved'),
           approvedBy: Value(approvedBy),
           approvedAt: Value(now),
           updatedAt: Value(now),
-          syncStatus: const Value(SyncStateValues.pending),
+          syncStatus: Value(syncState),
         ),
       );
 
@@ -500,7 +832,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         AttendanceEntriesCompanion(
           approvalStatus: const Value('approved'),
           updatedAt: Value(now),
-          syncStatus: const Value(SyncStateValues.pending),
+          syncStatus: Value(syncState),
         ),
       );
 
@@ -511,7 +843,6 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       var notified = 0;
       for (final row in absentRows) {
         if (sess.attendanceMode == 'daily') {
-          // Propagate approved daily absence to same-day lesson attendance rows
           await (_db.update(_db.attendanceEntries)
                 ..where(
                   (t) =>
@@ -535,7 +866,6 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         final studentName = st?.fullName ?? row.studentId;
         final dedupKey = 'att_${sess.attendanceMode}_absent:${row.studentId}:${sess.attendanceDateIso}';
 
-        // Notify student user & linked guardian users (DEDUPLICATED)
         final recipients = <String>{};
         if (st?.userId != null) recipients.add(st!.userId!);
         final links = await (_db.select(_db.studentGuardians)
@@ -552,7 +882,6 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               .getSingleOrNull();
           if (g?.userId != null) recipients.add(g!.userId!);
         }
-        // Always notify institutional notification center feed for staff visibility if no user linked yet
         if (recipients.isEmpty) recipients.add(approvedBy);
 
         for (final uid in recipients) {
@@ -565,22 +894,59 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
                 ))
               .getSingleOrNull();
           if (dup != null) continue;
+          final notifId = _uuid.v4();
+          final evType = 'attendance_absent_${sess.attendanceMode}';
+          final nTitle = sess.attendanceMode == 'daily' ? 'إشعار غياب يومي معتمد' : 'إشعار غياب عن حصة';
+          final nBody = 'تم اعتماد غياب الطالب $studentName بتاريخ ${sess.attendanceDateIso}.';
           await _db.into(_db.appNotifications).insert(
                 AppNotificationsCompanion.insert(
-                  id: _uuid.v4(),
+                  id: notifId,
                   institutionId: sess.institutionId,
                   userId: uid,
                   studentId: Value(row.studentId),
-                  eventType: 'attendance_absent_${sess.attendanceMode}',
-                  title: sess.attendanceMode == 'daily' ? 'إشعار غياب يومي معتمد' : 'إشعار غياب عن حصة',
-                  body: 'تم اعتماد غياب الطالب $studentName بتاريخ ${sess.attendanceDateIso}.',
+                  eventType: evType,
+                  title: nTitle,
+                  body: nBody,
                   deepLinkRoute: const Value('/portal/attendance'),
                   dedupKey: Value(dedupKey),
                   createdAt: now,
+                  syncStatus: Value(syncState),
                 ),
               );
+          if (!serverConfirmed) {
+            await _db.enqueueOutboxChange(
+              entityType: 'notifications',
+              entityId: notifId,
+              operation: 'UPSERT',
+              institutionId: sess.institutionId,
+              timestampUtc: now,
+              supabasePayload: <String, dynamic>{
+                'id': notifId,
+                'institution_id': sess.institutionId,
+                'user_id': uid,
+                'student_id': row.studentId,
+                'event_type': evType,
+                'title': nTitle,
+                'body': nBody,
+                'deep_link_route': '/portal/attendance',
+                'dedup_key': dedupKey,
+                'is_read': false,
+                'created_at': now.toIso8601String(),
+              },
+            );
+          }
           notified++;
         }
+      }
+
+      if (!serverConfirmed) {
+        await _db.enqueueServerCommand(
+          functionName: 'attendance-approve',
+          requestId: 'att-approve:$sessionId',
+          institutionId: sess.institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
       }
 
       await _db.appendAuditLog(
@@ -590,9 +956,13 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         action: 'ATTENDANCE_SESSION_APPROVED',
         entityType: 'attendance_sessions',
         entityId: sessionId,
-        metadata: <String, dynamic>{'absent_count': absentRows.length, 'notifications_sent': notified},
+        metadata: <String, dynamic>{
+          'absent_count': absentRows.length,
+          'notifications_sent': serverNotifiedCount ?? notified,
+          'server_confirmed': serverConfirmed,
+        },
       );
-      return notified;
+      return serverNotifiedCount ?? notified;
     });
   }
 
@@ -642,10 +1012,41 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     double maxScore = 10.0,
     DateTime? dueAtUtc,
     bool requireGradeApproval = true,
+    bool enforceTeacherScope = false,
   }) async {
     final now = DateTime.now().toUtc();
     final hwId = _uuid.v4();
+    final activeSess = _activeSession;
+    final mustEnforce = enforceTeacherScope ||
+        (activeSess != null &&
+            activeSess.hasRole('teacher') &&
+            !activeSess.hasRole('institution_owner') &&
+            !activeSess.hasRole('institution_admin') &&
+            !activeSess.hasRole('academic_manager'));
+
+    late final String resolvedTeacherId;
     await _db.transaction<void>(() async {
+      if (mustEnforce) {
+        final prof = await _assertTeacherAssigned(
+          institutionId: institutionId,
+          academicYearId: academicYearId,
+          academicUnitId: academicUnitId,
+          subjectId: subjectId,
+          teacherIdOrUserId: teacherId,
+        );
+        resolvedTeacherId = prof?.userId ?? teacherId;
+      } else {
+        final prof = await (_db.select(_db.teacherProfiles)
+              ..where(
+                (t) =>
+                    t.institutionId.equals(institutionId) &
+                    (t.id.equals(teacherId) | t.userId.equals(teacherId)) &
+                    t.deletedAt.isNull(),
+              ))
+            .getSingleOrNull();
+        resolvedTeacherId = prof?.userId ?? teacherId;
+      }
+
       await _db.into(_db.homeworkAssignments).insert(
             HomeworkAssignmentsCompanion.insert(
               id: hwId,
@@ -654,7 +1055,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               termId: Value(termId),
               academicUnitId: academicUnitId,
               subjectId: subjectId,
-              teacherId: teacherId,
+              teacherId: resolvedTeacherId,
               title: title.trim(),
               description: Value(description?.trim()),
               homeworkType: Value(homeworkType),
@@ -670,6 +1071,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         entityType: 'homework_assignments',
         entityId: hwId,
         operation: 'UPSERT',
+        institutionId: institutionId,
         timestampUtc: now,
         supabasePayload: <String, dynamic>{
           'id': hwId,
@@ -678,7 +1080,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           'term_id': termId,
           'academic_unit_id': academicUnitId,
           'subject_id': subjectId,
-          'teacher_id': teacherId,
+          'teacher_id': resolvedTeacherId,
           'title': title.trim(),
           'description': description?.trim(),
           'homework_type': homeworkType,
@@ -687,6 +1089,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           'due_at': dueAtUtc?.toIso8601String(),
           'require_grade_approval': requireGradeApproval,
           'is_published': true,
+          'updated_at': now.toIso8601String(),
         },
       );
     });
@@ -698,7 +1101,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       termId: termId,
       academicUnitId: academicUnitId,
       subjectId: subjectId,
-      teacherId: teacherId,
+      teacherId: resolvedTeacherId,
       title: title.trim(),
       description: description?.trim(),
       homeworkType: homeworkType,
@@ -749,6 +1152,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       }
 
       final subId = existing?.id ?? _uuid.v4();
+      final resolvedAttachment = attachmentPath ?? existing?.attachmentPath;
       await _db.into(_db.homeworkSubmissions).insertOnConflictUpdate(
             HomeworkSubmissionsCompanion.insert(
               id: subId,
@@ -758,15 +1162,38 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               completionStatus: Value(completionStatus),
               gradingStatus: const Value('pending_review'),
               answersJson: Value(jsonEncode(answers)),
-              attachmentPath: Value(attachmentPath ?? existing?.attachmentPath),
+              attachmentPath: Value(resolvedAttachment),
               submittedAt: Value(now),
               // Keep awardedScore NULL until teacher grades/approves!
               awardedScore: const Value(null),
               autoGradedScore: Value(autoScore),
               createdAt: existing?.createdAt ?? now,
               updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
             ),
           );
+
+      await _db.enqueueOutboxChange(
+        entityType: 'homework_submissions',
+        entityId: subId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': subId,
+          'institution_id': institutionId,
+          'homework_id': homeworkId,
+          'student_id': studentId,
+          'completion_status': completionStatus,
+          'grading_status': 'pending_review',
+          'answers_json': answers,
+          'attachment_storage_path': resolvedAttachment,
+          'submitted_at': now.toIso8601String(),
+          'awarded_score': null,
+          'auto_graded_score': autoScore,
+          'updated_at': now.toIso8601String(),
+        },
+      );
 
       return HomeworkSubmissionEntity(
         id: subId,
@@ -776,7 +1203,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         completionStatus: completionStatus,
         gradingStatus: 'pending_review',
         answers: answers,
-        attachmentPath: attachmentPath ?? existing?.attachmentPath,
+        attachmentPath: resolvedAttachment,
         submittedAtUtc: now,
         awardedScore: null,
         autoGradedScore: autoScore,
@@ -791,13 +1218,32 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     required String gradingStatus,
     String? teacherFeedback,
     required String actorUserId,
+    bool enforceTeacherScope = false,
   }) async {
     final now = DateTime.now().toUtc();
+    final activeSess = _activeSession;
+    final mustEnforce = enforceTeacherScope ||
+        (activeSess != null &&
+            activeSess.hasRole('teacher') &&
+            !activeSess.hasRole('institution_owner') &&
+            !activeSess.hasRole('institution_admin') &&
+            !activeSess.hasRole('academic_manager'));
+
     return _db.transaction(() async {
       final sub = await (_db.select(_db.homeworkSubmissions)..where((t) => t.id.equals(submissionId)))
           .getSingle();
       final hw = await (_db.select(_db.homeworkAssignments)..where((t) => t.id.equals(sub.homeworkId)))
           .getSingle();
+
+      if (mustEnforce) {
+        await _assertTeacherAssigned(
+          institutionId: hw.institutionId,
+          academicYearId: hw.academicYearId,
+          academicUnitId: hw.academicUnitId,
+          subjectId: hw.subjectId,
+          teacherIdOrUserId: actorUserId,
+        );
+      }
 
       if (awardedScore < 0 || awardedScore > hw.maxScore) {
         throw RangeError('الدرجة ($awardedScore) يجب أن تكون بين 0 و ${hw.maxScore}.');
@@ -821,6 +1267,31 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       final updated = await (_db.select(_db.homeworkSubmissions)
             ..where((t) => t.id.equals(submissionId)))
           .getSingle();
+
+      await _db.enqueueOutboxChange(
+        entityType: 'homework_submissions',
+        entityId: submissionId,
+        operation: 'UPSERT',
+        institutionId: updated.institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': updated.id,
+          'institution_id': updated.institutionId,
+          'homework_id': updated.homeworkId,
+          'student_id': updated.studentId,
+          'completion_status': updated.completionStatus,
+          'grading_status': updated.gradingStatus,
+          'awarded_score': updated.awardedScore,
+          'auto_graded_score': updated.autoGradedScore,
+          'teacher_feedback': updated.teacherFeedback,
+          'graded_by': updated.gradedBy,
+          'graded_at': updated.gradedAt?.toUtc().toIso8601String(),
+          'approved_by': updated.approvedBy,
+          'approved_at': updated.approvedAt?.toUtc().toIso8601String(),
+          'updated_at': now.toIso8601String(),
+        },
+      );
+
       return _mapHwSub(updated);
     });
   }
@@ -882,8 +1353,27 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               body: body.trim(),
               createdAt: now,
               updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
             ),
           );
+      await _db.enqueueOutboxChange(
+        entityType: 'student_notes',
+        entityId: id,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': id,
+          'institution_id': institutionId,
+          'student_id': studentId,
+          'author_user_id': authorUserId,
+          'note_type': noteType,
+          'privacy_level': privacyLevel,
+          'title': title.trim(),
+          'body': body.trim(),
+          'updated_at': now.toIso8601String(),
+        },
+      );
       await _db.appendAuditLog(
         institutionId: institutionId,
         actorUserId: authorUserId,
@@ -934,9 +1424,40 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
   @override
   Future<void> markNotificationRead(String notificationId) async {
     final now = DateTime.now().toUtc();
-    await (_db.update(_db.appNotifications)..where((t) => t.id.equals(notificationId))).write(
-      AppNotificationsCompanion(isRead: const Value(true), readAt: Value(now)),
-    );
+    await _db.transaction<void>(() async {
+      final row = await (_db.select(_db.appNotifications)
+            ..where((t) => t.id.equals(notificationId)))
+          .getSingleOrNull();
+      if (row == null) return;
+      await (_db.update(_db.appNotifications)..where((t) => t.id.equals(notificationId))).write(
+        AppNotificationsCompanion(
+          isRead: const Value(true),
+          readAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+      await _db.enqueueOutboxChange(
+        entityType: 'notifications',
+        entityId: notificationId,
+        operation: 'UPSERT',
+        institutionId: row.institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': row.id,
+          'institution_id': row.institutionId,
+          'user_id': row.userId,
+          'student_id': row.studentId,
+          'event_type': row.eventType,
+          'title': row.title,
+          'body': row.body,
+          'deep_link_route': row.deepLinkRoute,
+          'dedup_key': row.dedupKey,
+          'is_read': true,
+          'read_at': now.toIso8601String(),
+          'created_at': row.createdAt.toUtc().toIso8601String(),
+        },
+      );
+    });
   }
 
   @override
@@ -951,31 +1472,55 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String? dedupKey,
   }) async {
     final now = DateTime.now().toUtc();
-    if (dedupKey != null) {
-      final exists = await (_db.select(_db.appNotifications)
-            ..where(
-              (t) =>
-                  t.institutionId.equals(institutionId) &
-                  t.userId.equals(userId) &
-                  t.dedupKey.equals(dedupKey),
-            ))
-          .getSingleOrNull();
-      if (exists != null) return;
-    }
-    await _db.into(_db.appNotifications).insert(
-          AppNotificationsCompanion.insert(
-            id: _uuid.v4(),
-            institutionId: institutionId,
-            userId: userId,
-            studentId: Value(studentId),
-            eventType: eventType,
-            title: title,
-            body: body,
-            deepLinkRoute: Value(deepLinkRoute),
-            dedupKey: Value(dedupKey),
-            createdAt: now,
-          ),
-        );
+    await _db.transaction<void>(() async {
+      if (dedupKey != null) {
+        final exists = await (_db.select(_db.appNotifications)
+              ..where(
+                (t) =>
+                    t.institutionId.equals(institutionId) &
+                    t.userId.equals(userId) &
+                    t.dedupKey.equals(dedupKey),
+              ))
+            .getSingleOrNull();
+        if (exists != null) return;
+      }
+      final notifId = _uuid.v4();
+      await _db.into(_db.appNotifications).insert(
+            AppNotificationsCompanion.insert(
+              id: notifId,
+              institutionId: institutionId,
+              userId: userId,
+              studentId: Value(studentId),
+              eventType: eventType,
+              title: title,
+              body: body,
+              deepLinkRoute: Value(deepLinkRoute),
+              dedupKey: Value(dedupKey),
+              createdAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+      await _db.enqueueOutboxChange(
+        entityType: 'notifications',
+        entityId: notifId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': notifId,
+          'institution_id': institutionId,
+          'user_id': userId,
+          'student_id': studentId,
+          'event_type': eventType,
+          'title': title,
+          'body': body,
+          'deep_link_route': deepLinkRoute,
+          'dedup_key': dedupKey,
+          'is_read': false,
+          'created_at': now.toIso8601String(),
+        },
+      );
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -1031,6 +1576,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       final balance = (totalCharged - totalDiscounts) - totalPaid;
       final status = exempted ? 'exempted' : (balance <= 0 ? 'clear' : 'partial');
 
+      final resolvedExemptReason = exemptionReason ?? existing?.exemptionReason;
       await _db.into(_db.studentFeeAccounts).insertOnConflictUpdate(
             StudentFeeAccountsCompanion.insert(
               id: acctId,
@@ -1044,11 +1590,35 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               balanceDue: Value(balance),
               accountStatus: Value(status),
               isExempted: Value(exempted),
-              exemptionReason: Value(exemptionReason ?? existing?.exemptionReason),
+              exemptionReason: Value(resolvedExemptReason),
               createdAt: existing?.createdAt ?? now,
               updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
             ),
           );
+
+      await _db.enqueueOutboxChange(
+        entityType: 'student_fee_accounts',
+        entityId: acctId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': acctId,
+          'institution_id': institutionId,
+          'student_id': studentId,
+          'academic_year_id': academicYearId,
+          'currency_code': currencyCode,
+          'total_charged': totalCharged,
+          'total_discounts': totalDiscounts,
+          'total_paid': totalPaid,
+          'balance_due': balance,
+          'account_status': status,
+          'is_exempted': exempted,
+          'exemption_reason': resolvedExemptReason,
+          'updated_at': now.toIso8601String(),
+        },
+      );
 
       if (exempted || balance <= 0) {
         await (_db.update(_db.studentResultHolds)
@@ -1102,6 +1672,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     final now = DateTime.now().toUtc();
     final payId = _uuid.v4();
     await _db.transaction<void>(() async {
+      final idemKey = 'pay_$payId';
       await _db.into(_db.studentFeePayments).insert(
             StudentFeePaymentsCompanion.insert(
               id: payId,
@@ -1115,13 +1686,38 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               bankName: Value(bankName),
               transferReference: Value(transferReference),
               recordedBy: recordedBy,
-              idempotencyKey: Value('pay_$payId'),
+              idempotencyKey: Value(idemKey),
               notes: Value(notes),
               paidAt: now,
               createdAt: now,
               updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
             ),
           );
+      await _db.enqueueOutboxChange(
+        entityType: 'student_fee_payments',
+        entityId: payId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': payId,
+          'institution_id': institutionId,
+          'account_id': accountId,
+          'student_id': studentId,
+          'amount': amount,
+          'currency_code': currencyCode,
+          'payment_method': paymentMethod,
+          'payment_status': 'submitted',
+          'bank_name': bankName,
+          'transfer_reference': transferReference,
+          'recorded_by': recordedBy,
+          'idempotency_key': idemKey,
+          'notes': notes,
+          'paid_at': now.toIso8601String(),
+          'updated_at': now.toIso8601String(),
+        },
+      );
       await _db.appendAuditLog(
         institutionId: institutionId,
         actorUserId: recordedBy,
@@ -1145,18 +1741,73 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String? reason,
   }) async {
     final now = DateTime.now().toUtc();
-    return _db.transaction(() async {
-      final pay = await (_db.select(_db.studentFeePayments)..where((t) => t.id.equals(paymentId)))
-          .getSingle();
-      if (pay.paymentStatus != 'pending' && pay.paymentStatus != 'submitted') {
-        throw StateError('هذه الدفعة معتمدة أو مغلقة مسبقاً ولا يمكن تعديلها.');
-      }
-      if (approve && pay.recordedBy == verifierUserId && !isInstitutionOwner) {
-        throw StateError('ضابط الفصل المالي (Maker-Checker): لا يمكن لمسجّل الدفعة اعتمادها بنفسه.');
-      }
+    final pay = await (_db.select(_db.studentFeePayments)..where((t) => t.id.equals(paymentId)))
+        .getSingle();
+    if (pay.paymentStatus != 'pending' && pay.paymentStatus != 'submitted') {
+      throw StateError('هذه الدفعة معتمدة أو مغلقة مسبقاً ولا يمكن تعديلها.');
+    }
+    if (approve && pay.recordedBy == verifierUserId && !isInstitutionOwner) {
+      throw StateError('ضابط الفصل المالي (Maker-Checker): لا يمكن لمسجّل الدفعة اعتمادها بنفسه.');
+    }
 
+    final commandPayload = <String, dynamic>{
+      'institution_id': pay.institutionId,
+      'payment_id': paymentId,
+      'approve': approve,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'idempotency_key': 'verify:$paymentId:$approve',
+    };
+
+    var serverConfirmed = false;
+    String? serverReceipt;
+    final session = _activeSession;
+    if (_gateway != null && session != null && session.hasCloudToken) {
+      _bindSessionContext(session);
+      try {
+        final resp = await _gateway.workflows.invokeWorkflow(
+          workflowName: 'tuition-verify-payment',
+          payload: commandPayload,
+          accessToken: session.accessToken!,
+        );
+        serverConfirmed = true;
+        final resObj = resp['result'];
+        if (resObj is Map<String, dynamic>) {
+          serverReceipt = resObj['receipt_number']?.toString();
+        }
+      } catch (e) {
+        if (!_isTransientNetworkError(e)) rethrow;
+      }
+    }
+
+    // With cloud gateway configured but offline: NEVER issue final receipt or mutate balance!
+    if (_hasCloudGateway && !serverConfirmed) {
+      await _db.transaction<void>(() async {
+        await (_db.update(_db.studentFeePayments)..where((t) => t.id.equals(paymentId))).write(
+          StudentFeePaymentsCompanion(
+            paymentStatus: Value(approve ? 'pending_server_verification' : 'pending_server_rejection'),
+            rejectionReason: Value(approve ? null : reason),
+            updatedAt: Value(now),
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+        await _db.enqueueServerCommand(
+          functionName: 'tuition-verify-payment',
+          requestId: 'verify:$paymentId',
+          institutionId: pay.institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
+      });
+      final queued = await (_db.select(_db.studentFeePayments)..where((t) => t.id.equals(paymentId)))
+          .getSingle();
+      return _mapFeePayment(queued);
+    }
+
+    final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
+    return _db.transaction(() async {
       final receipt = approve
-          ? 'RCP-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-${pay.id.substring(0, 6).toUpperCase()}'
+          ? (serverReceipt ??
+              'RCP-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-${pay.id.substring(0, 6).toUpperCase()}')
           : null;
 
       await (_db.update(_db.studentFeePayments)..where((t) => t.id.equals(paymentId))).write(
@@ -1167,6 +1818,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           verifiedAt: Value(now),
           rejectionReason: Value(approve ? null : reason),
           updatedAt: Value(now),
+          syncStatus: Value(syncState),
         ),
       );
 
@@ -1183,6 +1835,7 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
             balanceDue: Value(newBalance),
             accountStatus: Value(nextStatus),
             updatedAt: Value(now),
+            syncStatus: Value(syncState),
           ),
         );
 
@@ -1200,9 +1853,20 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
               releasedBy: Value(verifierUserId),
               releasedAt: Value(now),
               updatedAt: Value(now),
+              syncStatus: Value(syncState),
             ),
           );
         }
+      }
+
+      if (!serverConfirmed) {
+        await _db.enqueueServerCommand(
+          functionName: 'tuition-verify-payment',
+          requestId: 'verify:$paymentId',
+          institutionId: pay.institutionId,
+          body: commandPayload,
+          timestampUtc: now,
+        );
       }
 
       await _db.appendAuditLog(
@@ -1213,7 +1877,11 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         entityType: 'student_fee_payments',
         entityId: paymentId,
         reason: reason,
-        metadata: <String, dynamic>{'receipt_number': receipt, 'amount': pay.amount},
+        metadata: <String, dynamic>{
+          'receipt_number': receipt,
+          'amount': pay.amount,
+          'server_confirmed': serverConfirmed,
+        },
       );
 
       final updated = await (_db.select(_db.studentFeePayments)..where((t) => t.id.equals(paymentId)))
@@ -1256,28 +1924,50 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           ..where((t) => t.institutionId.equals(institutionId)))
         .getSingleOrNull();
     final id = existing?.id ?? _uuid.v4();
-    await _db.into(_db.resultAccessPolicies).insertOnConflictUpdate(
-          ResultAccessPoliciesCompanion.insert(
-            id: id,
-            institutionId: institutionId,
-            policyMode: Value(policyMode),
-            minArrearsAmount: Value(minArrearsAmount),
-            targetExamIdsJson: Value(jsonEncode(targetExamIds)),
-            bannerMessageAr: Value(bannerMessageAr),
-            bannerMessageEn: Value(bannerMessageEn),
-            isActive: Value(isActive),
-            updatedAt: now,
-          ),
-        );
-    await _db.appendAuditLog(
-      institutionId: institutionId,
-      actorUserId: actorUserId,
-      actorRole: 'institution_admin',
-      action: 'RESULT_ACCESS_POLICY_UPDATED',
-      entityType: 'result_access_policies',
-      entityId: id,
-      metadata: <String, dynamic>{'policy_mode': policyMode, 'is_active': isActive, 'threshold': minArrearsAmount},
-    );
+    await _db.transaction<void>(() async {
+      await _db.into(_db.resultAccessPolicies).insertOnConflictUpdate(
+            ResultAccessPoliciesCompanion.insert(
+              id: id,
+              institutionId: institutionId,
+              policyMode: Value(policyMode),
+              minArrearsAmount: Value(minArrearsAmount),
+              targetExamIdsJson: Value(jsonEncode(targetExamIds)),
+              bannerMessageAr: Value(bannerMessageAr),
+              bannerMessageEn: Value(bannerMessageEn),
+              isActive: Value(isActive),
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+      await _db.enqueueOutboxChange(
+        entityType: 'result_access_policies',
+        entityId: id,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': id,
+          'institution_id': institutionId,
+          'policy_mode': policyMode,
+          'min_arrears_amount': minArrearsAmount,
+          'target_exam_ids': targetExamIds,
+          'banner_message_ar': bannerMessageAr,
+          'banner_message_en': bannerMessageEn,
+          'is_active': isActive,
+          'updated_by': actorUserId,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorUserId: actorUserId,
+        actorRole: 'institution_admin',
+        action: 'RESULT_ACCESS_POLICY_UPDATED',
+        entityType: 'result_access_policies',
+        entityId: id,
+        metadata: <String, dynamic>{'policy_mode': policyMode, 'is_active': isActive, 'threshold': minArrearsAmount},
+      );
+    });
     return ResultAccessPolicyEntity(
       id: id,
       institutionId: institutionId,
@@ -1301,31 +1991,53 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
   }) async {
     final now = DateTime.now().toUtc();
     final id = _uuid.v4();
-    await _db.into(_db.studentResultHolds).insert(
-          StudentResultHoldsCompanion.insert(
-            id: id,
-            institutionId: institutionId,
-            studentId: studentId,
-            examId: Value(examId),
-            holdStatus: Value(holdStatus),
-            reason: reason.trim(),
-            createdBy: actorUserId,
-            releasedBy: Value(holdStatus != 'active' ? actorUserId : null),
-            releasedAt: Value(holdStatus != 'active' ? now : null),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-    await _db.appendAuditLog(
-      institutionId: institutionId,
-      actorUserId: actorUserId,
-      actorRole: 'institution_admin',
-      action: 'STUDENT_RESULT_HOLD_${holdStatus.toUpperCase()}',
-      entityType: 'student_result_holds',
-      entityId: id,
-      reason: reason,
-      metadata: <String, dynamic>{'student_id': studentId, 'exam_id': examId},
-    );
+    await _db.transaction<void>(() async {
+      await _db.into(_db.studentResultHolds).insert(
+            StudentResultHoldsCompanion.insert(
+              id: id,
+              institutionId: institutionId,
+              studentId: studentId,
+              examId: Value(examId),
+              holdStatus: Value(holdStatus),
+              reason: reason.trim(),
+              createdBy: actorUserId,
+              releasedBy: Value(holdStatus != 'active' ? actorUserId : null),
+              releasedAt: Value(holdStatus != 'active' ? now : null),
+              createdAt: now,
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+      await _db.enqueueOutboxChange(
+        entityType: 'student_result_holds',
+        entityId: id,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': id,
+          'institution_id': institutionId,
+          'student_id': studentId,
+          'exam_id': examId,
+          'hold_status': holdStatus,
+          'reason': reason.trim(),
+          'created_by': actorUserId,
+          'released_by': holdStatus != 'active' ? actorUserId : null,
+          'released_at': holdStatus != 'active' ? now.toIso8601String() : null,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorUserId: actorUserId,
+        actorRole: 'institution_admin',
+        action: 'STUDENT_RESULT_HOLD_${holdStatus.toUpperCase()}',
+        entityType: 'student_result_holds',
+        entityId: id,
+        reason: reason,
+        metadata: <String, dynamic>{'student_id': studentId, 'exam_id': examId},
+      );
+    });
   }
 
   @override
@@ -1461,19 +2173,40 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
           ..where((t) => t.institutionId.equals(institutionId)))
         .getSingleOrNull();
     final id = existing?.id ?? _uuid.v4();
-    await _db.into(_db.whatsappConfigs).insertOnConflictUpdate(
-          WhatsappConfigsCompanion.insert(
-            id: id,
-            institutionId: institutionId,
-            providerMode: Value(providerMode),
-            phoneNumberId: Value(phoneNumberId),
-            wabaId: Value(wabaId),
-            displayPhone: Value(displayPhone),
-            isEnabled: Value(isEnabled),
-            dailyRateLimit: Value(dailyRateLimit),
-            updatedAt: now,
-          ),
-        );
+    await _db.transaction<void>(() async {
+      await _db.into(_db.whatsappConfigs).insertOnConflictUpdate(
+            WhatsappConfigsCompanion.insert(
+              id: id,
+              institutionId: institutionId,
+              providerMode: Value(providerMode),
+              phoneNumberId: Value(phoneNumberId),
+              wabaId: Value(wabaId),
+              displayPhone: Value(displayPhone),
+              isEnabled: Value(isEnabled),
+              dailyRateLimit: Value(dailyRateLimit),
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+      await _db.enqueueOutboxChange(
+        entityType: 'whatsapp_institution_configs',
+        entityId: id,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': id,
+          'institution_id': institutionId,
+          'provider_mode': providerMode,
+          'phone_number_id': phoneNumberId,
+          'waba_id': wabaId,
+          'display_phone': displayPhone,
+          'is_enabled': isEnabled,
+          'daily_rate_limit': dailyRateLimit,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+    });
     return WhatsappConfigEntity(
       id: id,
       institutionId: institutionId,

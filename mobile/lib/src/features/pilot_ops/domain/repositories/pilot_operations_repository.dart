@@ -25,6 +25,7 @@ abstract interface class PilotOperationsRepository {
     required String academicUnitId,
     required String subjectId,
     required String teacherId,
+    String? teacherProfileId,
     required int dayOfWeek,
     required int periodNumber,
     required String startTime,
@@ -83,6 +84,7 @@ abstract interface class PilotOperationsRepository {
     double maxScore = 10.0,
     DateTime? dueAtUtc,
     bool requireGradeApproval = true,
+    bool enforceTeacherScope = false,
   });
   Future<HomeworkSubmissionEntity> submitHomework({
     required String institutionId,
@@ -98,6 +100,7 @@ abstract interface class PilotOperationsRepository {
     required String gradingStatus, // graded | approved | needs_revision
     String? teacherFeedback,
     required String actorUserId,
+    bool enforceTeacherScope = false,
   });
 
   // 5. Student Notes (with strict privacy levels)
