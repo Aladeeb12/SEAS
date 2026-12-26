@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
@@ -149,6 +150,83 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
     endCtrl.dispose();
   }
 
+  Future<void> _openScheduleFreedomDialog(SchoolScheduleConfig current) async {
+    final s = SeasStrings.of(context);
+    final selectedDays = Set<int>.from(current.workDays);
+    var periods = current.periodsPerDay;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('تخصيص أيام الدوام وعدد الحصص اليومية', 'Customize Workdays & Daily Periods')),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  s.t('اختر أيام الدوام الأسبوعي بحرية حسب نظام مؤسستك:', 'Select active school workdays:'),
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (var d = 0; d < 7; d++)
+                      FilterChip(
+                        label: Text(
+                          s.isArabic ? TimetableSlotEntity.dayLabelAr(d) : TimetableSlotEntity.dayLabelEn(d),
+                        ),
+                        selected: selectedDays.contains(d),
+                        onSelected: (on) {
+                          setDlg(() {
+                            if (on) {
+                              selectedDays.add(d);
+                            } else if (selectedDays.length > 1) {
+                              selectedDays.remove(d);
+                            }
+                          });
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '${s.t("عدد الحصص اليومية", "Daily Periods")}: $periods',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                Slider(
+                  value: periods.toDouble(),
+                  min: 4,
+                  max: 10,
+                  divisions: 6,
+                  label: '$periods',
+                  onChanged: (v) => setDlg(() => periods = v.round()),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton(
+              onPressed: () async {
+                await ref.read(schoolScheduleConfigProvider.notifier).updateConfig(
+                      workDays: selectedDays.toList()..sort(),
+                      periodsPerDay: periods,
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: Text(s.save),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openAddOrEditSlotDialog({
     required String yearId,
     required List<AcademicUnitEntity> units,
@@ -194,11 +272,17 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
     }
 
     var eligibleTeachers = computeEligible(unitId, subjectId);
+    final allActiveTeachers = allTeacherProfiles.where((p) => p.isActive).toList();
+    var autoAssignInline = eligibleTeachers.isEmpty && allActiveTeachers.isNotEmpty;
+    List<TeacherProfileEntity> activeDropdownTeachers() =>
+        autoAssignInline ? allActiveTeachers : eligibleTeachers;
+
     String? selectedTeacherKey = existing?.teacherId ??
-        (eligibleTeachers.isNotEmpty
-            ? (eligibleTeachers.first.userId ?? eligibleTeachers.first.id)
+        (activeDropdownTeachers().isNotEmpty
+            ? (activeDropdownTeachers().first.userId ?? activeDropdownTeachers().first.id)
             : null);
 
+    final scheduleCfg = ref.read(schoolScheduleConfigProvider);
     TimetableBellScheduleEntity? findBell(int p) {
       final matches = bells.where((b) => !b.isBreak && b.periodNumber == p);
       return matches.isNotEmpty ? matches.first : null;
@@ -257,7 +341,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                     },
                   ),
                   const SizedBox(height: 10),
-                  if (eligibleTeachers.isEmpty)
+                  if (eligibleTeachers.isEmpty && allActiveTeachers.isEmpty)
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
@@ -266,38 +350,69 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                       ),
                       child: Text(
                         s.t(
-                          'لا يوجد معلم مكلّف بنشاط لهذه المادة في هذه الشعبة/السنة. عيّن معلماً مؤهلاً من شاشة «المعلمين والتكليفات» أولاً.',
-                          'No eligible teacher has an active assignment for this subject/section/year. Assign a qualified teacher first.',
+                          'لا يوجد معلمون نشطون في المؤسسة بعد. أضف معلماً من شاشة «المعلمين» أولاً.',
+                          'No active teachers exist yet. Add a teacher in the Teachers screen first.',
                         ),
                         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                       ),
                     )
-                  else
-                    DropdownButtonFormField<String>(
-                      value: eligibleTeachers.any((t) => (t.userId ?? t.id) == selectedTeacherKey)
-                          ? selectedTeacherKey
-                          : (eligibleTeachers.first.userId ?? eligibleTeachers.first.id),
-                      decoration: InputDecoration(labelText: s.t('المعلم المؤهل (حسب التكليف النشط فقط) *', 'Eligible Assigned Teacher *')),
-                      items: [
-                        for (final t in eligibleTeachers)
-                          DropdownMenuItem<String>(
-                            value: t.userId ?? t.id,
-                            child: Text(t.fullName),
-                          ),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setDlg(() => selectedTeacherKey = v);
-                      },
-                    ),
+                  else ...[
+                    if (widget.canManage && allActiveTeachers.isNotEmpty)
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          s.t('تكليف المعلم تلقائياً لهذه المادة والفصل عند الحفظ', 'Auto-assign selected teacher on save'),
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          eligibleTeachers.isEmpty
+                              ? s.t('لا يوجد تكليف مسبق لهذه المادة/الشعبة — اختر أي معلم نشط وسيُكلّف تلقائياً.',
+                                  'No prior assignment — pick any active teacher to assign automatically.')
+                              : s.t('يعرض المعلمين المكلّفين أو جميع المعلمين النشطين لتكليف فوري.',
+                                  'Switch to pick any active teacher and assign immediately.'),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        value: autoAssignInline,
+                        onChanged: (v) {
+                          setDlg(() {
+                            autoAssignInline = v;
+                            final pool = activeDropdownTeachers();
+                            selectedTeacherKey = pool.isNotEmpty ? (pool.first.userId ?? pool.first.id) : null;
+                          });
+                        },
+                      ),
+                    if (activeDropdownTeachers().isNotEmpty)
+                      DropdownButtonFormField<String>(
+                        value: activeDropdownTeachers().any((t) => (t.userId ?? t.id) == selectedTeacherKey)
+                            ? selectedTeacherKey
+                            : (activeDropdownTeachers().first.userId ?? activeDropdownTeachers().first.id),
+                        decoration: InputDecoration(
+                          labelText: autoAssignInline
+                              ? s.t('المعلم (سيُكلّف تلقائياً) *', 'Teacher (auto-assigned) *')
+                              : s.t('المعلم المؤهل (حسب التكليف النشط) *', 'Eligible Assigned Teacher *'),
+                        ),
+                        items: [
+                          for (final t in activeDropdownTeachers())
+                            DropdownMenuItem<String>(
+                              value: t.userId ?? t.id,
+                              child: Text('${t.fullName}${t.specialization != null ? " — ${t.specialization}" : ""}'),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setDlg(() => selectedTeacherKey = v);
+                        },
+                      ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
                         child: DropdownButtonFormField<int>(
-                          value: dayOfWeek,
+                          value: scheduleCfg.workDays.contains(dayOfWeek) ? dayOfWeek : scheduleCfg.workDays.first,
                           decoration: InputDecoration(labelText: s.t('اليوم', 'Day')),
                           items: [
-                            for (var d = 0; d < 6; d++)
+                            for (final d in scheduleCfg.workDays)
                               DropdownMenuItem<int>(
                                 value: d,
                                 child: Text(
@@ -313,10 +428,12 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: DropdownButtonFormField<int>(
-                          value: periodNumber.clamp(1, 7),
-                          decoration: InputDecoration(labelText: s.t('الحصة (1–7)', 'Period (1–7)')),
+                          value: periodNumber.clamp(1, scheduleCfg.periodsPerDay),
+                          decoration: InputDecoration(
+                            labelText: '${s.t("الحصة", "Period")} (1–${scheduleCfg.periodsPerDay})',
+                          ),
                           items: [
-                            for (var p = 1; p <= 7; p++)
+                            for (var p = 1; p <= scheduleCfg.periodsPerDay; p++)
                               DropdownMenuItem<int>(value: p, child: Text('${s.t("الحصة", "P")} $p')),
                           ],
                           onChanged: (v) {
@@ -378,15 +495,15 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
             TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
             if (widget.canManage)
               FilledButton(
-                onPressed: eligibleTeachers.isEmpty || selectedTeacherKey == null
+                onPressed: activeDropdownTeachers().isEmpty || selectedTeacherKey == null
                     ? null
                     : () async {
                         try {
-                          // Enforce Stage 2/3 teacher eligibility check locally before write
-                          final chosenProfile = eligibleTeachers.firstWhere(
+                          final pool = activeDropdownTeachers();
+                          final chosenProfile = pool.firstWhere(
                             (t) => (t.userId ?? t.id) == selectedTeacherKey,
                           );
-                          final eligible = await ref
+                          var eligible = await ref
                               .read(stage2IntegrationRepositoryProvider)
                               .isTeacherEligibleForTimetable(
                                 institutionId: widget.institutionId,
@@ -394,6 +511,16 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                 subjectId: subjectId,
                                 teacherProfileId: chosenProfile.id,
                               );
+                          if (!eligible && autoAssignInline) {
+                            await ref.read(institutionalRepositoryProvider).upsertTeacherAssignment(
+                                  institutionId: widget.institutionId,
+                                  teacherId: chosenProfile.userId ?? chosenProfile.id,
+                                  subjectId: subjectId,
+                                  academicUnitId: unitId,
+                                  academicYearId: yearId,
+                                );
+                            eligible = true;
+                          }
                           if (!eligible) {
                             setDlg(() => err = s.t(
                                   'المعلم المحدد غير مؤهل أو لا يملك تكليفاً نشطاً لهذه المادة/الشعبة.',
@@ -408,7 +535,8 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                 academicYearId: yearId,
                                 academicUnitId: unitId,
                                 subjectId: subjectId,
-                                teacherId: selectedTeacherKey!,
+                                teacherId: chosenProfile.userId ?? chosenProfile.id,
+                                teacherProfileId: chosenProfile.id,
                                 dayOfWeek: dayOfWeek,
                                 periodNumber: periodNumber,
                                 startTime: startCtrl.text.trim(),
@@ -480,11 +608,23 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                           stream: s2Repo.watchBellSchedules(widget.institutionId, academicYearId: activeYearId),
                           builder: (context, bellSnap) {
                             final bells = bellSnap.data ?? const <TimetableBellScheduleEntity>[];
+                            final scheduleCfg = ref.watch(schoolScheduleConfigProvider);
+                            // Unified teacher ID resolution: matches BOTH userId AND linked teacher_profile.id!
+                            Set<String>? resolvedTeacherIds;
+                            if (widget.filterTeacherId != null) {
+                              resolvedTeacherIds = <String>{widget.filterTeacherId!};
+                              for (final tp in teacherProfiles) {
+                                if (tp.userId == widget.filterTeacherId || tp.id == widget.filterTeacherId) {
+                                  resolvedTeacherIds.add(tp.id);
+                                  if (tp.userId != null) resolvedTeacherIds.add(tp.userId!);
+                                }
+                              }
+                            }
                             return StreamBuilder<List<TimetableSlotEntity>>(
                               stream: pilotRepo.watchTimetable(
                                 widget.institutionId,
                                 academicUnitId: _effectiveUnitFilter,
-                                teacherId: widget.filterTeacherId,
+                                teacherIds: resolvedTeacherIds,
                               ),
                               builder: (context, slotsSnap) {
                                 final slots = slotsSnap.data ?? const <TimetableSlotEntity>[];
@@ -499,6 +639,11 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                   for (final b in bells)
                                     if (!b.isBreak) b.periodNumber: b,
                                 };
+                                final myAssignments = resolvedTeacherIds == null
+                                    ? const <TeacherAssignmentEntity>[]
+                                    : assignments
+                                        .where((a) => a.isActive && resolvedTeacherIds!.contains(a.teacherId))
+                                        .toList();
 
                                 return Padding(
                                   padding: const EdgeInsets.all(16),
@@ -513,12 +658,21 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                         crossAxisAlignment: WrapCrossAlignment.center,
                                         children: [
                                           Text(
-                                            s.t('الجدول الدراسي الأسبوعي (السبت – الخميس × الحصص 1–7)', 'Weekly School Timetable (Sat–Thu × Periods 1–7)'),
+                                            widget.filterTeacherId != null
+                                                ? s.t('جدولي الدراسي الأسبوعي الشخصي (الفصول والمواد المكلّف بها)', 'My Personal Weekly Teaching Timetable')
+                                                : s.t('الجدول الدراسي الأسبوعي', 'Weekly School Timetable'),
                                             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                                           ),
                                           Wrap(
                                             spacing: 8,
+                                            runSpacing: 6,
                                             children: [
+                                              if (widget.canManage)
+                                                OutlinedButton.icon(
+                                                  onPressed: () => unawaited(_openScheduleFreedomDialog(scheduleCfg)),
+                                                  icon: const Icon(Icons.tune, size: 18),
+                                                  label: Text(s.t('أيام الدوام والحصص', 'Workdays & Periods')),
+                                                ),
                                               if (activeYearId != null)
                                                 OutlinedButton.icon(
                                                   onPressed: () => unawaited(_openBellScheduleDialog(activeYearId, bells)),
@@ -544,6 +698,24 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                           ),
                                         ],
                                       ),
+                                      if (widget.filterTeacherId != null && myAssignments.isNotEmpty) ...[
+                                        const SizedBox(height: 10),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: [
+                                            for (final ma in myAssignments)
+                                              Chip(
+                                                visualDensity: VisualDensity.compact,
+                                                avatar: const Icon(Icons.class_outlined, size: 15),
+                                                label: Text(
+                                                  '${unitMap[ma.academicUnitId] ?? ""} — ${subjMap[ma.subjectId] ?? ""}',
+                                                  style: const TextStyle(fontSize: 12),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
                                       const SizedBox(height: 12),
 
                                       // Cascading Hierarchical Filters: Year -> Level -> Class -> Section
@@ -648,7 +820,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                                     style: const TextStyle(fontWeight: FontWeight.bold),
                                                   ),
                                                 ),
-                                                for (var p = 1; p <= 7; p++)
+                                                for (var p = 1; p <= scheduleCfg.periodsPerDay; p++)
                                                   DataColumn(
                                                     label: Column(
                                                       mainAxisAlignment: MainAxisAlignment.center,
@@ -667,7 +839,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                                   ),
                                               ],
                                               rows: [
-                                                for (var d = 0; d < 6; d++)
+                                                for (final d in scheduleCfg.workDays)
                                                   DataRow(
                                                     cells: [
                                                       DataCell(
@@ -678,7 +850,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                                           style: const TextStyle(fontWeight: FontWeight.bold),
                                                         ),
                                                       ),
-                                                      for (var p = 1; p <= 7; p++)
+                                                      for (var p = 1; p <= scheduleCfg.periodsPerDay; p++)
                                                         _buildMatrixCell(
                                                           context: context,
                                                           day: d,

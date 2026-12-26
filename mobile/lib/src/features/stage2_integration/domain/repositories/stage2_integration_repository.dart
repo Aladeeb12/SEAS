@@ -39,6 +39,70 @@ class TeacherProfileEntity {
   bool get isActive => employmentStatus == 'active';
 }
 
+class ProvisionedTeacherResult {
+  final TeacherProfileEntity profile;
+  final bool accountCreated;
+  final String? loginIdentifier;
+  final String? initialPin;
+
+  const ProvisionedTeacherResult({
+    required this.profile,
+    required this.accountCreated,
+    this.loginIdentifier,
+    this.initialPin,
+  });
+}
+
+class TeacherBulkImportResult {
+  final int createdProfilesCount;
+  final int createdAccountsCount;
+  final int skippedCount;
+  final List<ProvisionedTeacherResult> provisioned;
+
+  const TeacherBulkImportResult({
+    required this.createdProfilesCount,
+    required this.createdAccountsCount,
+    required this.skippedCount,
+    required this.provisioned,
+  });
+}
+
+class AcademicRolloverSummary {
+  final String newYearId;
+  final String newYearName;
+  final int clonedUnitsCount;
+  final int promotedStudentsCount;
+  final int graduatedStudentsCount;
+  final int retainedStudentsCount;
+  final int clonedAssignmentsCount;
+  final int clonedBellsCount;
+
+  const AcademicRolloverSummary({
+    required this.newYearId,
+    required this.newYearName,
+    required this.clonedUnitsCount,
+    required this.promotedStudentsCount,
+    required this.graduatedStudentsCount,
+    required this.retainedStudentsCount,
+    required this.clonedAssignmentsCount,
+    required this.clonedBellsCount,
+  });
+}
+
+class QuickSchoolTemplateResult {
+  final String academicYearId;
+  final int unitsCreated;
+  final int subjectsCreated;
+  final int bellsCreated;
+
+  const QuickSchoolTemplateResult({
+    required this.academicYearId,
+    required this.unitsCreated,
+    required this.subjectsCreated,
+    required this.bellsCreated,
+  });
+}
+
 class TimetableBellScheduleEntity {
   final String id;
   final String institutionId;
@@ -392,5 +456,57 @@ abstract interface class Stage2IntegrationRepository {
     required String examId,
     required String actorUserId,
     String? reason,
+  });
+
+  // 6. Smart Cohesiveness Workflows (Zero Double Entry + Automatic Rollover + Quick School Setup)
+
+  /// Creates a teacher profile AND optionally auto-creates & activates a linked `teacher`
+  /// login account in a single atomic transaction (eliminating double entry in Users screen).
+  Future<ProvisionedTeacherResult> createTeacherProfileWithAutoAccount({
+    required String institutionId,
+    required String fullName,
+    String? employeeCode,
+    String? specialization,
+    String? phone,
+    String? email,
+    bool autoCreateAccount = true,
+    String? initialPin,
+    String? actorUserId,
+  });
+
+  /// Imports teachers in bulk from Excel/CSV rows with optional automatic login activation.
+  Future<TeacherBulkImportResult> importTeachersBulk({
+    required String institutionId,
+    required List<Map<String, String?>> rows,
+    bool autoCreateAccounts = true,
+    String? defaultPin,
+    String? actorUserId,
+  });
+
+  /// Rolls over to a new Academic Year automatically: clones hierarchy, promotes active
+  /// students (preserving history, guardians, and accounts), marks final-grade students
+  /// as graduated (with optional per-student retention overrides), and optionally copies
+  /// bell schedules & teacher assignments.
+  Future<AcademicRolloverSummary> executeAcademicYearRollover({
+    required String institutionId,
+    required String sourceAcademicYearId,
+    required String newYearName,
+    required String newStartDateIso,
+    required String newEndDateIso,
+    Map<String, String>? customPromotionMap,
+    Set<String> retainedStudentIds = const <String>{},
+    bool copyBellSchedule = true,
+    bool copyTeacherAssignments = true,
+    required String actorUserId,
+  });
+
+  /// Seeds a ready-to-use school/institute structure (Academic Year, Terms, Grades,
+  /// Sections, Core Subjects, and 7-Period Bell Schedule) in one click.
+  Future<QuickSchoolTemplateResult> seedQuickSchoolTemplate({
+    required String institutionId,
+    required String templateType,
+    required String academicYearName,
+    String startDateIso = '2026-09-01',
+    String endDateIso = '2027-06-30',
   });
 }

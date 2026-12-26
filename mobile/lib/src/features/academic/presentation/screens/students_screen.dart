@@ -458,7 +458,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     final s = SeasStrings.of(context);
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['csv', 'txt'],
+      allowedExtensions: const ['xlsx', 'csv', 'txt'],
       withData: true,
     );
     if (picked == null || picked.files.isEmpty) return;
@@ -472,7 +472,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
       }
       if (bytes == null) return;
 
-      final rows = OfflineXlsxGradebookExporter.parseStudentsCsv(bytes);
+      final rows = OfflineXlsxGradebookExporter.parseStudentsFile(bytes);
       final repo = ref.read(studentRepositoryProvider);
       var imported = 0;
       for (final r in rows) {

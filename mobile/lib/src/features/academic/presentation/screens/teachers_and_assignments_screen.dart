@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:printing/printing.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../auth/domain/entities/user_account_entity.dart';
+import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/institutional_entities.dart';
 import 'teacher_360_screen.dart';
@@ -37,6 +42,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
   late final TabController _tabCtrl;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
+  bool _importing = false;
 
   @override
   void initState() {
@@ -59,7 +65,10 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     final specCtrl = TextEditingController(text: existing?.specialization ?? '');
     final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
     final emailCtrl = TextEditingController(text: existing?.email ?? '');
+    final pinCtrl = TextEditingController();
     var status = existing?.employmentStatus ?? 'active';
+    var autoCreateAccount = existing == null;
+    ProvisionedTeacherResult? provisioned;
     String? err;
 
     await showDialog<void>(
@@ -68,7 +77,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
         builder: (ctx, setDlg) => AlertDialog(
           title: Text(
             existing == null
-                ? s.t('إضافة معلم جديد (لا يتطلب حساب دخول مسبقاً)', 'Add New Teacher (No Login Required)')
+                ? s.t('إضافة معلم جديد وتفعيل حسابه تلقائياً', 'Add Teacher (Auto-Activate Account)')
                 : s.t('تعديل ملف المعلم', 'Edit Teacher Profile'),
           ),
           content: SizedBox(
@@ -101,8 +110,34 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   TextField(
                     controller: emailCtrl,
                     keyboardType: TextInputType.emailAddress,
-                    decoration: InputDecoration(labelText: s.t('البريد الإلكتروني (اختياري)', 'Email (optional)')),
+                    decoration: InputDecoration(labelText: s.t('البريد الإلكتروني (يُستخدم للدخول تلقائياً)', 'Email (used for auto-login)')),
                   ),
+                  if (existing == null) ...[
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        s.t('إنشاء وتفعيل حساب دخول للمعلم تلقائياً (دون إعادة إدخال)', 'Auto-create & activate teacher login account'),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        s.t('يُمنح دور «معلّم» تلقائياً ويرتبط بملفه وجدوله مباشرة.', 'Grants Teacher role and links timetable automatically.'),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      value: autoCreateAccount,
+                      onChanged: (v) => setDlg(() => autoCreateAccount = v),
+                    ),
+                    if (autoCreateAccount) ...[
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: pinCtrl,
+                        decoration: InputDecoration(
+                          labelText: s.t('رمز دخول أولي (اختياري — يُولّد تلقائياً إن تُرك فارغاً)', 'Initial PIN (optional — auto-generated if blank)'),
+                        ),
+                      ),
+                    ],
+                  ],
                   if (existing != null) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
@@ -137,13 +172,16 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                 try {
                   final repo = ref.read(stage2IntegrationRepositoryProvider);
                   if (existing == null) {
-                    await repo.createTeacherProfile(
+                    provisioned = await repo.createTeacherProfileWithAutoAccount(
                       institutionId: widget.institutionId,
                       fullName: nameCtrl.text.trim(),
                       employeeCode: empCtrl.text.trim().isEmpty ? null : empCtrl.text.trim(),
                       specialization: specCtrl.text.trim().isEmpty ? null : specCtrl.text.trim(),
                       phone: phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
                       email: emailCtrl.text.trim().isEmpty ? null : emailCtrl.text.trim(),
+                      autoCreateAccount: autoCreateAccount,
+                      initialPin: pinCtrl.text.trim().isEmpty ? null : pinCtrl.text.trim(),
+                      actorUserId: widget.currentUserId,
                     );
                   } else {
                     await repo.updateTeacherProfile(
@@ -158,9 +196,6 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                     );
                   }
                   if (ctx.mounted) Navigator.of(ctx).pop();
-                  messenger.showSnackBar(
-                    SnackBar(content: Text(s.t('تم حفظ ملف المعلم بنجاح ✓', 'Teacher profile saved ✓'))),
-                  );
                 } catch (e) {
                   setDlg(() => err = e.toString().replaceFirst('Bad state: ', ''));
                 }
@@ -177,6 +212,161 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     specCtrl.dispose();
     phoneCtrl.dispose();
     emailCtrl.dispose();
+    pinCtrl.dispose();
+
+    if (!mounted) return;
+    if (provisioned != null && provisioned!.accountCreated) {
+      await _showProvisionedCredentialsDialog(<ProvisionedTeacherResult>[provisioned!]);
+    } else if (provisioned != null || existing != null) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(s.t('تم حفظ ملف المعلم بنجاح ✓', 'Teacher profile saved ✓'))),
+      );
+    }
+  }
+
+  Future<void> _downloadTeacherExcelTemplate() async {
+    final s = SeasStrings.of(context);
+    try {
+      final bytes = OfflineXlsxGradebookExporter.exportTeachersTemplateXlsx();
+      await Printing.sharePdf(bytes: bytes, filename: 'SEAS_OMR_Teachers_Template.xlsx');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${s.t("تعذر تصدير القالب", "Template export failed")}: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _importTeachersFromExcelOrCsv() async {
+    final s = SeasStrings.of(context);
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['xlsx', 'csv', 'txt'],
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+
+    setState(() => _importing = true);
+    try {
+      final pf = picked.files.single;
+      Uint8List? bytes = pf.bytes;
+      if (bytes == null && pf.path != null) {
+        bytes = await File(pf.path!).readAsBytes();
+      }
+      if (bytes == null) return;
+
+      final parsed = OfflineXlsxGradebookExporter.parseTeachersFile(bytes);
+      if (parsed.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(s.t(
+                'لم يتم العثور على صفوف معلمين صالحة في الملف (الأعمدة: الاسم، الرقم الوظيفي، التخصص، الهاتف، البريد).',
+                'No valid teacher rows found in file.',
+              )),
+            ),
+          );
+        }
+        return;
+      }
+
+      final res = await ref.read(stage2IntegrationRepositoryProvider).importTeachersBulk(
+            institutionId: widget.institutionId,
+            rows: <Map<String, String?>>[
+              for (final r in parsed)
+                <String, String?>{
+                  'full_name': r.fullName,
+                  'employee_code': r.employeeCode,
+                  'specialization': r.specialization,
+                  'phone': r.phone,
+                  'email': r.email,
+                },
+            ],
+            autoCreateAccounts: true,
+            actorUserId: widget.currentUserId,
+          );
+
+      if (!mounted) return;
+      final createdAccounts = res.provisioned.where((p) => p.accountCreated).toList();
+      if (createdAccounts.isNotEmpty) {
+        await _showProvisionedCredentialsDialog(
+          createdAccounts,
+          summaryLine: s.t(
+            'تم استيراد ${res.createdProfilesCount} معلماً وتفعيل ${res.createdAccountsCount} حساب دخول تلقائياً (تخطي ${res.skippedCount} مكرر/فارغ).',
+            'Imported ${res.createdProfilesCount} teachers, activated ${res.createdAccountsCount} accounts (${res.skippedCount} skipped).',
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.t(
+              'تم استيراد ${res.createdProfilesCount} معلماً وتخطي ${res.skippedCount} مكرر ✓',
+              'Imported ${res.createdProfilesCount} teachers (${res.skippedCount} skipped) ✓',
+            )),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  Future<void> _showProvisionedCredentialsDialog(
+    List<ProvisionedTeacherResult> items, {
+    String? summaryLine,
+  }) async {
+    final s = SeasStrings.of(context);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.t('تم إنشاء وتفعيل حسابات المعلمين تلقائياً ✓', 'Teacher Accounts Auto-Activated ✓')),
+        content: SizedBox(
+          width: 520,
+          height: items.length > 3 ? 340 : null,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (summaryLine != null) ...[
+                  Text(summaryLine, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const SizedBox(height: 10),
+                ],
+                Text(
+                  s.t(
+                    'بيانات الدخول المبدئية الجاهزة للتسليم للمعلمين (تم تفعيل دور «معلّم» تلقائياً دون الحاجة لزيارة شاشة المستخدمين):',
+                    'Initial credentials ready to share (Teacher role auto-activated):',
+                  ),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                for (final item in items)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    child: ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.verified_user_outlined, color: SeasTheme.tealSecondary),
+                      title: Text(item.profile.fullName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: SelectableText(
+                        '${s.t("الدخول", "Login")}: ${item.loginIdentifier ?? "-"}  •  '
+                        '${s.t("الرمز الأولي", "PIN")}: ${item.initialPin ?? "-"}',
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.t('تم', 'Done'))),
+        ],
+      ),
+    );
   }
 
   Future<void> _openAssignDialog({
@@ -395,10 +585,26 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                   onChanged: (v) => setState(() => _query = v.trim()),
                                                 ),
                                               ),
-                                              FilledButton.icon(
-                                                onPressed: () => unawaited(_openCreateOrEditTeacherDialog()),
-                                                icon: const Icon(Icons.person_add_alt_1),
-                                                label: Text(s.t('إضافة معلم جديد', 'Add Teacher')),
+                                              Wrap(
+                                                spacing: 8,
+                                                runSpacing: 8,
+                                                children: [
+                                                  OutlinedButton.icon(
+                                                    onPressed: () => unawaited(_downloadTeacherExcelTemplate()),
+                                                    icon: const Icon(Icons.download_outlined, size: 18),
+                                                    label: Text(s.t('قالب Excel', 'Excel Template')),
+                                                  ),
+                                                  FilledButton.tonalIcon(
+                                                    onPressed: _importing ? null : () => unawaited(_importTeachersFromExcelOrCsv()),
+                                                    icon: const Icon(Icons.upload_file_outlined, size: 18),
+                                                    label: Text(s.t('استيراد Excel/CSV', 'Import Excel/CSV')),
+                                                  ),
+                                                  FilledButton.icon(
+                                                    onPressed: () => unawaited(_openCreateOrEditTeacherDialog()),
+                                                    icon: const Icon(Icons.person_add_alt_1),
+                                                    label: Text(s.t('إضافة معلم جديد', 'Add Teacher')),
+                                                  ),
+                                                ],
                                               ),
                                             ],
                                           ),

@@ -16,7 +16,12 @@ abstract interface class PilotOperationsRepository {
   });
 
   // 2. Timetable Management (with Teacher & Class Conflict Guard)
-  Stream<List<TimetableSlotEntity>> watchTimetable(String institutionId, {String? academicUnitId, String? teacherId});
+  Stream<List<TimetableSlotEntity>> watchTimetable(
+    String institutionId, {
+    String? academicUnitId,
+    String? teacherId,
+    Set<String>? teacherIds,
+  });
   Future<TimetableSlotEntity> upsertTimetableSlot({
     String? id,
     required String institutionId,

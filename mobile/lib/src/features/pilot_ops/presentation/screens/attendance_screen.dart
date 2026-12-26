@@ -8,20 +8,24 @@ import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
+import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/pilot_entities.dart';
 
-/// Unified Daily Attendance + Lesson Attendance Screen with Approval Workflow.
+/// Unified Daily Attendance + Lesson Attendance Screen with Approval Workflow
+/// and one-click "Today's Timetable Slots" quick opener for teachers.
 /// Enforces strict Pilot rule: absence notifications are ONLY sent AFTER approval!
 class AttendanceScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String currentUserId;
   final bool canApprove;
+  final String? filterTeacherId;
 
   const AttendanceScreen({
     super.key,
     required this.institutionId,
     required this.currentUserId,
     required this.canApprove,
+    this.filterTeacherId,
   });
 
   @override
@@ -99,6 +103,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     final instRepo = ref.watch(institutionalRepositoryProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
     final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
+    final s2Repo = ref.watch(stage2IntegrationRepositoryProvider);
+
+    final parsedDate = DateTime.tryParse(_dateIso) ?? DateTime.now();
+    // Map Dart DateTime.weekday (1=Mon..6=Sat,7=Sun) -> SEAS dayOfWeek (0=Sat,1=Sun..5=Thu,6=Fri)
+    final seasDayOfWeek = parsedDate.weekday == DateTime.saturday
+        ? 0
+        : (parsedDate.weekday == DateTime.sunday ? 1 : parsedDate.weekday + 1);
 
     return StreamBuilder<List<AcademicYearEntity>>(
       stream: instRepo.watchAcademicYears(widget.institutionId),
@@ -108,27 +119,87 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           stream: instRepo.watchAcademicUnits(widget.institutionId),
           builder: (context, unitsSnap) {
             final units = unitsSnap.data ?? const <AcademicUnitEntity>[];
-            return StreamBuilder<List<TimetableSlotEntity>>(
-              stream: pilotRepo.watchTimetable(widget.institutionId, academicUnitId: _selectedUnitId),
-              builder: (context, slotsSnap) {
-                final slots = slotsSnap.data ?? const <TimetableSlotEntity>[];
-                return StreamBuilder<List<StudentEntity>>(
-                  stream: studentRepo.watchStudents(widget.institutionId),
-                  builder: (context, stuSnap) {
-                    final stuMap = {for (final st in (stuSnap.data ?? const <StudentEntity>[])) st.id: st};
-                    return StreamBuilder<List<AttendanceSessionEntity>>(
-                      stream: pilotRepo.watchAttendanceSessions(widget.institutionId, dateIso: _dateIso),
-                      builder: (context, sessSnap) {
-                        final sessions = sessSnap.data ?? const <AttendanceSessionEntity>[];
-                        AttendanceSessionEntity? activeSession;
-                        for (final se in sessions) {
-                          if (se.id == _activeSessionId) activeSession = se;
+            final unitMap = {for (final u in units) u.id: u.name};
+            return StreamBuilder<List<SubjectEntity>>(
+              stream: instRepo.watchSubjects(widget.institutionId),
+              builder: (context, subjSnap) {
+                final subjMap = {for (final sb in (subjSnap.data ?? const <SubjectEntity>[])) sb.id: sb.name};
+                return StreamBuilder<List<TeacherProfileEntity>>(
+                  stream: s2Repo.watchTeacherProfiles(widget.institutionId),
+                  builder: (context, profSnap) {
+                    final profiles = profSnap.data ?? const <TeacherProfileEntity>[];
+                    Set<String>? myTeacherIds;
+                    if (widget.filterTeacherId != null) {
+                      myTeacherIds = <String>{widget.filterTeacherId!};
+                      for (final tp in profiles) {
+                        if (tp.userId == widget.filterTeacherId || tp.id == widget.filterTeacherId) {
+                          myTeacherIds.add(tp.id);
+                          if (tp.userId != null) myTeacherIds.add(tp.userId!);
                         }
-                        return Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
+                      }
+                    }
+                    return StreamBuilder<List<TimetableSlotEntity>>(
+                      stream: pilotRepo.watchTimetable(widget.institutionId, teacherIds: myTeacherIds),
+                      builder: (context, allSlotsSnap) {
+                        final allTeacherSlots = allSlotsSnap.data ?? const <TimetableSlotEntity>[];
+                        final todaySlots = allTeacherSlots.where((sl) => sl.dayOfWeek == seasDayOfWeek).toList();
+                        final slots = _selectedUnitId == null
+                            ? allTeacherSlots
+                            : allTeacherSlots.where((sl) => sl.academicUnitId == _selectedUnitId).toList();
+                        return StreamBuilder<List<StudentEntity>>(
+                          stream: studentRepo.watchStudents(widget.institutionId),
+                          builder: (context, stuSnap) {
+                            final stuMap = {for (final st in (stuSnap.data ?? const <StudentEntity>[])) st.id: st};
+                            return StreamBuilder<List<AttendanceSessionEntity>>(
+                              stream: pilotRepo.watchAttendanceSessions(widget.institutionId, dateIso: _dateIso),
+                              builder: (context, sessSnap) {
+                                final sessions = sessSnap.data ?? const <AttendanceSessionEntity>[];
+                                AttendanceSessionEntity? activeSession;
+                                for (final se in sessions) {
+                                  if (se.id == _activeSessionId) activeSession = se;
+                                }
+                                return Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (todaySlots.isNotEmpty) ...[
+                                        Text(
+                                          widget.filterTeacherId != null
+                                              ? s.t('حصصك اليوم من الجدول (اضغط لفتح كشف الحضور مباشرة):',
+                                                  'Your classes today (tap to open attendance immediately):')
+                                              : s.t('حصص اليوم من الجدول (فتح سريع):', 'Today\'s scheduled lessons (quick open):'),
+                                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: Row(
+                                            children: [
+                                              for (final ts in todaySlots)
+                                                Padding(
+                                                  padding: const EdgeInsetsDirectional.only(end: 8),
+                                                  child: ActionChip(
+                                                    avatar: const Icon(Icons.play_circle_outline, size: 16),
+                                                    label: Text(
+                                                      '${s.t("ح", "P")}${ts.periodNumber} • ${subjMap[ts.subjectId] ?? ""} — ${unitMap[ts.academicUnitId] ?? ""} (${ts.startTime})',
+                                                      style: const TextStyle(fontSize: 12),
+                                                    ),
+                                                    onPressed: () {
+                                                      setState(() {
+                                                        _mode = 'lesson';
+                                                        _selectedUnitId = ts.academicUnitId;
+                                                        _selectedSlotId = ts.id;
+                                                      });
+                                                      unawaited(_openSession(years: years, slots: allTeacherSlots));
+                                                    },
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(height: 10),
+                                      ],
                               Wrap(
                                 spacing: 10,
                                 runSpacing: 8,
@@ -367,5 +438,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         );
       },
     );
+              },
+            );
+          },
+        );
   }
 }

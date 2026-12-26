@@ -201,19 +201,24 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionId: session.institutionId,
                 currentUserId: session.userId,
                 canApprove: p.approveAttendance,
+                filterTeacherId: (!p.manageTimetable && session.hasRole('teacher')) ? session.userId : null,
               ),
             ),
           if (p.manageHomework || p.gradeHomework)
             _NavItem(
               keyId: 'homework',
-              label: s.t('الواجبات والتمارين', 'Homework'),
+              label: session.hasRole('teacher')
+                  ? s.t('الواجبات والتمارين', 'Homework')
+                  : s.t('نتائج ومتابعة الواجبات', 'Homework Oversight'),
               icon: Icons.menu_book_outlined,
               selectedIcon: Icons.menu_book,
               builder: () => HomeworkScreen(
                 institutionId: session.institutionId,
                 currentUserId: session.userId,
-                canManage: p.manageHomework,
-                canGrade: p.gradeHomework || p.approveHomework,
+                // Logical RBAC: ONLY teachers create/grade homework; admins see oversight & results!
+                canManage: session.hasRole('teacher') && p.manageHomework,
+                canGrade: session.hasRole('teacher') && (p.gradeHomework || p.approveHomework),
+                isOversightOnly: !session.hasRole('teacher'),
               ),
             ),
           if (p.manageFees || p.recordFeePayments || p.approveFeePayments || p.manageResultAccessPolicy)

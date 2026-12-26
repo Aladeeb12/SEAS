@@ -249,13 +249,18 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String institutionId, {
     String? academicUnitId,
     String? teacherId,
+    Set<String>? teacherIds,
   }) {
     final q = _db.select(_db.timetableSlots)
       ..where((t) {
         Expression<bool> pred =
             t.institutionId.equals(institutionId) & t.isActive.equals(true) & t.deletedAt.isNull();
         if (academicUnitId != null) pred = pred & t.academicUnitId.equals(academicUnitId);
-        if (teacherId != null) pred = pred & t.teacherId.equals(teacherId);
+        if (teacherIds != null && teacherIds.isNotEmpty) {
+          pred = pred & t.teacherId.isIn(teacherIds.toList());
+        } else if (teacherId != null) {
+          pred = pred & t.teacherId.equals(teacherId);
+        }
         return pred;
       })
       ..orderBy([(t) => OrderingTerm.asc(t.dayOfWeek), (t) => OrderingTerm.asc(t.periodNumber)]);

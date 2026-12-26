@@ -8,9 +8,11 @@ import 'package:uuid/uuid.dart';
 
 import '../../../../core/backend/active_session_holder.dart';
 import '../../../../core/backend/backend_gateway.dart';
+import '../../../../core/security/password_kdf.dart';
 import '../../../../database/app_database.dart';
 import '../../../../database/tables/core_tables.dart';
 import '../../../auth/domain/entities/auth_session.dart';
+import '../../../auth/domain/entities/rbac_permissions.dart';
 import '../../domain/repositories/stage2_integration_repository.dart';
 
 /// Complete Drift v6 implementation of [Stage2IntegrationRepository] powering
@@ -286,6 +288,26 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
       await (_db.update(_db.teacherProfiles)..where((t) => t.id.equals(teacherProfileId))).write(
         TeacherProfilesCompanion(
           userId: Value(userId),
+          updatedAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+
+      // Keep existing timetable slots & teacher assignments unified with the linked userId!
+      await (_db.update(_db.timetableSlots)
+            ..where((t) => t.institutionId.equals(institutionId) & t.teacherId.equals(teacherProfileId)))
+          .write(
+        TimetableSlotsCompanion(
+          teacherId: Value(userId),
+          updatedAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+      await (_db.update(_db.teacherAssignments)
+            ..where((t) => t.institutionId.equals(institutionId) & t.teacherId.equals(teacherProfileId)))
+          .write(
+        TeacherAssignmentsCompanion(
+          teacherId: Value(userId),
           updatedAt: Value(now),
           syncStatus: const Value(SyncStateValues.pending),
         ),
@@ -1620,5 +1642,871 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         },
       );
     });
+  }
+
+  // --------------------------------------------------------------------------
+  // 6. Smart Cohesiveness Workflows (Auto-Account, Bulk Import, Rollover, Quick Setup)
+  // --------------------------------------------------------------------------
+
+  String _generateDefaultPin(String seed) {
+    final rng = Random(seed.hashCode ^ DateTime.now().microsecondsSinceEpoch);
+    final numVal = 100000 + rng.nextInt(900000);
+    return '$numVal';
+  }
+
+  @override
+  Future<ProvisionedTeacherResult> createTeacherProfileWithAutoAccount({
+    required String institutionId,
+    required String fullName,
+    String? employeeCode,
+    String? specialization,
+    String? phone,
+    String? email,
+    bool autoCreateAccount = true,
+    String? initialPin,
+    String? actorUserId,
+  }) async {
+    final cleanName = fullName.trim();
+    if (cleanName.length < 2) {
+      throw ArgumentError('اسم المعلم يجب أن يتكون من حرفين على الأقل.');
+    }
+    final cleanEmp = employeeCode?.trim();
+    final cleanEmail = email?.trim().toLowerCase();
+    final cleanPhone = phone?.trim();
+    final now = DateTime.now().toUtc();
+    final profileId = _uuid.v4();
+
+    return _db.transaction(() async {
+      // Duplicate employee number or email check inside institution
+      if (cleanEmp != null && cleanEmp.isNotEmpty) {
+        final dupEmp = await (_db.select(_db.teacherProfiles)
+              ..where(
+                (t) =>
+                    t.institutionId.equals(institutionId) &
+                    t.employeeCode.equals(cleanEmp) &
+                    t.deletedAt.isNull(),
+              ))
+            .getSingleOrNull();
+        if (dupEmp != null) {
+          throw StateError('الرقم الوظيفي "$cleanEmp" مسجل مسبقاً لمعلم آخر.');
+        }
+      }
+      if (cleanEmail != null && cleanEmail.isNotEmpty) {
+        final dupEmail = await (_db.select(_db.teacherProfiles)
+              ..where(
+                (t) =>
+                    t.institutionId.equals(institutionId) &
+                    t.email.equals(cleanEmail) &
+                    t.deletedAt.isNull(),
+              ))
+            .getSingleOrNull();
+        if (dupEmail != null) {
+          throw StateError('البريد الإلكتروني "$cleanEmail" مسجل مسبقاً لمعلم آخر.');
+        }
+      }
+
+      String? linkedUserId;
+      String? loginId;
+      String? resolvedPin;
+      var accountCreated = false;
+
+      if (autoCreateAccount) {
+        final digitsOnly = (cleanPhone ?? '').replaceAll(RegExp(r'\D'), '');
+        if (cleanEmail != null && cleanEmail.isNotEmpty) {
+          loginId = cleanEmail;
+        } else if (cleanEmp != null && cleanEmp.isNotEmpty) {
+          loginId = cleanEmp.toLowerCase();
+        } else if (digitsOnly.length >= 7) {
+          loginId = digitsOnly;
+        } else {
+          loginId = 't_${profileId.substring(0, 8)}@seas.local';
+        }
+
+        // Reuse existing user account if login already exists in this institution; otherwise auto-create!
+        final existingUser = await (_db.select(_db.appUsers)
+              ..where(
+                (u) =>
+                    u.institutionId.equals(institutionId) &
+                    u.emailOrUsername.equals(loginId!) &
+                    u.deletedAt.isNull(),
+              ))
+            .getSingleOrNull();
+
+        if (existingUser != null) {
+          linkedUserId = existingUser.id;
+        } else {
+          linkedUserId = _uuid.v4();
+          resolvedPin = (initialPin != null && initialPin.trim().length >= 4)
+              ? initialPin.trim()
+              : _generateDefaultPin('$cleanName:$loginId');
+          final perms = UserPermissions.defaultsForRole(AppRole.teacher);
+
+          await _db.into(_db.appUsers).insert(
+                AppUsersCompanion.insert(
+                  id: linkedUserId,
+                  institutionId: institutionId,
+                  fullName: cleanName,
+                  emailOrUsername: loginId,
+                  phone: Value(cleanPhone == null || cleanPhone.isEmpty ? null : cleanPhone),
+                  role: const Value('teacher'),
+                  permissionsJson: Value(perms.toJsonString()),
+                  localPinHash: Value(PasswordKdf.hashSecret(resolvedPin)),
+                  isActive: const Value(true),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+
+          final membershipId = _uuid.v4();
+          final instRow = await (_db.select(_db.institutions)
+                ..where((i) => i.id.equals(institutionId)))
+              .getSingleOrNull();
+          await _db.into(_db.institutionMemberships).insert(
+                InstitutionMembershipsCompanion.insert(
+                  id: membershipId,
+                  userId: linkedUserId,
+                  institutionId: institutionId,
+                  institutionCode: Value(instRow?.code ?? 'seas'),
+                  institutionName: Value(instRow?.name ?? 'SEAS OMR'),
+                  membershipStatus: const Value('active'),
+                  isDefault: const Value(true),
+                  joinedAt: now,
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          accountCreated = true;
+        }
+      }
+
+      await _db.into(_db.teacherProfiles).insert(
+            TeacherProfilesCompanion.insert(
+              id: profileId,
+              institutionId: institutionId,
+              userId: Value(linkedUserId),
+              employeeCode: Value(cleanEmp == null || cleanEmp.isEmpty ? null : cleanEmp),
+              fullName: cleanName,
+              specialization: Value(
+                specialization == null || specialization.trim().isEmpty ? null : specialization.trim(),
+              ),
+              phone: Value(cleanPhone == null || cleanPhone.isEmpty ? null : cleanPhone),
+              email: Value(cleanEmail == null || cleanEmail.isEmpty ? null : cleanEmail),
+              employmentStatus: const Value('active'),
+              createdAt: now,
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+
+      await _db.enqueueOutboxChange(
+        entityType: 'teacher_profiles',
+        entityId: profileId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': profileId,
+          'institution_id': institutionId,
+          if (linkedUserId != null) 'user_id': linkedUserId,
+          'employee_number': cleanEmp == null || cleanEmp.isEmpty ? null : cleanEmp,
+          'full_name': cleanName,
+          'specialization':
+              specialization == null || specialization.trim().isEmpty ? null : specialization.trim(),
+          'phone': cleanPhone == null || cleanPhone.isEmpty ? null : cleanPhone,
+          'email': cleanEmail == null || cleanEmail.isEmpty ? null : cleanEmail,
+          'employment_status': 'active',
+          'updated_at': now.toIso8601String(),
+        },
+      );
+
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorUserId: actorUserId,
+        actorRole: 'institution_admin',
+        action: accountCreated ? 'TEACHER_PROFILE_AND_ACCOUNT_AUTO_CREATED' : 'TEACHER_PROFILE_CREATED',
+        entityType: 'teacher_profiles',
+        entityId: profileId,
+        metadata: <String, dynamic>{
+          'full_name': cleanName,
+          'employee_code': cleanEmp,
+          'account_created': accountCreated,
+          'linked_user_id': linkedUserId,
+        },
+      );
+
+      return ProvisionedTeacherResult(
+        profile: TeacherProfileEntity(
+          id: profileId,
+          institutionId: institutionId,
+          userId: linkedUserId,
+          employeeCode: cleanEmp == null || cleanEmp.isEmpty ? null : cleanEmp,
+          fullName: cleanName,
+          specialization:
+              specialization == null || specialization.trim().isEmpty ? null : specialization.trim(),
+          phone: cleanPhone == null || cleanPhone.isEmpty ? null : cleanPhone,
+          email: cleanEmail == null || cleanEmail.isEmpty ? null : cleanEmail,
+          employmentStatus: 'active',
+        ),
+        accountCreated: accountCreated,
+        loginIdentifier: loginId,
+        initialPin: resolvedPin,
+      );
+    });
+  }
+
+  @override
+  Future<TeacherBulkImportResult> importTeachersBulk({
+    required String institutionId,
+    required List<Map<String, String?>> rows,
+    bool autoCreateAccounts = true,
+    String? defaultPin,
+    String? actorUserId,
+  }) async {
+    var createdProfiles = 0;
+    var createdAccounts = 0;
+    var skipped = 0;
+    final provisioned = <ProvisionedTeacherResult>[];
+
+    for (final row in rows) {
+      final name = (row['full_name'] ?? '').trim();
+      if (name.length < 2) {
+        skipped++;
+        continue;
+      }
+      try {
+        final res = await createTeacherProfileWithAutoAccount(
+          institutionId: institutionId,
+          fullName: name,
+          employeeCode: row['employee_code'],
+          specialization: row['specialization'],
+          phone: row['phone'],
+          email: row['email'],
+          autoCreateAccount: autoCreateAccounts,
+          initialPin: defaultPin,
+          actorUserId: actorUserId,
+        );
+        createdProfiles++;
+        if (res.accountCreated) createdAccounts++;
+        provisioned.add(res);
+      } catch (_) {
+        skipped++;
+      }
+    }
+
+    return TeacherBulkImportResult(
+      createdProfilesCount: createdProfiles,
+      createdAccountsCount: createdAccounts,
+      skippedCount: skipped,
+      provisioned: provisioned,
+    );
+  }
+
+  @override
+  Future<AcademicRolloverSummary> executeAcademicYearRollover({
+    required String institutionId,
+    required String sourceAcademicYearId,
+    required String newYearName,
+    required String newStartDateIso,
+    required String newEndDateIso,
+    Map<String, String>? customPromotionMap,
+    Set<String> retainedStudentIds = const <String>{},
+    bool copyBellSchedule = true,
+    bool copyTeacherAssignments = true,
+    required String actorUserId,
+  }) async {
+    final cleanName = newYearName.trim();
+    if (cleanName.isEmpty) {
+      throw ArgumentError('يجب إدخال اسم العام الدراسي الجديد.');
+    }
+    final now = DateTime.now().toUtc();
+    final newYearId = _uuid.v4();
+
+    return _db.transaction(() async {
+      // 1. Deactivate old current year(s) and create the new current Academic Year + 2 default Terms
+      await (_db.update(_db.academicYears)
+            ..where((y) => y.institutionId.equals(institutionId) & y.isCurrent.equals(true)))
+          .write(
+        AcademicYearsCompanion(
+          isCurrent: const Value(false),
+          updatedAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+
+      await _db.into(_db.academicYears).insert(
+            AcademicYearsCompanion.insert(
+              id: newYearId,
+              institutionId: institutionId,
+              name: cleanName,
+              startDateIso: newStartDateIso.trim(),
+              endDateIso: newEndDateIso.trim(),
+              isCurrent: const Value(true),
+              createdAt: now,
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+      await _db.enqueueOutboxChange(
+        entityType: 'academic_years',
+        entityId: newYearId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': newYearId,
+          'institution_id': institutionId,
+          'name': cleanName,
+          'start_date': newStartDateIso.trim(),
+          'end_date': newEndDateIso.trim(),
+          'is_current': true,
+          'updated_at': now.toIso8601String(),
+        },
+      );
+
+      for (final termSpec in const <(int, String, bool)>[(1, 'الفصل الدراسي الأول', true), (2, 'الفصل الدراسي الثاني', false)]) {
+        final tId = _uuid.v4();
+        await _db.into(_db.academicTerms).insert(
+              AcademicTermsCompanion.insert(
+                id: tId,
+                institutionId: institutionId,
+                academicYearId: newYearId,
+                name: termSpec.$2,
+                termOrder: Value(termSpec.$1),
+                isCurrent: Value(termSpec.$3),
+                createdAt: now,
+                updatedAt: now,
+                syncStatus: const Value(SyncStateValues.pending),
+              ),
+            );
+        await _db.enqueueOutboxChange(
+          entityType: 'terms',
+          entityId: tId,
+          operation: 'UPSERT',
+          institutionId: institutionId,
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': tId,
+            'institution_id': institutionId,
+            'academic_year_id': newYearId,
+            'name': termSpec.$2,
+            'term_order': termSpec.$1,
+            'is_current': termSpec.$3,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+      }
+
+      // 2. Clone Academic Units (topological parent-first order preserving full hierarchy)
+      final sourceUnits = await (_db.select(_db.academicUnits)
+            ..where(
+              (u) =>
+                  u.institutionId.equals(institutionId) &
+                  (u.academicYearId.equals(sourceAcademicYearId) | u.academicYearId.isNull()) &
+                  u.deletedAt.isNull(),
+            )
+            ..orderBy([(u) => OrderingTerm.asc(u.displayOrder), (u) => OrderingTerm.asc(u.name)]))
+          .get();
+
+      final oldToNewUnit = <String, String>{};
+      final newUnitNameById = <String, String>{};
+      final remaining = List<AcademicUnitRow>.from(sourceUnits);
+      var guard = 0;
+      while (remaining.isNotEmpty && guard < 10) {
+        guard++;
+        final nextRound = <AcademicUnitRow>[];
+        for (final u in remaining) {
+          final hasUnmappedParent =
+              u.parentId != null && sourceUnits.any((p) => p.id == u.parentId) && !oldToNewUnit.containsKey(u.parentId);
+          if (hasUnmappedParent) {
+            nextRound.add(u);
+            continue;
+          }
+          final newUnitId = _uuid.v4();
+          final mappedParentId = u.parentId == null ? null : oldToNewUnit[u.parentId];
+          oldToNewUnit[u.id] = newUnitId;
+          newUnitNameById[newUnitId] = u.name;
+
+          await _db.into(_db.academicUnits).insert(
+                AcademicUnitsCompanion.insert(
+                  id: newUnitId,
+                  institutionId: institutionId,
+                  academicYearId: Value(newYearId),
+                  parentId: Value(mappedParentId),
+                  code: Value(u.code),
+                  name: u.name,
+                  unitLevel: Value(u.unitLevel),
+                  displayOrder: Value(u.displayOrder),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          await _db.enqueueOutboxChange(
+            entityType: 'academic_units',
+            entityId: newUnitId,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': newUnitId,
+              'institution_id': institutionId,
+              'academic_year_id': newYearId,
+              'parent_id': mappedParentId,
+              'code': u.code,
+              'name': u.name,
+              'unit_level': u.unitLevel,
+              'display_order': u.displayOrder,
+              'updated_at': now.toIso8601String(),
+            },
+          );
+        }
+        if (nextRound.length == remaining.length) break;
+        remaining
+          ..clear()
+          ..addAll(nextRound);
+      }
+
+      // 3. Build Smart Automatic Grade Progression Map (if customPromotionMap not explicitly provided)
+      final effectiveMap = <String, String>{...?customPromotionMap};
+      if (effectiveMap.isEmpty && sourceUnits.isNotEmpty) {
+        // Identify leaf classes/sections sorted by displayOrder
+        final parentIds = sourceUnits.map((u) => u.parentId).whereType<String>().toSet();
+        final leaves = sourceUnits.where((u) => !parentIds.contains(u.id)).toList()
+          ..sort((a, b) => a.displayOrder != b.displayOrder
+              ? a.displayOrder.compareTo(b.displayOrder)
+              : a.name.compareTo(b.name));
+
+        // Group leaf units by class-parent or promote linearly by displayOrder
+        final classesOnly = sourceUnits.where((u) => u.unitLevel == 'class').toList()
+          ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+        if (classesOnly.length >= 2) {
+          for (var i = 0; i < classesOnly.length; i++) {
+            final curClass = classesOnly[i];
+            final nextClass = (i + 1 < classesOnly.length) ? classesOnly[i + 1] : null;
+            final curSections = sourceUnits.where((u) => u.parentId == curClass.id).toList()
+              ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+            if (curSections.isEmpty) {
+              effectiveMap[curClass.id] = nextClass?.id ?? 'GRADUATE';
+            } else if (nextClass == null) {
+              for (final sec in curSections) {
+                effectiveMap[sec.id] = 'GRADUATE';
+              }
+            } else {
+              final nextSections = sourceUnits.where((u) => u.parentId == nextClass.id).toList()
+                ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+              for (var sIdx = 0; sIdx < curSections.length; sIdx++) {
+                final targetSec = nextSections.isEmpty
+                    ? nextClass.id
+                    : nextSections[min(sIdx, nextSections.length - 1)].id;
+                effectiveMap[curSections[sIdx].id] = targetSec;
+              }
+            }
+          }
+        } else {
+          for (var i = 0; i < leaves.length; i++) {
+            effectiveMap[leaves[i].id] = (i + 1 < leaves.length) ? leaves[i + 1].id : 'GRADUATE';
+          }
+        }
+      }
+
+      // 4. Automatically Promote Active Students (ZERO re-entry — preserves ID, guardians, history!)
+      final activeStudents = await (_db.select(_db.students)
+            ..where(
+              (s) =>
+                  s.institutionId.equals(institutionId) &
+                  s.enrollmentStatus.equals('active') &
+                  s.deletedAt.isNull(),
+            ))
+          .get();
+
+      var promoted = 0;
+      var graduated = 0;
+      var retained = 0;
+
+      for (final st in activeStudents) {
+        final curUnit = st.academicUnitId;
+        if (curUnit == null) continue;
+
+        final isRetained = retainedStudentIds.contains(st.id) || effectiveMap[curUnit] == 'RETAIN';
+        final targetRule = isRetained ? curUnit : (effectiveMap[curUnit] ?? curUnit);
+
+        if (targetRule == 'GRADUATE') {
+          await (_db.update(_db.students)..where((t) => t.id.equals(st.id))).write(
+            StudentsCompanion(
+              enrollmentStatus: const Value('graduated'),
+              updatedAt: Value(now),
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+          await _db.enqueueOutboxChange(
+            entityType: 'students',
+            entityId: st.id,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': st.id,
+              'institution_id': institutionId,
+              'academic_number': st.academicNumber,
+              'full_name': st.fullName,
+              'academic_unit_id': st.academicUnitId,
+              'class_section': st.classSection,
+              'enrollment_status': 'graduated',
+              'updated_at': now.toIso8601String(),
+            },
+          );
+          graduated++;
+        } else {
+          final targetNewUnitId = oldToNewUnit[targetRule] ?? targetRule;
+          final targetName = newUnitNameById[targetNewUnitId] ?? st.classSection;
+          await (_db.update(_db.students)..where((t) => t.id.equals(st.id))).write(
+            StudentsCompanion(
+              academicUnitId: Value(targetNewUnitId),
+              classSection: Value(targetName),
+              updatedAt: Value(now),
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+          await _db.enqueueOutboxChange(
+            entityType: 'students',
+            entityId: st.id,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': st.id,
+              'institution_id': institutionId,
+              'academic_number': st.academicNumber,
+              'full_name': st.fullName,
+              'academic_unit_id': targetNewUnitId,
+              'class_section': targetName,
+              'enrollment_status': 'active',
+              'updated_at': now.toIso8601String(),
+            },
+          );
+          if (isRetained) {
+            retained++;
+          } else {
+            promoted++;
+          }
+        }
+      }
+
+      // 5. Clone Bell Schedule (optional)
+      var clonedBells = 0;
+      if (copyBellSchedule) {
+        final oldBells = await (_db.select(_db.timetableBellSchedules)
+              ..where(
+                (b) =>
+                    b.institutionId.equals(institutionId) &
+                    b.academicYearId.equals(sourceAcademicYearId) &
+                    b.deletedAt.isNull(),
+              ))
+            .get();
+        for (final b in oldBells) {
+          final nbId = _uuid.v4();
+          await _db.into(_db.timetableBellSchedules).insert(
+                TimetableBellSchedulesCompanion.insert(
+                  id: nbId,
+                  institutionId: institutionId,
+                  academicYearId: newYearId,
+                  periodNumber: b.periodNumber,
+                  label: b.label,
+                  startTime: b.startTime,
+                  endTime: b.endTime,
+                  isBreak: Value(b.isBreak),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          clonedBells++;
+        }
+      }
+
+      // 6. Clone Active Teacher Assignments (optional)
+      var clonedAssignments = 0;
+      if (copyTeacherAssignments) {
+        final oldAssigns = await (_db.select(_db.teacherAssignments)
+              ..where(
+                (a) =>
+                    a.institutionId.equals(institutionId) &
+                    a.academicYearId.equals(sourceAcademicYearId) &
+                    a.isActive.equals(true) &
+                    a.deletedAt.isNull(),
+              ))
+            .get();
+        for (final a in oldAssigns) {
+          final mappedUnit = oldToNewUnit[a.academicUnitId];
+          if (mappedUnit == null) continue;
+          final naId = _uuid.v4();
+          await _db.into(_db.teacherAssignments).insert(
+                TeacherAssignmentsCompanion.insert(
+                  id: naId,
+                  institutionId: institutionId,
+                  teacherId: a.teacherId,
+                  subjectId: a.subjectId,
+                  academicUnitId: mappedUnit,
+                  academicYearId: newYearId,
+                  isActive: const Value(true),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          await _db.enqueueOutboxChange(
+            entityType: 'teacher_assignments',
+            entityId: naId,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': naId,
+              'institution_id': institutionId,
+              'teacher_id': a.teacherId,
+              'subject_id': a.subjectId,
+              'academic_unit_id': mappedUnit,
+              'academic_year_id': newYearId,
+              'is_active': true,
+              'updated_at': now.toIso8601String(),
+            },
+          );
+          clonedAssignments++;
+        }
+      }
+
+      await _db.appendAuditLog(
+        institutionId: institutionId,
+        actorUserId: actorUserId,
+        actorRole: 'institution_admin',
+        action: 'ACADEMIC_YEAR_ROLLOVER_COMPLETED',
+        entityType: 'academic_years',
+        entityId: newYearId,
+        metadata: <String, dynamic>{
+          'source_year_id': sourceAcademicYearId,
+          'new_year_name': cleanName,
+          'cloned_units': oldToNewUnit.length,
+          'promoted_students': promoted,
+          'graduated_students': graduated,
+          'retained_students': retained,
+          'cloned_assignments': clonedAssignments,
+        },
+      );
+
+      return AcademicRolloverSummary(
+        newYearId: newYearId,
+        newYearName: cleanName,
+        clonedUnitsCount: oldToNewUnit.length,
+        promotedStudentsCount: promoted,
+        graduatedStudentsCount: graduated,
+        retainedStudentsCount: retained,
+        clonedAssignmentsCount: clonedAssignments,
+        clonedBellsCount: clonedBells,
+      );
+    });
+  }
+
+  @override
+  Future<QuickSchoolTemplateResult> seedQuickSchoolTemplate({
+    required String institutionId,
+    required String templateType,
+    required String academicYearName,
+    String startDateIso = '2026-09-01',
+    String endDateIso = '2027-06-30',
+  }) async {
+    final now = DateTime.now().toUtc();
+    var unitsCreated = 0;
+    var subjectsCreated = 0;
+    var bellsCreated = 0;
+
+    final yearId = await _db.transaction(() async {
+      final existingYears = await (_db.select(_db.academicYears)
+            ..where((y) => y.institutionId.equals(institutionId) & y.deletedAt.isNull()))
+          .get();
+      String activeYearId;
+      if (existingYears.isNotEmpty) {
+        final cur = existingYears.where((y) => y.isCurrent);
+        activeYearId = cur.isNotEmpty ? cur.first.id : existingYears.first.id;
+      } else {
+        activeYearId = _uuid.v4();
+        await _db.into(_db.academicYears).insert(
+              AcademicYearsCompanion.insert(
+                id: activeYearId,
+                institutionId: institutionId,
+                name: academicYearName.trim(),
+                startDateIso: startDateIso,
+                endDateIso: endDateIso,
+                isCurrent: const Value(true),
+                createdAt: now,
+                updatedAt: now,
+                syncStatus: const Value(SyncStateValues.pending),
+              ),
+            );
+        await _db.enqueueOutboxChange(
+          entityType: 'academic_years',
+          entityId: activeYearId,
+          operation: 'UPSERT',
+          institutionId: institutionId,
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': activeYearId,
+            'institution_id': institutionId,
+            'name': academicYearName.trim(),
+            'start_date': startDateIso,
+            'end_date': endDateIso,
+            'is_current': true,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+        for (final t in const <(int, String, bool)>[(1, 'الفصل الدراسي الأول', true), (2, 'الفصل الدراسي الثاني', false)]) {
+          final tid = _uuid.v4();
+          await _db.into(_db.academicTerms).insert(
+                AcademicTermsCompanion.insert(
+                  id: tid,
+                  institutionId: institutionId,
+                  academicYearId: activeYearId,
+                  name: t.$2,
+                  termOrder: Value(t.$1),
+                  isCurrent: Value(t.$3),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+        }
+      }
+
+      // Create Grades & Sections based on chosen template
+      final stageLabel = switch (templateType) {
+        'primary_1_6' => 'المرحلة الابتدائية',
+        'secondary_10_12' => 'المرحلة الثانوية',
+        'institute_levels' => 'المستويات التدريبية',
+        _ => 'التعليم العام',
+      };
+      final grades = switch (templateType) {
+        'primary_1_6' => const ['الصف الأول', 'الصف الثاني', 'الصف الثالث', 'الصف الرابع', 'الصف الخامس', 'الصف السادس'],
+        'basic_1_9' => const ['الصف الأول', 'الصف الثاني', 'الصف الثالث', 'الصف الرابع', 'الصف الخامس', 'الصف السادس', 'الصف السابع', 'الصف الثامن', 'الصف التاسع'],
+        'secondary_10_12' => const ['الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'],
+        'institute_levels' => const ['المستوى الأول', 'المستوى الثاني', 'المستوى الثالث', 'المستوى الرابع'],
+        _ => const ['الصف السابع', 'الصف الثامن', 'الصف التاسع', 'الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'],
+      };
+
+      final stageId = _uuid.v4();
+      await _db.into(_db.academicUnits).insert(
+            AcademicUnitsCompanion.insert(
+              id: stageId,
+              institutionId: institutionId,
+              academicYearId: Value(activeYearId),
+              name: stageLabel,
+              unitLevel: const Value('stage'),
+              displayOrder: const Value(0),
+              createdAt: now,
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+      unitsCreated++;
+
+      for (var gIdx = 0; gIdx < grades.length; gIdx++) {
+        final classId = _uuid.v4();
+        await _db.into(_db.academicUnits).insert(
+              AcademicUnitsCompanion.insert(
+                id: classId,
+                institutionId: institutionId,
+                academicYearId: Value(activeYearId),
+                parentId: Value(stageId),
+                name: grades[gIdx],
+                unitLevel: const Value('class'),
+                displayOrder: Value(gIdx + 1),
+                createdAt: now,
+                updatedAt: now,
+                syncStatus: const Value(SyncStateValues.pending),
+              ),
+            );
+        unitsCreated++;
+        for (var sIdx = 0; sIdx < 2; sIdx++) {
+          final secLabel = sIdx == 0 ? 'أ' : 'ب';
+          final secId = _uuid.v4();
+          await _db.into(_db.academicUnits).insert(
+                AcademicUnitsCompanion.insert(
+                  id: secId,
+                  institutionId: institutionId,
+                  academicYearId: Value(activeYearId),
+                  parentId: Value(classId),
+                  name: '${grades[gIdx]} - شعبة $secLabel',
+                  unitLevel: const Value('section'),
+                  displayOrder: Value((gIdx + 1) * 10 + sIdx + 1),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          unitsCreated++;
+        }
+      }
+
+      // Seed core subjects idempotently
+      const coreSubjects = <(String, String, String)>[
+        ('QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+        ('ARB', 'اللغة العربية', 'Arabic Language'),
+        ('MTH', 'الرياضيات', 'Mathematics'),
+        ('SCI', 'العلوم', 'Science'),
+        ('ENG', 'اللغة الإنجليزية', 'English Language'),
+        ('SOC', 'الاجتماعيات', 'Social Studies'),
+      ];
+      for (final sub in coreSubjects) {
+        final exists = await (_db.select(_db.subjects)
+              ..where((s) => s.institutionId.equals(institutionId) & s.code.equals(sub.$1)))
+            .getSingleOrNull();
+        if (exists != null) continue;
+        final subId = _uuid.v4();
+        await _db.into(_db.subjects).insert(
+              SubjectsCompanion.insert(
+                id: subId,
+                institutionId: institutionId,
+                code: sub.$1,
+                name: sub.$2,
+                nameEn: Value(sub.$3),
+                createdAt: now,
+                updatedAt: now,
+                syncStatus: const Value(SyncStateValues.pending),
+              ),
+            );
+        await _db.enqueueOutboxChange(
+          entityType: 'subjects',
+          entityId: subId,
+          operation: 'UPSERT',
+          institutionId: institutionId,
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': subId,
+            'institution_id': institutionId,
+            'code': sub.$1,
+            'name': sub.$2,
+            'name_en': sub.$3,
+            'is_active': true,
+            'updated_at': now.toIso8601String(),
+          },
+        );
+        subjectsCreated++;
+      }
+
+      return activeYearId;
+    });
+
+    final beforeBells = await watchBellSchedules(institutionId, academicYearId: yearId).first;
+    if (beforeBells.isEmpty) {
+      await seedDefaultSevenPeriodBellSchedule(institutionId: institutionId, academicYearId: yearId);
+      bellsCreated = 8;
+    }
+
+    return QuickSchoolTemplateResult(
+      academicYearId: yearId,
+      unitsCreated: unitsCreated,
+      subjectsCreated: subjectsCreated,
+      bellsCreated: bellsCreated,
+    );
   }
 }

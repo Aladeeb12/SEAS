@@ -8,18 +8,20 @@ import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
+import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/pilot_entities.dart';
 
 /// Homework & Exercises Management Screen (All 4 Types + Split Completion & Grading Status).
-/// Enforces Pilot invariants:
-/// - Electronic, Paper, Paper + Photo Upload, and Practical/Oral homework types.
-/// - Completion status strictly separated from grading status.
-/// - NEVER assigns 0 automatically before explicit grading!
+/// Enforces logical RBAC & responsive layout:
+/// - ONLY Teachers with active assignments create & grade homework (filtered strictly to their classes & subjects!).
+/// - Institution Owner / Admin / Academic Manager get a read-only Oversight & Results view.
+/// - Fully responsive: Split-View on Windows/Tablets (>= 760px) and Master-Detail on Android phones (< 760px).
 class HomeworkScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String currentUserId;
   final bool canManage;
   final bool canGrade;
+  final bool isOversightOnly;
 
   const HomeworkScreen({
     super.key,
@@ -27,6 +29,7 @@ class HomeworkScreen extends ConsumerStatefulWidget {
     required this.currentUserId,
     required this.canManage,
     required this.canGrade,
+    this.isOversightOnly = false,
   });
 
   @override
@@ -35,16 +38,27 @@ class HomeworkScreen extends ConsumerStatefulWidget {
 
 class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
   String? _selectedHomeworkId;
+  bool _mobileShowingDetails = false;
 
   Future<void> _openCreateHomeworkDialog({
     required List<AcademicYearEntity> years,
     required List<AcademicUnitEntity> units,
     required List<SubjectEntity> subjects,
+    required List<TeacherAssignmentEntity> myAssignments,
   }) async {
     final s = SeasStrings.of(context);
-    if (years.isEmpty || units.isEmpty || subjects.isEmpty) {
+    final allowedUnitIds = myAssignments.map((a) => a.academicUnitId).toSet();
+    final filteredUnits = allowedUnitIds.isNotEmpty
+        ? units.where((u) => allowedUnitIds.contains(u.id)).toList()
+        : units;
+    if (years.isEmpty || filteredUnits.isEmpty || subjects.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(s.t('أضف سنة دراسية وفصلاً ومادة أولاً.', 'Add academic year, class, and subject first.'))),
+        SnackBar(
+          content: Text(s.t(
+            'لا توجد فصول أو مواد مكلّف بتدريسها حالياً. تواصل مع الإدارة لتكليفك بالفصل والمادة.',
+            'No assigned classes/subjects found for your teacher profile.',
+          )),
+        ),
       );
       return;
     }
@@ -52,16 +66,24 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
     final titleCtrl = TextEditingController();
     final descCtrl = TextEditingController();
     final maxScoreCtrl = TextEditingController(text: '10');
-    var unitId = units.first.id;
-    var subjectId = subjects.first.id;
+    var unitId = filteredUnits.first.id;
+    List<SubjectEntity> subjectsForUnit(String uId) {
+      if (myAssignments.isEmpty) return subjects;
+      final sIds = myAssignments.where((a) => a.academicUnitId == uId).map((a) => a.subjectId).toSet();
+      final matched = subjects.where((sb) => sIds.contains(sb.id)).toList();
+      return matched.isNotEmpty ? matched : subjects;
+    }
+    var availableSubjects = subjectsForUnit(unitId);
+    var subjectId = availableSubjects.first.id;
     var hwType = 'electronic';
     var requireApproval = true;
+    String? err;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: Text(s.t('إنشاء واجب أو تمرين جديد', 'Create Homework Assignment')),
+          title: Text(s.t('إنشاء واجب جديد (فصولك وموادك المكلّف بها)', 'Create Homework Assignment')),
           content: SizedBox(
             width: 480,
             child: SingleChildScrollView(
@@ -93,16 +115,24 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                   DropdownButtonFormField<String>(
                     value: unitId,
                     decoration: InputDecoration(labelText: s.t('الفصل المستهدف *', 'Target Class *')),
-                    items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text(u.name))],
+                    items: [for (final u in filteredUnits) DropdownMenuItem<String>(value: u.id, child: Text(u.name))],
                     onChanged: (v) {
-                      if (v != null) setDlg(() => unitId = v);
+                      if (v != null) {
+                        setDlg(() {
+                          unitId = v;
+                          availableSubjects = subjectsForUnit(unitId);
+                          if (!availableSubjects.any((sb) => sb.id == subjectId)) {
+                            subjectId = availableSubjects.first.id;
+                          }
+                        });
+                      }
                     },
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
-                    value: subjectId,
+                    value: availableSubjects.any((sb) => sb.id == subjectId) ? subjectId : availableSubjects.first.id,
                     decoration: InputDecoration(labelText: s.t('المادة *', 'Subject *')),
-                    items: [for (final sb in subjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name))],
+                    items: [for (final sb in availableSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name))],
                     onChanged: (v) {
                       if (v != null) setDlg(() => subjectId = v);
                     },
@@ -127,6 +157,10 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                     value: requireApproval,
                     onChanged: (v) => setDlg(() => requireApproval = v),
                   ),
+                  if (err != null) ...[
+                    const SizedBox(height: 8),
+                    Text(err!, style: const TextStyle(color: SeasTheme.dangerRed, fontSize: 12)),
+                  ],
                 ],
               ),
             ),
@@ -136,21 +170,31 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
             FilledButton(
               onPressed: () async {
                 if (titleCtrl.text.trim().isEmpty) return;
-                final created = await ref.read(pilotOperationsRepositoryProvider).createHomeworkAssignment(
-                      institutionId: widget.institutionId,
-                      academicYearId: years.first.id,
-                      academicUnitId: unitId,
-                      subjectId: subjectId,
-                      teacherId: widget.currentUserId,
-                      title: titleCtrl.text.trim(),
-                      description: descCtrl.text.trim(),
-                      homeworkType: hwType,
-                      maxScore: double.tryParse(maxScoreCtrl.text.trim()) ?? 10.0,
-                      dueAtUtc: DateTime.now().toUtc().add(const Duration(days: 3)),
-                      requireGradeApproval: requireApproval,
-                    );
-                if (mounted) setState(() => _selectedHomeworkId = created.id);
-                if (ctx.mounted) Navigator.of(ctx).pop();
+                try {
+                  final created = await ref.read(pilotOperationsRepositoryProvider).createHomeworkAssignment(
+                        institutionId: widget.institutionId,
+                        academicYearId: years.first.id,
+                        academicUnitId: unitId,
+                        subjectId: subjectId,
+                        teacherId: widget.currentUserId,
+                        title: titleCtrl.text.trim(),
+                        description: descCtrl.text.trim(),
+                        homeworkType: hwType,
+                        maxScore: double.tryParse(maxScoreCtrl.text.trim()) ?? 10.0,
+                        dueAtUtc: DateTime.now().toUtc().add(const Duration(days: 3)),
+                        requireGradeApproval: requireApproval,
+                        enforceTeacherScope: myAssignments.isNotEmpty,
+                      );
+                  if (mounted) {
+                    setState(() {
+                      _selectedHomeworkId = created.id;
+                      _mobileShowingDetails = true;
+                    });
+                  }
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                } catch (e) {
+                  setDlg(() => err = e.toString().replaceFirst('Bad state: ', ''));
+                }
               },
               child: Text(s.save),
             ),
@@ -263,6 +307,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
     final instRepo = ref.watch(institutionalRepositoryProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
     final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
+    final s2Repo = ref.watch(stage2IntegrationRepositoryProvider);
 
     return StreamBuilder<List<AcademicYearEntity>>(
       stream: instRepo.watchAcademicYears(widget.institutionId),
@@ -278,93 +323,177 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
               builder: (context, subjSnap) {
                 final subjects = subjSnap.data ?? const <SubjectEntity>[];
                 final subjMap = {for (final sb in subjects) sb.id: sb.name};
-                return StreamBuilder<List<StudentEntity>>(
-                  stream: studentRepo.watchStudents(widget.institutionId),
-                  builder: (context, stuSnap) {
-                    final students = stuSnap.data ?? const <StudentEntity>[];
-                    return StreamBuilder<List<HomeworkAssignmentEntity>>(
-                      stream: pilotRepo.watchHomeworkAssignments(widget.institutionId),
-                      builder: (context, hwSnap) {
-                        final list = hwSnap.data ?? const <HomeworkAssignmentEntity>[];
-                        HomeworkAssignmentEntity? selected;
-                        for (final h in list) {
-                          if (h.id == _selectedHomeworkId) selected = h;
-                        }
-                        selected ??= list.isNotEmpty ? list.first : null;
-
-                        return Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      s.t('الواجبات والتمارين (${list.length})', 'Homework & Exercises (${list.length})'),
-                                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                                    ),
-                                  ),
-                                  if (widget.canManage)
-                                    FilledButton.icon(
-                                      onPressed: () => unawaited(_openCreateHomeworkDialog(
-                                        years: years,
-                                        units: units,
-                                        subjects: subjects,
-                                      )),
-                                      icon: const Icon(Icons.add),
-                                      label: Text(s.t('واجب جديد', 'New Homework')),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              if (list.isEmpty)
-                                Expanded(
-                                  child: Center(
-                                    child: Text(
-                                      s.t('لا توجد واجبات بعد. يدعم النظام الواجبات الإلكترونية والورقية والصورية والعملية.',
-                                          'No homework assignments yet. Supports electronic, paper, photo, and practical types.'),
-                                      style: TextStyle(color: tokens.textSecondary),
-                                    ),
-                                  ),
-                                )
-                              else
-                                Expanded(
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: 300,
-                                        child: ListView.separated(
-                                          itemCount: list.length,
-                                          separatorBuilder: (_, __) => const SizedBox(height: 8),
-                                          itemBuilder: (context, idx) {
-                                            final h = list[idx];
-                                            final isSel = selected?.id == h.id;
-                                            return Card(
-                                              color: isSel ? tokens.tealAccent.withAlpha(24) : null,
-                                              child: ListTile(
-                                                title: Text(h.title, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                                subtitle: Text(
-                                                  '${s.isArabic ? HomeworkAssignmentEntity.typeLabelAr(h.homeworkType) : HomeworkAssignmentEntity.typeLabelEn(h.homeworkType)}\n'
-                                                  '${subjMap[h.subjectId] ?? ""} • ${unitMap[h.academicUnitId] ?? ""} • ${h.maxScore} ${s.t("درجة", "pts")}',
-                                                  style: const TextStyle(fontSize: 11.5),
-                                                ),
-                                                onTap: () => setState(() => _selectedHomeworkId = h.id),
+                return StreamBuilder<List<TeacherProfileEntity>>(
+                  stream: s2Repo.watchTeacherProfiles(widget.institutionId),
+                  builder: (context, profSnap) {
+                    final profiles = profSnap.data ?? const <TeacherProfileEntity>[];
+                    final myIds = <String>{widget.currentUserId};
+                    for (final tp in profiles) {
+                      if (tp.userId == widget.currentUserId || tp.id == widget.currentUserId) {
+                        myIds.add(tp.id);
+                        if (tp.userId != null) myIds.add(tp.userId!);
+                      }
+                    }
+                    return StreamBuilder<List<TeacherAssignmentEntity>>(
+                      stream: instRepo.watchTeacherAssignments(widget.institutionId),
+                      builder: (context, assignSnap) {
+                        final allAssigns = assignSnap.data ?? const <TeacherAssignmentEntity>[];
+                        final myAssignments =
+                            allAssigns.where((a) => a.isActive && myIds.contains(a.teacherId)).toList();
+                        return StreamBuilder<List<StudentEntity>>(
+                          stream: studentRepo.watchStudents(widget.institutionId),
+                          builder: (context, stuSnap) {
+                            final students = stuSnap.data ?? const <StudentEntity>[];
+                            return StreamBuilder<List<HomeworkAssignmentEntity>>(
+                              stream: pilotRepo.watchHomeworkAssignments(widget.institutionId),
+                              builder: (context, hwSnap) {
+                                final allHw = hwSnap.data ?? const <HomeworkAssignmentEntity>[];
+                                final list = (!widget.isOversightOnly && myAssignments.isNotEmpty)
+                                    ? allHw
+                                        .where(
+                                          (h) =>
+                                              myIds.contains(h.teacherId) ||
+                                              myAssignments.any(
+                                                (a) =>
+                                                    a.academicUnitId == h.academicUnitId &&
+                                                    a.subjectId == h.subjectId,
                                               ),
-                                            );
-                                          },
+                                        )
+                                        .toList()
+                                    : allHw;
+                                HomeworkAssignmentEntity? selected;
+                                for (final h in list) {
+                                  if (h.id == _selectedHomeworkId) selected = h;
+                                }
+                                selected ??= list.isNotEmpty ? list.first : null;
+
+                                return Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              widget.isOversightOnly
+                                                  ? s.t('متابعة ونتائج الواجبات (${list.length})', 'Homework Results & Oversight (${list.length})')
+                                                  : s.t('الواجبات والتمارين (${list.length})', 'Homework & Exercises (${list.length})'),
+                                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                            ),
+                                          ),
+                                          if (widget.canManage && !widget.isOversightOnly)
+                                            FilledButton.icon(
+                                              onPressed: () => unawaited(_openCreateHomeworkDialog(
+                                                years: years,
+                                                units: units,
+                                                subjects: subjects,
+                                                myAssignments: myAssignments,
+                                              )),
+                                              icon: const Icon(Icons.add),
+                                              label: Text(s.t('واجب جديد', 'New Homework')),
+                                            ),
+                                        ],
+                                      ),
+                                      if (widget.isOversightOnly) ...[
+                                        const SizedBox(height: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                          decoration: BoxDecoration(
+                                            color: tokens.tealAccent.withAlpha(22),
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(color: tokens.tealAccent.withAlpha(70)),
+                                          ),
+                                          child: Text(
+                                            s.t(
+                                              'وضع الإشراف والنتائج: إضافة وتصحيح الواجبات مخصص حصراً للمعلمين المكلّفين في فصولهم؛ يمكنك هنا متابعة نسب التسليم والنتائج المعتمدة.',
+                                              'Oversight Mode: Only assigned teachers create and grade homework. Here you monitor completion rates and approved results.',
+                                            ),
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                          ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 14),
-                                      Expanded(
-                                        child: _buildSubmissionsPanel(s, tokens, selected!, students),
-                                      ),
+                                      ],
+                                      const SizedBox(height: 12),
+                                      if (list.isEmpty)
+                                        Expanded(
+                                          child: Center(
+                                            child: Text(
+                                              s.t('لا توجد واجبات بعد. يدعم النظام الواجبات الإلكترونية والورقية والصورية والعملية.',
+                                                  'No homework assignments yet. Supports electronic, paper, photo, and practical types.'),
+                                              style: TextStyle(color: tokens.textSecondary),
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        Expanded(
+                                          child: LayoutBuilder(
+                                            builder: (context, box) {
+                                              final isWide = box.maxWidth >= 760;
+                                              final hwListWidget = ListView.separated(
+                                                itemCount: list.length,
+                                                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                                                itemBuilder: (context, idx) {
+                                                  final h = list[idx];
+                                                  final isSel = selected?.id == h.id;
+                                                  return Card(
+                                                    color: isSel ? tokens.tealAccent.withAlpha(24) : null,
+                                                    child: ListTile(
+                                                      title: Text(h.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                                      subtitle: Text(
+                                                        '${s.isArabic ? HomeworkAssignmentEntity.typeLabelAr(h.homeworkType) : HomeworkAssignmentEntity.typeLabelEn(h.homeworkType)}\n'
+                                                        '${subjMap[h.subjectId] ?? ""} • ${unitMap[h.academicUnitId] ?? ""} • ${h.maxScore} ${s.t("درجة", "pts")}',
+                                                        style: const TextStyle(fontSize: 11.5),
+                                                      ),
+                                                      trailing: isWide ? null : const Icon(Icons.chevron_right),
+                                                      onTap: () => setState(() {
+                                                        _selectedHomeworkId = h.id;
+                                                        _mobileShowingDetails = true;
+                                                      }),
+                                                    ),
+                                                  );
+                                                },
+                                              );
+
+                                              if (isWide) {
+                                                return Row(
+                                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                                  children: [
+                                                    SizedBox(width: 300, child: hwListWidget),
+                                                    const SizedBox(width: 14),
+                                                    Expanded(
+                                                      child: _buildSubmissionsPanel(s, tokens, selected!, students),
+                                                    ),
+                                                  ],
+                                                );
+                                              }
+                                              if (_mobileShowingDetails && selected != null) {
+                                                return Column(
+                                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                                  children: [
+                                                    Align(
+                                                      alignment: AlignmentDirectional.centerStart,
+                                                      child: TextButton.icon(
+                                                        onPressed: () => setState(() => _mobileShowingDetails = false),
+                                                        icon: const Icon(Icons.arrow_back),
+                                                        label: Text(s.t('العودة لقائمة الواجبات', 'Back to Homework List')),
+                                                      ),
+                                                    ),
+                                                    Expanded(
+                                                      child: _buildSubmissionsPanel(s, tokens, selected, students),
+                                                    ),
+                                                  ],
+                                                );
+                                              }
+                                              return hwListWidget;
+                                            },
+                                          ),
+                                        ),
                                     ],
                                   ),
-                                ),
-                            ],
-                          ),
+                                );
+                              },
+                            );
+                          },
                         );
                       },
                     );
@@ -428,7 +557,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                               trailing: Wrap(
                                 spacing: 6,
                                 children: [
-                                  if (sub == null)
+                                  if (sub == null && !widget.isOversightOnly)
                                     OutlinedButton(
                                       onPressed: () => unawaited(
                                         pilotRepo.submitHomework(
@@ -446,7 +575,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                                             : s.t('تسجيل تسليم', 'Mark Submitted'),
                                       ),
                                     ),
-                                  if (sub != null && widget.canGrade)
+                                  if (sub != null && widget.canGrade && !widget.isOversightOnly)
                                     FilledButton.tonal(
                                       onPressed: () => unawaited(
                                         _openGradeSubmissionDialog(hw: hw, sub: sub, studentName: st.fullName),

@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../database/repository_providers.dart';
+import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/institutional_entities.dart';
+import '../../domain/entities/student_entity.dart';
 
 /// Phase 3 Educational Structure Management Screen:
 /// - Tab 1: Academic Years & Terms
@@ -35,6 +37,237 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
   void dispose() {
     _tabController.dispose();
     super.dispose();
+  }
+
+  Future<void> _openQuickTemplateDialog() async {
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    var templateType = 'basic_1_9';
+    final yearCtrl = TextEditingController(text: '2026-2027');
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('تهيئة هيكل مدرسة جاهز بنقرة واحدة', 'One-Click Quick School Structure Setup')),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: yearCtrl,
+                  decoration: InputDecoration(labelText: s.t('اسم العام الدراسي *', 'Academic Year Name *')),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: templateType,
+                  decoration: InputDecoration(labelText: s.t('قالب المؤسسة *', 'Institution Template *')),
+                  items: [
+                    DropdownMenuItem<String>(value: 'primary_1_6', child: Text(s.t('مدرسة ابتدائية (الصف 1–6 + شعبتان + المواد الأساسية + الجرس)', 'Primary School (Grades 1–6)'))),
+                    DropdownMenuItem<String>(value: 'basic_1_9', child: Text(s.t('مدرسة أساسية (الصف 1–9 + شعبتان + المواد الأساسية + الجرس)', 'Basic School (Grades 1–9)'))),
+                    DropdownMenuItem<String>(value: 'secondary_10_12', child: Text(s.t('مدرسة ثانوية (الأول–الثالث الثانوي + شعب + المواد + الجرس)', 'Secondary School (Grades 10–12)'))),
+                    DropdownMenuItem<String>(value: 'full_k12', child: Text(s.t('أساسي وثانوي (7–12 + شعب + المواد الأساسية + الجرس)', 'Middle & Secondary (Grades 7–12)'))),
+                    DropdownMenuItem<String>(value: 'institute_levels', child: Text(s.t('معهد تدريبي (المستويات 1–4 + شعب + الجرس)', 'Training Institute (Levels 1–4)'))),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDlg(() => templateType = v);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton.icon(
+              onPressed: () async {
+                final res = await ref.read(stage2IntegrationRepositoryProvider).seedQuickSchoolTemplate(
+                      institutionId: widget.institutionId,
+                      templateType: templateType,
+                      academicYearName: yearCtrl.text.trim().isEmpty ? '2026-2027' : yearCtrl.text.trim(),
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(s.t(
+                      'تمت التهيئة تلقائياً: ${res.unitsCreated} وحدة صفية، ${res.subjectsCreated} مادة، ${res.bellsCreated} توقيت جرس ✓',
+                      'Quick setup complete: ${res.unitsCreated} units, ${res.subjectsCreated} subjects, ${res.bellsCreated} bells ✓',
+                    )),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.auto_fix_high),
+              label: Text(s.t('تهيئة الآن', 'Seed Structure Now')),
+            ),
+          ],
+        ),
+      ),
+    );
+    yearCtrl.dispose();
+  }
+
+  Future<void> _openRolloverWizardDialog(List<AcademicYearEntity> years) async {
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    if (years.isEmpty) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(s.t('أضف عاماً دراسياً حالياً أولاً قبل بدء الترحيل.', 'Create a current academic year first.'))),
+      );
+      return;
+    }
+
+    final currentYear = years.firstWhere((y) => y.isCurrent, orElse: () => years.first);
+    final activeStudents = await ref
+        .read(studentRepositoryProvider)
+        .watchStudents(widget.institutionId, includeArchived: false)
+        .first;
+    if (!mounted) return;
+
+    final newNameCtrl = TextEditingController(text: '2027-2028');
+    final startCtrl = TextEditingController(text: '2027-09-01');
+    final endCtrl = TextEditingController(text: '2028-06-30');
+    var copyBells = true;
+    var copyAssignments = true;
+    final retainedIds = <String>{};
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(s.t('معالج بدء عام دراسي جديد وترحيل الطلاب تلقائياً', 'Automatic Academic Year Rollover & Student Promotion')),
+          content: SizedBox(
+            width: 540,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.t(
+                      'سينسخ النظام الصفوف والشعب تلقائياً من «${currentYear.name}»، ويرقّي جميع الطلاب النشطين (${activeStudents.length}) تلقائياً للصف التالي ويُخرّج طلاب الصف النهائي مع حفظ جميع درجاتهم ورسومهم وأولياء أمورهم دون إعادة إدخال!',
+                      'Clones classes/sections from "${currentYear.name}", auto-promotes ${activeStudents.length} active students, and graduates final-grade students while preserving history and guardian links.',
+                    ),
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: newNameCtrl,
+                    decoration: InputDecoration(labelText: s.t('اسم العام الدراسي الجديد *', 'New Academic Year Name *')),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: startCtrl,
+                          decoration: InputDecoration(labelText: s.t('تاريخ البداية', 'Start Date')),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: endCtrl,
+                          decoration: InputDecoration(labelText: s.t('تاريخ النهاية', 'End Date')),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(s.t('نسخ أوقات الجرس والحصص للعام الجديد', 'Copy bell schedule to new year')),
+                    value: copyBells,
+                    onChanged: (v) => setDlg(() => copyBells = v),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(s.t('نسخ تكليفات المعلمين النشطة للعام الجديد', 'Copy active teacher assignments to new year')),
+                    value: copyAssignments,
+                    onChanged: (v) => setDlg(() => copyAssignments = v),
+                  ),
+                  if (activeStudents.isNotEmpty) ...[
+                    const Divider(),
+                    Text(
+                      s.t(
+                        'استثناءات الإعادة فقط (حدّد الطلاب الراسبين للبقاء في نفس الصف — البقية سيُرقّون تلقائياً):',
+                        'Retention exceptions only (check repeating students — all others auto-promote):',
+                      ),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 150,
+                      child: ListView.builder(
+                        itemCount: activeStudents.length,
+                        itemBuilder: (context, idx) {
+                          final st = activeStudents[idx];
+                          final isRetained = retainedIds.contains(st.id);
+                          return CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            value: isRetained,
+                            title: Text('${st.fullName} (${st.classSection ?? "-"})', style: const TextStyle(fontSize: 12.5)),
+                            subtitle: Text(
+                              isRetained ? s.t('سيبقى في نفس الصف (إعادة)', 'Retained in same grade') : s.t('ترقية تلقائية', 'Auto-promote'),
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onChanged: (checked) {
+                              setDlg(() {
+                                if (checked == true) {
+                                  retainedIds.add(st.id);
+                                } else {
+                                  retainedIds.remove(st.id);
+                                }
+                              });
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            FilledButton.icon(
+              onPressed: () async {
+                if (newNameCtrl.text.trim().isEmpty) return;
+                final summary = await ref.read(stage2IntegrationRepositoryProvider).executeAcademicYearRollover(
+                      institutionId: widget.institutionId,
+                      sourceAcademicYearId: currentYear.id,
+                      newYearName: newNameCtrl.text.trim(),
+                      newStartDateIso: startCtrl.text.trim(),
+                      newEndDateIso: endCtrl.text.trim(),
+                      retainedStudentIds: retainedIds,
+                      copyBellSchedule: copyBells,
+                      copyTeacherAssignments: copyAssignments,
+                      actorUserId: 'institution_admin',
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                messenger.showSnackBar(
+                  SnackBar(
+                    duration: const Duration(seconds: 6),
+                    content: Text(s.t(
+                      'تم ترحيل العام «${summary.newYearName}» ✓ — ترقية ${summary.promotedStudentsCount}، تخرج ${summary.graduatedStudentsCount}، إعادة ${summary.retainedStudentsCount}، نسخ ${summary.clonedUnitsCount} صف/شعبة و${summary.clonedAssignmentsCount} تكليفاً!',
+                      'Rollover "${summary.newYearName}" ✓ — ${summary.promotedStudentsCount} promoted, ${summary.graduatedStudentsCount} graduated, ${summary.retainedStudentsCount} retained!',
+                    )),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.upgrade),
+              label: Text(s.t('تنفيذ الترحيل التلقائي', 'Execute Rollover')),
+            ),
+          ],
+        ),
+      ),
+    );
+    newNameCtrl.dispose();
+    startCtrl.dispose();
+    endCtrl.dispose();
   }
 
   Future<void> _openYearDialog({AcademicYearEntity? existing}) async {
@@ -468,8 +701,20 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
             ),
             Wrap(
               spacing: 8,
+              runSpacing: 8,
               children: [
-                FilledButton.icon(
+                FilledButton.tonalIcon(
+                  onPressed: () => unawaited(_openQuickTemplateDialog()),
+                  icon: const Icon(Icons.auto_fix_high, size: 18),
+                  label: Text(s.t('تهيئة مدرسة جاهزة', 'Quick Setup')),
+                ),
+                if (years.isNotEmpty)
+                  FilledButton.icon(
+                    onPressed: () => unawaited(_openRolloverWizardDialog(years)),
+                    icon: const Icon(Icons.upgrade, size: 18),
+                    label: Text(s.t('ترحيل عام جديد تلقائياً', 'Auto Year Rollover')),
+                  ),
+                OutlinedButton.icon(
                   onPressed: () => unawaited(_openYearDialog()),
                   icon: const Icon(Icons.add),
                   label: Text(s.t('إضافة عام دراسي', 'Add Year')),

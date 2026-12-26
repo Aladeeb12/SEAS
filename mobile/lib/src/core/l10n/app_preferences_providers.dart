@@ -71,3 +71,68 @@ final appLocaleProvider = StateNotifierProvider<AppLocaleNotifier, Locale>(
 final appThemeModeProvider = StateNotifierProvider<AppThemeModeNotifier, ThemeMode>(
   (ref) => AppThemeModeNotifier(),
 );
+
+/// Customizable institutional schedule preferences (grants schools full operational
+/// freedom over active workdays and daily periods without hardcoded constraints).
+class SchoolScheduleConfig {
+  /// 0=Sat, 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri
+  final List<int> workDays;
+  final int periodsPerDay;
+
+  const SchoolScheduleConfig({
+    this.workDays = const <int>[0, 1, 2, 3, 4, 5],
+    this.periodsPerDay = 7,
+  });
+
+  SchoolScheduleConfig copyWith({List<int>? workDays, int? periodsPerDay}) => SchoolScheduleConfig(
+        workDays: workDays ?? this.workDays,
+        periodsPerDay: periodsPerDay ?? this.periodsPerDay,
+      );
+}
+
+class SchoolScheduleConfigNotifier extends StateNotifier<SchoolScheduleConfig> {
+  static const String _daysKey = 'seas_schedule_workdays';
+  static const String _periodsKey = 'seas_schedule_periods';
+
+  SchoolScheduleConfigNotifier() : super(const SchoolScheduleConfig()) {
+    loadSaved();
+  }
+
+  Future<void> loadSaved() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final daysRaw = prefs.getString(_daysKey);
+      final periods = prefs.getInt(_periodsKey);
+      List<int>? parsedDays;
+      if (daysRaw != null && daysRaw.isNotEmpty) {
+        parsedDays = daysRaw
+            .split(',')
+            .map((e) => int.tryParse(e.trim()))
+            .whereType<int>()
+            .where((d) => d >= 0 && d <= 6)
+            .toList();
+      }
+      state = SchoolScheduleConfig(
+        workDays: (parsedDays != null && parsedDays.isNotEmpty) ? parsedDays : state.workDays,
+        periodsPerDay: (periods != null && periods >= 4 && periods <= 10) ? periods : state.periodsPerDay,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> updateConfig({List<int>? workDays, int? periodsPerDay}) async {
+    final nextDays = (workDays != null && workDays.isNotEmpty) ? (List<int>.from(workDays)..sort()) : state.workDays;
+    final nextPeriods =
+        (periodsPerDay != null && periodsPerDay >= 4 && periodsPerDay <= 10) ? periodsPerDay : state.periodsPerDay;
+    state = SchoolScheduleConfig(workDays: nextDays, periodsPerDay: nextPeriods);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_daysKey, nextDays.join(','));
+      await prefs.setInt(_periodsKey, nextPeriods);
+    } catch (_) {}
+  }
+}
+
+final schoolScheduleConfigProvider =
+    StateNotifierProvider<SchoolScheduleConfigNotifier, SchoolScheduleConfig>(
+  (ref) => SchoolScheduleConfigNotifier(),
+);
