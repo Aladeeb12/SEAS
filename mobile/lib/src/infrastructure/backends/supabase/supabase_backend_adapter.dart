@@ -416,9 +416,8 @@ class SupabaseBackendAdapter
 
     final body = _decodeJsonMap(res.bodyBytes);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      final msg = (body['error'] ?? body['message'] ?? 'Server workflow failed [${res.statusCode}]')
-          .toString();
-      throw Exception(msg);
+      final msg = (body['error'] ?? body['message'] ?? 'Server workflow failed').toString();
+      throw Exception('Workflow ($workflowName) failed [${res.statusCode}]: $msg');
     }
     return body;
   }

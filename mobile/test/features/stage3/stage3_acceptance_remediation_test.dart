@@ -59,8 +59,9 @@ const Map<String, Set<String>> kSupabaseTableColumnAllowList = <String, Set<Stri
   },
   'lesson_attendance': <String>{
     'id', 'institution_id', 'session_id', 'timetable_slot_id', 'student_id',
-    'academic_unit_id', 'attendance_date', 'status', 'inherited_from_daily',
-    'override_reason', 'recorded_by', 'approval_status', 'created_at', 'updated_at',
+    'academic_unit_id', 'subject_id', 'teacher_id', 'attendance_date', 'status',
+    'inherited_from_daily', 'override_reason', 'recorded_by', 'approval_status',
+    'created_at', 'updated_at',
   },
   'homework_assignments': <String>{
     'id', 'institution_id', 'academic_year_id', 'term_id', 'academic_unit_id',
@@ -84,7 +85,7 @@ const Map<String, Set<String>> kSupabaseTableColumnAllowList = <String, Set<Stri
   },
   'result_access_policies': <String>{
     'id', 'institution_id', 'policy_mode', 'min_arrears_amount', 'target_exam_ids',
-    'banner_message_ar', 'banner_message_en', 'is_active', 'updated_at',
+    'banner_message_ar', 'banner_message_en', 'is_active', 'updated_by', 'created_at', 'updated_at',
   },
   'student_result_holds': <String>{
     'id', 'institution_id', 'student_id', 'exam_id', 'hold_status', 'reason',
@@ -890,7 +891,11 @@ void main() {
             if (req.method == 'GET') {
               final tbl = cloudStore[pathAfter];
               if (tbl == null) return http.Response('[]', 200);
-              return http.Response(jsonEncode(tbl.values.toList()), 200);
+              return http.Response.bytes(
+                utf8.encode(jsonEncode(tbl.values.toList())),
+                200,
+                headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+              );
             }
             return http.Response('[]', 200);
           });
@@ -1168,23 +1173,26 @@ void main() {
         final table = req.url.path.split('/rest/v1/').last;
         requestedTables.add(table);
         if (table == 'student_guardians') {
-          return http.Response(
-            jsonEncode(<Map<String, dynamic>>[
-              <String, dynamic>{
-                'student_id': 'stu-p1',
-                'relationship_type': 'father',
-                'can_view_results': false,
-                'can_view_schedule': false,
-                'can_receive_announcements': false,
-                'students': <String, dynamic>{
-                  'id': 'stu-p1',
-                  'academic_number': '2026500',
-                  'full_name': 'طارق',
-                  'enrollment_status': 'active',
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<Map<String, dynamic>>[
+                <String, dynamic>{
+                  'student_id': 'stu-p1',
+                  'relationship_type': 'father',
+                  'can_view_results': false,
+                  'can_view_schedule': false,
+                  'can_receive_announcements': false,
+                  'students': <String, dynamic>{
+                    'id': 'stu-p1',
+                    'academic_number': '2026500',
+                    'full_name': 'طارق',
+                    'enrollment_status': 'active',
+                  },
                 },
-              },
-            ]),
+              ]),
+            ),
             200,
+            headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
           );
         }
         return http.Response('[]', 200);
