@@ -5,6 +5,7 @@ on:
     branches: [ main, develop, 'verify/**', 'feature/**', 'fix/**' ]
     paths:
       - 'mobile/**'
+      - 'packaging/**'
       - 'supabase/functions/**'
       - 'supabase/migrations/**'
       - 'supabase/migrations_rollback/**'
@@ -131,9 +132,34 @@ jobs:
           flutter create --platforms=windows --org edu.seas --project-name seas_mobile .
           flutter pub get
           dart run build_runner build --delete-conflicting-outputs
-          flutter build windows --release
+          flutter build windows --release --build-number=${{ github.run_number }}
 
-      - name: Upload Windows Release Bundle
+      - name: Build Commercial Windows Installer (SEAS_OMR_Setup.exe via Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) not found!"
+          }
+          $ver = "4.0.0.${{ github.run_number }}"
+          $relDir = (Resolve-Path "mobile\build\windows\x64\runner\Release").Path
+          $outDir = Join-Path (Resolve-Path "mobile\build\windows").Path "installer"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & $iscc "/DMyAppVersion=$ver" "/DMyReleaseDir=$relDir" "/DMyOutputDir=$outDir" "packaging\windows\seas_omr_setup.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item (Join-Path $outDir "SEAS_OMR_Setup.exe")
+
+      - name: Upload Windows Installer (SEAS_OMR_Setup.exe — In-Place Upgrades)
+        uses: actions/upload-artifact@v4
+        with:
+          name: seas-omr-windows-x64-installer
+          path: mobile/build/windows/installer/SEAS_OMR_Setup.exe
+          retention-days: 30
+
+      - name: Upload Windows Portable Release Bundle (Backup)
         uses: actions/upload-artifact@v4
         with:
           name: seas-omr-windows-x64-release
