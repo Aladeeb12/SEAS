@@ -428,7 +428,10 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                                         ),
                                       ],
                               ),
-                              child: formColumn,
+                              child: Material(
+                                type: MaterialType.transparency,
+                                child: formColumn,
+                              ),
                             ),
                           ),
                         ),
@@ -538,7 +541,10 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                                           ),
                                         ],
                                 ),
-                                child: formColumn,
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: formColumn,
+                                ),
                               ),
                             ),
                           ),
