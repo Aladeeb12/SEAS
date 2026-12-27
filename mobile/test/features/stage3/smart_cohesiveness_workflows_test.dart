@@ -8,14 +8,23 @@ import 'package:seas_mobile/src/core/l10n/seas_strings.dart';
 import 'package:seas_mobile/src/core/security/password_kdf.dart';
 import 'package:seas_mobile/src/core/security/secure_token_store.dart';
 import 'package:seas_mobile/src/core/theme/seas_theme.dart';
+import 'package:seas_mobile/src/core/utils/user_friendly_errors.dart';
 import 'package:seas_mobile/src/database/app_database.dart';
 import 'package:seas_mobile/src/database/database_providers.dart';
 import 'package:seas_mobile/src/database/repository_providers.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/exams/domain/entities/exam_section_builder.dart';
+import 'package:seas_mobile/src/features/omr_grading/data/engine/pure_dart_isolate_omr_engine.dart';
+import 'package:seas_mobile/src/features/omr_grading/data/engine/synthetic_sheet_renderer.dart';
+import 'package:seas_mobile/src/features/omr_grading/data/repositories/drift_submission_repository.dart';
+import 'package:seas_mobile/src/features/omr_grading/domain/entities/omr_grading_models.dart';
 import 'package:seas_mobile/src/features/pilot_ops/data/repositories/drift_pilot_operations_repository.dart';
 import 'package:seas_mobile/src/features/pilot_ops/presentation/screens/homework_screen.dart';
+import 'package:seas_mobile/src/features/question_bank/data/repositories/drift_question_bank_repository.dart';
 import 'package:seas_mobile/src/features/reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
+import 'package:seas_mobile/src/features/reports/domain/entities/exam_analytics.dart';
+import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
 import 'package:seas_mobile/src/features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -346,6 +355,294 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await tester.runAsync(db.close);
+    });
+  });
+
+  group('Commercial Cleanup — Friendly Errors, Q-Bank Excel (.xlsx) & Unmatched OMR Student Linking', () {
+    test('UserFriendlyErrors hides Supabase/SQL/Socket leaks while preserving clean Arabic messages', () {
+      final netAr = UserFriendlyErrors.format(
+        Exception('SocketException: Failed host lookup: unoqmiqsuuzwowxpdvab.supabase.co'),
+        isArabic: true,
+      );
+      expect(netAr.toLowerCase(), isNot(contains('supabase')));
+      expect(netAr.toLowerCase(), isNot(contains('socketexception')));
+      expect(netAr, contains('الإنترنت'));
+
+      final authEn = UserFriendlyErrors.format(
+        Exception('[401] invalid_grant: Invalid login credentials'),
+        isArabic: false,
+      );
+      expect(authEn, contains('Invalid credentials'));
+
+      final cleanAr = UserFriendlyErrors.format(
+        Exception('يرجى إدخال البريد الإلكتروني الصحيح.'),
+        isArabic: true,
+      );
+      expect(cleanAr, 'يرجى إدخال البريد الإلكتروني الصحيح.');
+    });
+
+    test('Question Bank .xlsx template round-trips both MCQ and True/False rows cleanly', () {
+      final bytes = OfflineXlsxGradebookExporter.exportQuestionBankTemplateXlsx();
+      final drafts = DriftQuestionBankRepository.parseQuestionsFile(bytes);
+      expect(drafts.length, 2);
+      expect(drafts[0].subjectName, 'الرياضيات');
+      expect(drafts[0].questionType, OmrQuestionType.mcq);
+      expect(drafts[0].correctOption, '2');
+      expect(drafts[1].subjectName, 'العلوم');
+      expect(drafts[1].questionType, OmrQuestionType.trueFalse);
+      expect(drafts[1].correctOption, 'T');
+    });
+
+    test('Unmatched OMR sheet requires review without creating fake students and links cleanly via reassignStudent',
+        () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final stuRepo = DriftStudentRepository(db);
+      final subRepo = DriftSubmissionRepository(db);
+
+      await stuRepo.upsertInstitution(id: 'inst-omr', code: 'omr', name: 'مدرسة النور', institutionType: 'SCHOOL');
+      final realStudent = await stuRepo.upsertStudent(
+        institutionId: 'inst-omr',
+        academicNumber: '202699',
+        fullName: 'يوسف سالم',
+      );
+
+      final gradingResult = OmrSheetGradingResult(
+        engineName: 'pure_dart_test',
+        qrPayload: null,
+        resolvedStudentCode: null,
+        resolvedVersionCode: 'A',
+        studentIdRead: null,
+        fiducialsDetected: true,
+        detectedFiducialPixels: null,
+        questionGrades: const <OmrQuestionGrade>[
+          OmrQuestionGrade(
+            questionNumber: 1,
+            questionType: OmrQuestionType.mcq,
+            correctOption: '2',
+            detectedOption: '2',
+            fillRatios: <String, double>{'1': 0.05, '2': 0.85, '3': 0.04, '4': 0.03},
+            flag: OmrAnswerFlag.ok,
+            isCorrect: true,
+            earnedMarks: 1.0,
+            maxMarks: 1.0,
+          ),
+        ],
+        totalScore: 1.0,
+        maxScore: 1.0,
+        correctCount: 1,
+        wrongCount: 0,
+        blankCount: 0,
+        doubleMarkCount: 0,
+        requiresReview: false,
+        processingMs: 42.0,
+        annotatedAuditImageJpeg: null,
+        gradedAtUtc: DateTime.now().toUtc(),
+      );
+
+      final unmatched = await subRepo.saveGradingResult(
+        institutionId: 'inst-omr',
+        examId: 'exam-omr-1',
+        studentId: 'UNMATCHED:scan_0',
+        gradedBy: 'teacher-1',
+        gradingResult: gradingResult,
+      );
+      expect(unmatched.requiresReview, isTrue);
+
+      // Roster still has ONLY the 1 real enrolled student (zero synthetic fake students!)
+      final roster = await stuRepo.watchStudents('inst-omr').first;
+      expect(roster.length, 1);
+
+      final linked = await subRepo.reassignStudent(
+        submissionId: unmatched.id,
+        newStudentId: realStudent.id,
+      );
+      expect(linked.studentId, realStudent.id);
+      expect(linked.requiresReview, isFalse);
+      expect(linked.isManualOverride, isTrue);
+
+      // StudentGradeRow handles UNMATCHED & short IDs without RangeError
+      final unmatchedRow = StudentGradeRow(student: null, submission: unmatched);
+      expect(unmatchedRow.studentName, contains('بانتظار'));
+      expect(unmatchedRow.academicNumber, 'غير مربوط');
+    });
+
+    test('Multi-version OMR grading automatically grades Form B & Form D against their exact keys (NOT Form A) and flags missing version',
+        () async {
+      List<SheetQuestionSpec> buildKey(String mcqOpt, String tfOpt) => List<SheetQuestionSpec>.generate(
+            20,
+            (i) => SheetQuestionSpec(
+              questionNumber: i + 1,
+              type: i < 4 ? OmrQuestionType.trueFalse : OmrQuestionType.mcq,
+              correctOption: i < 4 ? tfOpt : mcqOpt,
+              marks: 1.0,
+            ),
+          );
+
+      final keyA = buildKey('1', 'T');
+      final keyB = buildKey('2', 'F');
+      final keyC = buildKey('3', 'T');
+      final keyD = buildKey('4', 'F');
+      final allKeys = <String, List<SheetQuestionSpec>>{
+        'A': keyA,
+        'B': keyB,
+        'C': keyC,
+        'D': keyD,
+      };
+      final spec = OmrSheetLayoutSpec.forQuestionCount(
+        20,
+        identityMode: SheetIdentityMode.studentIdBubbleGrid,
+      );
+      const engine = PureDartIsolateOmrEngine();
+
+      // 1. Form B sheet shaded with Form B's answers -> MUST score 20/20 (would be 0/20 on Form A!)
+      final pngB = await SyntheticSheetRenderer.renderPngAsync(
+        SyntheticSheetOptions(
+          layoutSpec: spec,
+          questions: keyB,
+          markedAnswers: {for (final q in keyB) q.questionNumber: [q.correctOption]},
+          shadedStudentId: '260011',
+          shadedVersionCode: 'B',
+        ),
+      );
+      final resB = await engine.gradeSheet(
+        OmrGradingInput(
+          imageBytes: pngB,
+          layoutSpec: spec,
+          answerKey: keyA,
+          answerKeysByVersion: allKeys,
+        ),
+      );
+      expect(resB.resolvedVersionCode, 'B');
+      expect(resB.correctCount, 20);
+      expect(resB.totalScore, 20.0);
+      expect(resB.requiresReview, isFalse);
+
+      // 2. Form D sheet shaded with Form D's answers -> MUST score 20/20!
+      final pngD = await SyntheticSheetRenderer.renderPngAsync(
+        SyntheticSheetOptions(
+          layoutSpec: spec,
+          questions: keyD,
+          markedAnswers: {for (final q in keyD) q.questionNumber: [q.correctOption]},
+          shadedStudentId: '260022',
+          shadedVersionCode: 'D',
+        ),
+      );
+      final resD = await engine.gradeSheet(
+        OmrGradingInput(
+          imageBytes: pngD,
+          layoutSpec: spec,
+          answerKey: keyA,
+          answerKeysByVersion: allKeys,
+        ),
+      );
+      expect(resD.resolvedVersionCode, 'D');
+      expect(resD.correctCount, 20);
+      expect(resD.totalScore, 20.0);
+      expect(resD.requiresReview, isFalse);
+
+      // 3. Multi-version exam with NO version shaded -> MUST flag requiresReview = true!
+      final pngNoVer = await SyntheticSheetRenderer.renderPngAsync(
+        SyntheticSheetOptions(
+          layoutSpec: spec,
+          questions: keyA,
+          markedAnswers: {for (final q in keyA) q.questionNumber: [q.correctOption]},
+          shadedStudentId: '260033',
+          shadedVersionCode: null,
+        ),
+      );
+      final resNoVer = await engine.gradeSheet(
+        OmrGradingInput(
+          imageBytes: pngNoVer,
+          layoutSpec: spec,
+          answerKey: keyA,
+          answerKeysByVersion: allKeys,
+        ),
+      );
+      expect(resNoVer.requiresReview, isTrue);
+    });
+
+    test('Flexible ExamSectionBuilder supports custom section counts, decimal marks, per-question overrides & round-trip editing', () {
+      const sections = <ExamSectionDraft>[
+        ExamSectionDraft(title: 'الفقرة 1', type: OmrQuestionType.trueFalse, questionCount: 8, marksPerQuestion: 0.5),
+        ExamSectionDraft(title: 'الفقرة 2', type: OmrQuestionType.mcq, questionCount: 12, marksPerQuestion: 1.5),
+        ExamSectionDraft(title: 'الفقرة 3', type: OmrQuestionType.mcq, questionCount: 4, marksPerQuestion: 2.0),
+      ];
+      var rows = ExamSectionBuilder.synchronizeRows(
+        sections: sections,
+        previousRows: const <ExamQuestionRowDraft>[],
+      );
+      expect(rows.length, 24);
+      // 8 * 0.5 + 12 * 1.5 + 4 * 2.0 = 4 + 18 + 8 = 30.0
+      expect(ExamSectionBuilder.computeTotalMarks(rows), 30.0);
+
+      // Override Question #24 individually to 3.5 marks (+1.5 above section mark)
+      rows[23] = rows[23].copyWith(marks: 3.5, hasCustomMark: true, correctOption: '4');
+      expect(ExamSectionBuilder.computeTotalMarks(rows), 31.5);
+
+      // Re-synchronizing after changing Section 2 marks preserves Q#24's custom mark & answer!
+      final updatedSections = <ExamSectionDraft>[
+        sections[0],
+        sections[1].copyWith(marksPerQuestion: 1.0),
+        sections[2],
+      ];
+      rows = ExamSectionBuilder.synchronizeRows(sections: updatedSections, previousRows: rows);
+      expect(rows[23].marks, 3.5);
+      expect(rows[23].correctOption, '4');
+      // 8 * 0.5 + 12 * 1.0 + 3 * 2.0 + 3.5 = 4 + 12 + 6 + 3.5 = 25.5
+      expect(ExamSectionBuilder.computeTotalMarks(rows), 25.5);
+
+      // Round-trip via SheetQuestionSpec preserves every question's exact mark & type for editing
+      final specs = ExamSectionBuilder.toSheetQuestionSpecs(rows);
+      final rebuilt = ExamSectionBuilder.fromExistingSpecs(specs);
+      expect(rebuilt.rows.length, 24);
+      expect(ExamSectionBuilder.computeTotalMarks(rebuilt.rows), 25.5);
+      expect(rebuilt.rows.last.marks, 3.5);
+    });
+
+    test('QuestionBankRepository isolates questions strictly by teacher and assigned subject names', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final stuRepo = DriftStudentRepository(db);
+      final qRepo = DriftQuestionBankRepository(db);
+
+      await stuRepo.upsertInstitution(id: 'inst-qb', code: 'qb', name: 'مدرسة البنك', institutionType: 'SCHOOL');
+      await qRepo.upsertQuestion(
+        institutionId: 'inst-qb',
+        createdBy: 'teacher-math',
+        subjectName: 'الرياضيات',
+        questionText: 'ما ناتج 9 × 9؟',
+        questionType: OmrQuestionType.mcq,
+        options: const ['72', '81', '90', '99'],
+        correctOption: '2',
+        marks: 1.5,
+      );
+      await qRepo.upsertQuestion(
+        institutionId: 'inst-qb',
+        createdBy: 'teacher-sci',
+        subjectName: 'العلوم',
+        questionText: 'الماء يتكون من هيدروجين وأكسجين.',
+        questionType: OmrQuestionType.trueFalse,
+        options: const ['صحيح', 'خطأ'],
+        correctOption: 'T',
+        marks: 0.5,
+      );
+
+      // Math teacher sees ONLY their own Math questions (NOT Science teacher's questions!)
+      final mathOnly = await qRepo
+          .watchQuestions(
+            'inst-qb',
+            createdByIds: const <String>{'teacher-math'},
+            allowedSubjectNames: const <String>{'الرياضيات'},
+          )
+          .first;
+      expect(mathOnly.length, 1);
+      expect(mathOnly.first.subjectName, 'الرياضيات');
+      expect(mathOnly.first.marks, 1.5);
+
+      // Admin sees all institution questions across teachers
+      final allForAdmin = await qRepo.watchQuestions('inst-qb').first;
+      expect(allForAdmin.length, 2);
     });
   });
 }

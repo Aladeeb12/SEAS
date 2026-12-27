@@ -3,7 +3,13 @@ import '../entities/question_item_entity.dart';
 
 /// Pure domain contract for Offline-First Instructor Question Bank persistence.
 abstract interface class QuestionBankRepository {
-  Stream<List<QuestionItemEntity>> watchQuestions(String institutionId);
+  /// Watches active questions, optionally scoped to specific author IDs (`createdByIds`)
+  /// and/or assigned subject names (`allowedSubjectNames`) for teacher-subject isolation.
+  Stream<List<QuestionItemEntity>> watchQuestions(
+    String institutionId, {
+    Set<String>? createdByIds,
+    Set<String>? allowedSubjectNames,
+  });
 
   Future<QuestionItemEntity> upsertQuestion({
     String? id,

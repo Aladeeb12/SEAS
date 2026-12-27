@@ -82,7 +82,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
         wrongCount: gradingResult.wrongCount,
         blankCount: gradingResult.blankCount,
         doubleMarkCount: gradingResult.doubleMarkCount,
-        requiresReview: gradingResult.requiresReview,
+        requiresReview: gradingResult.requiresReview || studentId.startsWith('UNMATCHED:'),
         isManualOverride: false,
         localSheetImagePath: localSheetImagePath,
         remoteSheetImagePath: remoteStoragePath,
@@ -205,7 +205,7 @@ class DriftSubmissionRepository implements SubmissionRepository {
         wrongCount: wrong,
         blankCount: blank,
         doubleMarkCount: dbl,
-        requiresReview: blank > 0 || dbl > 0,
+        requiresReview: blank > 0 || dbl > 0 || current.studentId.startsWith('UNMATCHED:'),
         isManualOverride: true,
         approvalStatus: current.approvalStatus,
         localSheetImagePath: current.localSheetImagePath,
@@ -226,6 +226,70 @@ class DriftSubmissionRepository implements SubmissionRepository {
           blankCount: Value(updated.blankCount),
           doubleMarkCount: Value(updated.doubleMarkCount),
           requiresReview: Value(updated.requiresReview),
+          isManualOverride: const Value(true),
+          updatedAt: Value(now),
+          syncStatus: const Value(SyncStateValues.pending),
+        ),
+      );
+
+      await _db.enqueueOutboxChange(
+        entityType: 'submissions',
+        entityId: updated.id,
+        operation: 'UPSERT',
+        timestampUtc: now,
+        institutionId: updated.institutionId,
+        supabasePayload: updated.toSupabaseJson(),
+      );
+
+      return updated;
+    });
+  }
+
+  @override
+  Future<SubmissionEntity> reassignStudent({
+    required String submissionId,
+    required String newStudentId,
+  }) async {
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      final row = await (_db.select(_db.submissions)..where((t) => t.id.equals(submissionId)))
+          .getSingleOrNull();
+      if (row == null) {
+        throw StateError('تعذر العثور على ورقة الإجابة المطلوبة.');
+      }
+      final current = _mapRow(row);
+      final stillNeedsReview = current.blankCount > 0 || current.doubleMarkCount > 0;
+      final updated = SubmissionEntity(
+        id: current.id,
+        institutionId: current.institutionId,
+        examId: current.examId,
+        studentId: newStudentId,
+        gradedBy: current.gradedBy,
+        versionCode: current.versionCode,
+        qrPayload: current.qrPayload,
+        questionGrades: current.questionGrades,
+        finalScore: current.finalScore,
+        totalMarks: current.totalMarks,
+        correctCount: current.correctCount,
+        wrongCount: current.wrongCount,
+        blankCount: current.blankCount,
+        doubleMarkCount: current.doubleMarkCount,
+        requiresReview: stillNeedsReview,
+        isManualOverride: true,
+        approvalStatus: current.approvalStatus,
+        localSheetImagePath: current.localSheetImagePath,
+        remoteSheetImagePath: current.remoteSheetImagePath,
+        devicePlatform: current.devicePlatform,
+        scannedAtUtc: current.scannedAtUtc,
+        createdAtUtc: current.createdAtUtc,
+        updatedAtUtc: now,
+        syncStatus: SyncStateValues.pending,
+      );
+
+      await (_db.update(_db.submissions)..where((t) => t.id.equals(submissionId))).write(
+        SubmissionsCompanion(
+          studentId: Value(newStudentId),
+          requiresReview: Value(stillNeedsReview),
           isManualOverride: const Value(true),
           updatedAt: Value(now),
           syncStatus: const Value(SyncStateValues.pending),

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
@@ -21,7 +22,6 @@ import '../../../auth/domain/entities/auth_session.dart';
 import '../../../auth/presentation/screens/unified_login_screen.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
-import '../../../omr_grading/presentation/screens/sheet_studio_and_omr_lab_screen.dart';
 import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
 import '../../../pilot_ops/presentation/screens/homework_screen.dart';
 import '../../../pilot_ops/presentation/screens/notes_and_notifications_screen.dart';
@@ -76,6 +76,7 @@ class SeasAuthGate extends ConsumerWidget {
 
 class _NavItem {
   final String keyId;
+  final String groupId;
   final String label;
   final IconData icon;
   final IconData selectedIcon;
@@ -83,6 +84,7 @@ class _NavItem {
 
   const _NavItem({
     required this.keyId,
+    required this.groupId,
     required this.label,
     required this.icon,
     required this.selectedIcon,
@@ -110,8 +112,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(s.t(
-            'التطبيق يعمل حالياً في الوضع المحلي المؤقت — سجّل الدخول السحابي للمزامنة مع Supabase.',
-            'Currently in local cached mode — sign in via Cloud to sync with Supabase.',
+            'التطبيق يعمل حالياً في الوضع المحلي — سجّل الدخول بالإنترنت لمزامنة التحديثات.',
+            'Currently in offline mode — sign in online to synchronize your updates.',
           )),
         ),
       );
@@ -143,6 +145,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
         final navItems = <_NavItem>[
           _NavItem(
             keyId: 'dashboard',
+            groupId: 'school',
             label: s.navDashboard,
             icon: Icons.dashboard_outlined,
             selectedIcon: Icons.dashboard,
@@ -155,6 +158,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageAcademicStructure || p.manageInstitution)
             _NavItem(
               keyId: 'structure',
+              groupId: 'school',
               label: s.navStructure,
               icon: Icons.account_tree_outlined,
               selectedIcon: Icons.account_tree,
@@ -163,6 +167,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageStudents)
             _NavItem(
               keyId: 'students',
+              groupId: 'school',
               label: s.navStudents,
               icon: Icons.groups_outlined,
               selectedIcon: Icons.groups,
@@ -171,6 +176,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageTeachers || p.manageInstitution)
             _NavItem(
               keyId: 'teachers',
+              groupId: 'school',
               label: s.navTeachers,
               icon: Icons.assignment_ind_outlined,
               selectedIcon: Icons.assignment_ind,
@@ -182,6 +188,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageTimetable || p.manageInstitution || session.hasRole('teacher'))
             _NavItem(
               keyId: 'timetable',
+              groupId: 'school',
               label: s.t('الجدول الدراسي', 'Timetable'),
               icon: Icons.calendar_view_week_outlined,
               selectedIcon: Icons.calendar_view_week,
@@ -194,6 +201,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.recordAttendance || p.approveAttendance)
             _NavItem(
               keyId: 'attendance',
+              groupId: 'daily',
               label: s.t('الحضور والغياب', 'Attendance'),
               icon: Icons.fact_check_outlined,
               selectedIcon: Icons.fact_check,
@@ -207,6 +215,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageHomework || p.gradeHomework)
             _NavItem(
               keyId: 'homework',
+              groupId: 'daily',
               label: session.hasRole('teacher')
                   ? s.t('الواجبات والتمارين', 'Homework')
                   : s.t('نتائج ومتابعة الواجبات', 'Homework Oversight'),
@@ -215,7 +224,6 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               builder: () => HomeworkScreen(
                 institutionId: session.institutionId,
                 currentUserId: session.userId,
-                // Logical RBAC: ONLY teachers create/grade homework; admins see oversight & results!
                 canManage: session.hasRole('teacher') && p.manageHomework,
                 canGrade: session.hasRole('teacher') && (p.gradeHomework || p.approveHomework),
                 isOversightOnly: !session.hasRole('teacher'),
@@ -224,6 +232,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageFees || p.recordFeePayments || p.approveFeePayments || p.manageResultAccessPolicy)
             _NavItem(
               keyId: 'fees',
+              groupId: 'daily',
               label: s.t('الرسوم الدراسية', 'Tuition Fees'),
               icon: Icons.payments_outlined,
               selectedIcon: Icons.payments,
@@ -240,6 +249,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageNotes || p.manageNotifications || p.manageInstitution)
             _NavItem(
               keyId: 'notes_notifications',
+              groupId: 'daily',
               label: s.t('الإشعارات والملاحظات', 'Alerts & Notes'),
               icon: Icons.notifications_outlined,
               selectedIcon: Icons.notifications,
@@ -253,17 +263,22 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageQuestionBank)
             _NavItem(
               keyId: 'qbank',
+              groupId: 'exams',
               label: s.navQuestionBank,
               icon: Icons.quiz_outlined,
               selectedIcon: Icons.quiz,
               builder: () => QuestionBankScreen(
                 institutionId: session.institutionId,
                 userId: session.userId,
+                canViewAllTeachers: p.manageInstitution ||
+                    session.hasRole('exam_manager') ||
+                    session.hasRole('academic_manager'),
               ),
             ),
           if (p.manageExams)
             _NavItem(
               keyId: 'exams',
+              groupId: 'exams',
               label: s.navExams,
               icon: Icons.assignment_outlined,
               selectedIcon: Icons.assignment,
@@ -272,11 +287,13 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionName: instName,
                 institutionLogoBytes: logoBytes,
                 userId: session.userId,
+                canManageAllExams: p.manageInstitution || session.hasRole('exam_manager'),
               ),
             ),
           if (p.omrScan || p.omrReview || p.essayGrade || p.resultsApprove || p.resultsPublish)
             _NavItem(
               keyId: 'grading',
+              groupId: 'exams',
               label: s.navGrading,
               icon: Icons.document_scanner_outlined,
               selectedIcon: Icons.document_scanner,
@@ -291,6 +308,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.viewReports)
             _NavItem(
               keyId: 'reports',
+              groupId: 'exams',
               label: s.navReports,
               icon: Icons.analytics_outlined,
               selectedIcon: Icons.analytics,
@@ -304,6 +322,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageInstitution)
             _NavItem(
               keyId: 'users',
+              groupId: 'settings',
               label: s.navUsers,
               icon: Icons.manage_accounts_outlined,
               selectedIcon: Icons.manage_accounts,
@@ -315,6 +334,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageInstitution)
             _NavItem(
               keyId: 'announcements',
+              groupId: 'settings',
               label: s.navAnnouncements,
               icon: Icons.campaign_outlined,
               selectedIcon: Icons.campaign,
@@ -326,7 +346,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageWhatsapp || p.manageInstitution)
             _NavItem(
               keyId: 'whatsapp',
-              label: s.t('تكامل واتساب', 'WhatsApp API'),
+              groupId: 'settings',
+              label: s.t('إشعارات واتساب', 'WhatsApp Alerts'),
               icon: Icons.chat_outlined,
               selectedIcon: Icons.chat,
               builder: () => WhatsappSettingsScreen(institutionId: session.institutionId),
@@ -334,6 +355,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
           if (p.manageInstitution)
             _NavItem(
               keyId: 'settings',
+              groupId: 'settings',
               label: s.navSettings,
               icon: Icons.business_outlined,
               selectedIcon: Icons.business,
@@ -345,11 +367,32 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
         final safeIdx = selectedIdx >= 0 ? selectedIdx : 0;
         final activeItem = navItems[safeIdx];
 
+        const groupOrder = <(String, String, String)>[
+          ('school', 'الإدارة المدرسية', 'School Management'),
+          ('daily', 'المتابعة والمالية', 'Daily Ops & Finance'),
+          ('exams', 'الاختبارات والتصحيح', 'Exams & Grading'),
+          ('settings', 'إعدادات المدرسة', 'School Settings'),
+        ];
+
+        // Role-smart mobile bottom bar destinations (max 5 most frequently used)
+        final preferredBottomKeys = session.hasRole('teacher') && !p.manageInstitution
+            ? const <String>['dashboard', 'timetable', 'attendance', 'homework', 'grading']
+            : const <String>['dashboard', 'students', 'attendance', 'grading', 'reports'];
+        final bottomItems = <_NavItem>[];
+        for (final k in preferredBottomKeys) {
+          for (final item in navItems) {
+            if (item.keyId == k && bottomItems.length < 5) bottomItems.add(item);
+          }
+        }
+        for (final item in navItems) {
+          if (bottomItems.length >= 5) break;
+          if (!bottomItems.any((b) => b.keyId == item.keyId)) bottomItems.add(item);
+        }
+
         return LayoutBuilder(
           builder: (context, constraints) {
             final isDesktopLayout = constraints.maxWidth >= 900;
-            final isExtendedRail = constraints.maxWidth >= 1200;
-            final bottomItems = navItems.length <= 5 ? navItems : navItems.take(5).toList();
+            final isExtendedRail = constraints.maxWidth >= 1120;
             final drawerItems = navItems.length > 5 ? navItems : const <_NavItem>[];
             final bottomSelectedIdx = bottomItems.indexWhere((i) => i.keyId == activeItem.keyId);
 
@@ -397,7 +440,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                           );
                         } catch (e) {
                           messenger.showSnackBar(
-                            SnackBar(content: Text('تعذر تبديل المؤسسة: $e')),
+                            SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
                           );
                         }
                       },
@@ -450,29 +493,15 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                   ),
                   IconButton(
                     tooltip: pendingCount > 0
-                        ? s.t('مزامنة السحابة ($pendingCount معلقة)', 'Cloud Sync ($pendingCount pending)')
-                        : s.t('جميع البيانات متزامنة', 'All synced'),
+                        ? s.t('مزامنة التحديثات ($pendingCount معلقة)', 'Sync updates ($pendingCount pending)')
+                        : s.t('جميع البيانات محدثة', 'All up to date'),
                     onPressed: () => unawaited(_handleSyncBadgeTap(session)),
                     icon: Badge(
                       isLabelVisible: pendingCount > 0,
                       label: Text('$pendingCount'),
-                      child: Icon(session.hasCloudToken ? Icons.cloud_sync : Icons.sync),
+                      child: Icon(session.hasCloudToken ? Icons.cloud_done_outlined : Icons.sync),
                     ),
                   ),
-                  if (p.omrScan || p.manageExams)
-                    IconButton(
-                      tooltip: s.t('مختبر OMR (قيد المعايرة الفيزيائية)', 'OMR Lab'),
-                      onPressed: () {
-                        unawaited(
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const SheetStudioAndOmrLabScreen(),
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.science_outlined),
-                    ),
                   IconButton(
                     tooltip: s.signOut,
                     onPressed: () =>
@@ -515,16 +544,36 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                               ],
                             ),
                           ),
-                          for (final item in drawerItems)
-                            ListTile(
-                              selected: item.keyId == activeItem.keyId,
-                              leading: Icon(item.icon),
-                              title: Text(item.label),
-                              onTap: () {
-                                setState(() => _activeTabKey = item.keyId);
-                                Navigator.of(context).pop();
-                              },
-                            ),
+                          for (final grp in groupOrder) ...[
+                            if (drawerItems.any((i) => i.groupId == grp.$1)) ...[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                                child: Text(
+                                  s.t(grp.$2, grp.$3),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: tokens.tealAccent,
+                                  ),
+                                ),
+                              ),
+                              for (final item in drawerItems.where((i) => i.groupId == grp.$1))
+                                ListTile(
+                                  dense: true,
+                                  selected: item.keyId == activeItem.keyId,
+                                  selectedTileColor: tokens.tealAccent.withAlpha(24),
+                                  leading: Icon(
+                                    item.keyId == activeItem.keyId ? item.selectedIcon : item.icon,
+                                  ),
+                                  title: Text(item.label),
+                                  onTap: () {
+                                    setState(() => _activeTabKey = item.keyId);
+                                    Navigator.of(context).pop();
+                                  },
+                                ),
+                              const Divider(height: 8),
+                            ],
+                          ],
                         ],
                       ),
                     )
@@ -532,31 +581,95 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               body: isDesktopLayout
                   ? Row(
                       children: [
-                        SingleChildScrollView(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(minHeight: constraints.maxHeight - 64),
-                            child: IntrinsicHeight(
-                              child: NavigationRail(
-                                selectedIndex: safeIdx,
-                                extended: isExtendedRail,
-                                onDestinationSelected: (i) =>
-                                    setState(() => _activeTabKey = navItems[i].keyId),
-                                backgroundColor: tokens.cardSurface,
-                                selectedIconTheme: IconThemeData(color: tokens.tealAccent),
-                                selectedLabelTextStyle: TextStyle(
-                                  color: tokens.textPrimary,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                                destinations: [
-                                  for (final d in navItems)
-                                    NavigationRailDestination(
-                                      icon: Icon(d.icon),
-                                      selectedIcon: Icon(d.selectedIcon),
-                                      label: Text(d.label),
+                        Container(
+                          width: isExtendedRail ? 236 : 74,
+                          color: tokens.cardSurface,
+                          child: ListView(
+                            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                            children: [
+                              for (final grp in groupOrder) ...[
+                                if (navItems.any((i) => i.groupId == grp.$1)) ...[
+                                  if (isExtendedRail)
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                                      child: Text(
+                                        s.t(grp.$2, grp.$3),
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: tokens.textSecondary,
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    const Divider(height: 12),
+                                  for (final item in navItems.where((i) => i.groupId == grp.$1))
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 2),
+                                      child: Material(
+                                        color: item.keyId == activeItem.keyId
+                                            ? tokens.tealAccent.withAlpha(30)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(10),
+                                          onTap: () => setState(() => _activeTabKey = item.keyId),
+                                          child: Tooltip(
+                                            message: isExtendedRail ? '' : item.label,
+                                            child: Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                horizontal: isExtendedRail ? 12 : 0,
+                                                vertical: 10,
+                                              ),
+                                              child: isExtendedRail
+                                                  ? Row(
+                                                      children: [
+                                                        Icon(
+                                                          item.keyId == activeItem.keyId
+                                                              ? item.selectedIcon
+                                                              : item.icon,
+                                                          size: 20,
+                                                          color: item.keyId == activeItem.keyId
+                                                              ? tokens.tealAccent
+                                                              : tokens.textSecondary,
+                                                        ),
+                                                        const SizedBox(width: 10),
+                                                        Expanded(
+                                                          child: Text(
+                                                            item.label,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 13,
+                                                              fontWeight: item.keyId == activeItem.keyId
+                                                                  ? FontWeight.bold
+                                                                  : FontWeight.w500,
+                                                              color: item.keyId == activeItem.keyId
+                                                                  ? tokens.textPrimary
+                                                                  : tokens.textSecondary,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    )
+                                                  : Center(
+                                                      child: Icon(
+                                                        item.keyId == activeItem.keyId
+                                                            ? item.selectedIcon
+                                                            : item.icon,
+                                                        size: 22,
+                                                        color: item.keyId == activeItem.keyId
+                                                            ? tokens.tealAccent
+                                                            : tokens.textSecondary,
+                                                      ),
+                                                    ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                 ],
-                              ),
-                            ),
+                              ],
+                            ],
                           ),
                         ),
                         const VerticalDivider(width: 1),

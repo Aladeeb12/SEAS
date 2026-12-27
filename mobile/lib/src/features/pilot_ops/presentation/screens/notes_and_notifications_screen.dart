@@ -209,7 +209,9 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                                 color: n.isRead ? tokens.textSecondary : tokens.tealAccent,
                               ),
                               title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.bold)),
-                              subtitle: Text('${n.body}\n${n.createdAtUtc.toIso8601String().substring(0, 16)}'),
+                              subtitle: Text(
+                                '${n.body}\n${n.createdAtUtc.toLocal().toIso8601String().replaceFirst("T", "  ").substring(0, 17)}',
+                              ),
                               trailing: n.isRead
                                   ? null
                                   : TextButton(
@@ -295,8 +297,8 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                         if (_reportSummary == null)
                           Center(
                             child: Text(
-                              s.t('اختر طالباً لعرض ملخص الحضور والواجبات والملاحظات والرسوم المحسوب مباشرة من قاعدة البيانات.',
-                                  'Select a student to compute real attendance, homework, notes, and fee summary.'),
+                              s.t('اختر طالباً لعرض ملخص الحضور والواجبات والملاحظات والرسوم.',
+                                  'Select a student to view attendance, homework, notes, and tuition summary.'),
                               style: TextStyle(color: tokens.textSecondary),
                             ),
                           )

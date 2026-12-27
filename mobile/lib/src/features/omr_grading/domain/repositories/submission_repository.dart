@@ -30,4 +30,11 @@ abstract interface class SubmissionRepository {
     required int questionNumber,
     required String newOption,
   });
+
+  /// Reassigns an unmatched or misread sheet to a verified enrolled student record
+  /// without ever polluting the `students` table with synthetic placeholder students.
+  Future<SubmissionEntity> reassignStudent({
+    required String submissionId,
+    required String newStudentId,
+  });
 }

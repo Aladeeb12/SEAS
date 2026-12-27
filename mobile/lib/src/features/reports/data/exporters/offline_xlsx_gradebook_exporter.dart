@@ -174,6 +174,78 @@ final class OfflineXlsxGradebookExporter {
     });
   }
 
+  /// Exports a ready-to-fill Arabic RTL Microsoft Excel (`.xlsx`) template for bulk Question Bank import.
+  static Uint8List exportQuestionBankTemplateXlsx() {
+    final rows = <List<Object?>>[
+      const <Object?>[
+        'المادة',
+        'النوع (MCQ/TF)',
+        'نص السؤال',
+        'الخيار 1',
+        'الخيار 2',
+        'الخيار 3',
+        'الخيار 4',
+        'الإجابة الصحيحة',
+        'الدرجة',
+        'الصعوبة',
+      ],
+      const <Object?>[
+        'الرياضيات',
+        'MCQ',
+        'ما ناتج 7 × 8 ؟',
+        '54',
+        '56',
+        '58',
+        '64',
+        '2',
+        1,
+        'سهل',
+      ],
+      const <Object?>[
+        'العلوم',
+        'TF',
+        'يدور القمر حول الأرض.',
+        'صحيح',
+        'خطأ',
+        '',
+        '',
+        'T',
+        1,
+        'سهل',
+      ],
+    ];
+    const singleSheetContentTypes =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>';
+    const singleSheetWb =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="بنك الأسئلة" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>';
+    const singleSheetRels =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>';
+
+    return _buildStoredZip(<String, Uint8List>{
+      '[Content_Types].xml': _utf8(singleSheetContentTypes),
+      '_rels/.rels': _utf8(_rootRelsXml),
+      'xl/workbook.xml': _utf8(singleSheetWb),
+      'xl/_rels/workbook.xml.rels': _utf8(singleSheetRels),
+      'xl/styles.xml': _utf8(_stylesXml),
+      'xl/worksheets/sheet1.xml': _utf8(_buildWorksheetXml(rows)),
+    });
+  }
+
   /// Auto-detects Microsoft Excel (`.xlsx`) vs UTF-8 CSV/TSV and parses teachers.
   static List<ImportedTeacherRow> parseTeachersFile(Uint8List bytes) {
     final tableRows = _isZipArchive(bytes) ? parseXlsxTableRows(bytes) : _parseCsvTableRows(bytes);

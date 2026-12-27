@@ -29,6 +29,15 @@ class UsersAndPermissionsScreen extends ConsumerStatefulWidget {
 }
 
 class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _openUserDialog({
     UserAccountEntity? existing,
     required List<StudentEntity> students,
@@ -135,19 +144,26 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                       ),
                       child: Text(
                         s.t(
-                          'صلاحية محمية خادمياً (RLS): يقتصر حساب الطالب وولي الأمر على مشاهدة البيانات والنتائج المنشورة المصرح بها فقط.',
-                          'Server-enforced RLS: Student & Guardian accounts are strictly read-only.',
+                          'حماية تلقائية: يقتصر حساب الطالب وولي الأمر على متابعة الحضور والواجبات والنتائج المعتمدة والمنشورة فقط دون أي صلاحية للتعديل.',
+                          'Protected Access: Student & Guardian accounts are strictly view-only for attendance, homework, and published results.',
                         ),
                         style: const TextStyle(fontSize: 12),
                       ),
                     ),
                   ] else ...[
-                    const Divider(height: 22),
-                    Text(
-                      s.t('تخصيص الصلاحيات الدقيقة:', 'Granular Permissions:'),
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: Text(
+                        s.t('تخصيص الصلاحيات المتقدمة (اختياري)', 'Customize Advanced Permissions (optional)'),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                      ),
+                      subtitle: Text(
+                        s.t('مُعدّة تلقائياً وفق الدور المختار — افتحها فقط للتعديل اليدوي.',
+                            'Pre-configured for the selected role — expand only to override.'),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      children: [
                     SwitchListTile(
                       dense: true,
                       title: Text(s.t('إدارة الهيكل التعليمي والمواد', 'Manage Academic Structure')),
@@ -190,7 +206,89 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     ),
                     SwitchListTile(
                       dense: true,
-                      title: Text(s.t('مسح أوراق OMR (omr.scan)', 'OMR Scanning (omr.scan)')),
+                      title: Text(s.t('إدارة الجدول الدراسي', 'Manage Timetable')),
+                      value: perms.manageTimetable,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(manageTimetable: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('تسجيل الحضور والغياب', 'Record Attendance')),
+                      value: perms.recordAttendance,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(recordAttendance: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('اعتماد كشوف الحضور', 'Approve Attendance')),
+                      value: perms.approveAttendance,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(approveAttendance: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('إدارة الواجبات والتمارين', 'Manage Homework')),
+                      value: perms.manageHomework,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(manageHomework: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('تقييم وتصحيح الواجبات', 'Grade Homework')),
+                      value: perms.gradeHomework,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(gradeHomework: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('إدارة الرسوم الدراسية', 'Manage Tuition Fees')),
+                      value: perms.manageFees,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(manageFees: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('تسجيل دفعات الرسوم', 'Record Fee Payments')),
+                      value: perms.recordFeePayments,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(recordFeePayments: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('اعتماد دفعات الرسوم', 'Approve Fee Payments')),
+                      value: perms.approveFeePayments,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(approveFeePayments: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('إدارة الإشعارات والملاحظات', 'Manage Alerts & Notes')),
+                      value: perms.manageNotes || perms.manageNotifications,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(
+                                () => perms = perms.copyWith(manageNotes: v, manageNotifications: v),
+                              ),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('إدارة إشعارات واتساب', 'Manage WhatsApp Alerts')),
+                      value: perms.manageWhatsapp,
+                      onChanged: role.isAdmin
+                          ? null
+                          : (v) => setDialogState(() => perms = perms.copyWith(manageWhatsapp: v)),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      title: Text(s.t('مسح وتصحيح أوراق الإجابة الآلي', 'Automated Sheet Scanning')),
                       value: perms.omrScan,
                       onChanged: role.isAdmin
                           ? null
@@ -198,7 +296,7 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     ),
                     SwitchListTile(
                       dense: true,
-                      title: Text(s.t('المراجعة اليدوية للـ OMR (omr.review)', 'OMR Manual Review (omr.review)')),
+                      title: Text(s.t('المراجعة اليدوية للأوراق', 'Manual Answer Review')),
                       value: perms.omrReview,
                       onChanged: role.isAdmin
                           ? null
@@ -206,7 +304,7 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     ),
                     SwitchListTile(
                       dense: true,
-                      title: Text(s.t('تصحيح الأسئلة المقالية (essay.grade)', 'Essay Grading (essay.grade)')),
+                      title: Text(s.t('تصحيح الأسئلة المقالية', 'Essay Grading')),
                       value: perms.essayGrade,
                       onChanged: role.isAdmin
                           ? null
@@ -214,7 +312,7 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     ),
                     SwitchListTile(
                       dense: true,
-                      title: Text(s.t('اعتماد النتائج الرسمية (results.approve)', 'Approve Results (results.approve)')),
+                      title: Text(s.t('اعتماد النتائج الرسمية', 'Approve Official Results')),
                       value: perms.resultsApprove,
                       onChanged: role.isAdmin
                           ? null
@@ -222,7 +320,7 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     ),
                     SwitchListTile(
                       dense: true,
-                      title: Text(s.t('نشر النتائج للطلاب وأولياء الأمور (results.publish)', 'Publish Results (results.publish)')),
+                      title: Text(s.t('نشر النتائج للطلاب وأولياء الأمور', 'Publish Results to Portal')),
                       value: perms.resultsPublish,
                       onChanged: role.isAdmin
                           ? null
@@ -243,6 +341,8 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                       onChanged: role.isAdmin
                           ? null
                           : (v) => setDialogState(() => perms = perms.copyWith(exportReports: v)),
+                    ),
+                      ],
                     ),
                   ],
                   const Divider(),
@@ -309,7 +409,19 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
         return StreamBuilder<List<UserAccountEntity>>(
           stream: userRepo.watchUsers(widget.institutionId),
           builder: (context, usersSnap) {
-            final users = usersSnap.data ?? const <UserAccountEntity>[];
+            final allUsers = usersSnap.data ?? const <UserAccountEntity>[];
+            final q = _query.trim().toLowerCase();
+            final users = q.isEmpty
+                ? allUsers
+                : allUsers
+                    .where(
+                      (u) =>
+                          u.fullName.toLowerCase().contains(q) ||
+                          u.emailOrUsername.toLowerCase().contains(q) ||
+                          u.role.labelAr.toLowerCase().contains(q) ||
+                          u.role.labelEn.toLowerCase().contains(q),
+                    )
+                    .toList();
             return Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -325,13 +437,13 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            s.t('المستخدمون والصلاحيات (${users.length})', 'Users & RBAC (${users.length})'),
+                            s.t('المستخدمون والصلاحيات (${users.length})', 'Users & Permissions (${users.length})'),
                             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                           ),
                           Text(
                             s.t(
-                              'فصل كامل بين صلاحيات التصحيح والمراجعة والاعتماد والنشر.',
-                              'Strict separation of scan, review, essay grading, approval, and publish permissions.',
+                              'إدارة حسابات الكادر الإداري والمعلمين والمحاسبين مع تخصيص الصلاحيات لكل موظف.',
+                              'Manage staff, teachers, and accountants with tailored role permissions.',
                             ),
                             style: TextStyle(fontSize: 12, color: tokens.textSecondary),
                           ),
@@ -344,7 +456,26 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                       ),
                     ],
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _searchCtrl,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: s.t('ابحث باسم المستخدم أو البريد أو الدور...', 'Search by name, email, or role...'),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                    ),
+                    onChanged: (v) => setState(() => _query = v),
+                  ),
+                  const SizedBox(height: 12),
                   Expanded(
                     child: ListView.separated(
                       itemCount: users.length,
@@ -450,11 +581,15 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
       if (p.manageTeachers) s.t('المعلمون', 'Teachers'),
       if (p.manageQuestionBank) s.t('بنك الأسئلة', 'Question Bank'),
       if (p.manageExams) s.t('الاختبارات', 'Exams'),
-      if (p.omrScan) 'omr.scan',
-      if (p.omrReview) 'omr.review',
-      if (p.essayGrade) 'essay.grade',
-      if (p.resultsApprove) 'results.approve',
-      if (p.resultsPublish) 'results.publish',
+      if (p.manageTimetable) s.t('الجدول الدراسي', 'Timetable'),
+      if (p.recordAttendance) s.t('الحضور والغياب', 'Attendance'),
+      if (p.manageHomework) s.t('الواجبات', 'Homework'),
+      if (p.manageFees || p.recordFeePayments) s.t('الرسوم الدراسية', 'Tuition Fees'),
+      if (p.omrScan) s.t('مسح الأوراق', 'Sheet Scan'),
+      if (p.omrReview) s.t('مراجعة الإجابات', 'Answer Review'),
+      if (p.essayGrade) s.t('تصحيح مقالي', 'Essay Grade'),
+      if (p.resultsApprove) s.t('اعتماد النتائج', 'Approve Results'),
+      if (p.resultsPublish) s.t('نشر النتائج', 'Publish Results'),
       if (p.viewReports) s.t('التقارير', 'Reports'),
       if (p.exportReports) s.t('تصدير', 'Export'),
       if (p.manageInstitution) s.t('إدارة المؤسسة', 'Admin'),

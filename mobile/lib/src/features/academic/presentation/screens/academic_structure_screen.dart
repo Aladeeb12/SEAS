@@ -158,14 +158,46 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                       Expanded(
                         child: TextField(
                           controller: startCtrl,
-                          decoration: InputDecoration(labelText: s.t('تاريخ البداية', 'Start Date')),
+                          readOnly: true,
+                          decoration: InputDecoration(
+                            labelText: s.t('تاريخ البداية', 'Start Date'),
+                            suffixIcon: const Icon(Icons.calendar_today_outlined, size: 18),
+                          ),
+                          onTap: () async {
+                            final initial = DateTime.tryParse(startCtrl.text) ?? DateTime.now();
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: initial,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2040),
+                            );
+                            if (picked != null) {
+                              setDlg(() => startCtrl.text = picked.toIso8601String().substring(0, 10));
+                            }
+                          },
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: TextField(
                           controller: endCtrl,
-                          decoration: InputDecoration(labelText: s.t('تاريخ النهاية', 'End Date')),
+                          readOnly: true,
+                          decoration: InputDecoration(
+                            labelText: s.t('تاريخ النهاية', 'End Date'),
+                            suffixIcon: const Icon(Icons.calendar_today_outlined, size: 18),
+                          ),
+                          onTap: () async {
+                            final initial = DateTime.tryParse(endCtrl.text) ?? DateTime.now();
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: initial,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2040),
+                            );
+                            if (picked != null) {
+                              setDlg(() => endCtrl.text = picked.toIso8601String().substring(0, 10));
+                            }
+                          },
                         ),
                       ),
                     ],

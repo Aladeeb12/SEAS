@@ -5,20 +5,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
+import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/qr_payload_signer.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../omr_grading/presentation/providers/omr_providers.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/exam_entity.dart';
+import '../../domain/entities/exam_section_builder.dart';
 
-/// Offline-First Exams & Answer Key Manager + Question Bank Import + One-Click A4 OMR PDF Printing.
+/// Flexible Exams, Sections & Answer Key Manager:
+/// - Custom sections (فقرات): any number of sections, any count (1..50 total), and custom marks per section (0.5, 1, 1.5, 2, ...).
+/// - Per-question answer key & individual mark override for every question.
+/// - Exam Date Picker, Edit Existing Exam, Teacher/Subject-Scoped Question Bank Import,
+///   Locked Multi-Version (`A–D`) Generation, and Multi-Version A4 OMR PDF Printing.
 class ExamsScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String institutionName;
   final Uint8List? institutionLogoBytes;
   final String userId;
+  final bool canManageAllExams;
 
   const ExamsScreen({
     super.key,
@@ -26,6 +34,7 @@ class ExamsScreen extends ConsumerStatefulWidget {
     required this.institutionName,
     this.institutionLogoBytes,
     required this.userId,
+    this.canManageAllExams = false,
   });
 
   @override
@@ -33,260 +42,577 @@ class ExamsScreen extends ConsumerStatefulWidget {
 }
 
 class _ExamsScreenState extends ConsumerState<ExamsScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery = '';
   bool _generatingPdf = false;
 
-  Future<void> _openCreateExamDialog() async {
-    final titleCtrl = TextEditingController(text: 'الاختبار النصفي');
-    final subjectCtrl = TextEditingController(text: 'الرياضيات');
-    final bankItems =
-        await ref.read(questionBankRepositoryProvider).watchQuestions(widget.institutionId).first;
-    if (!mounted) {
-      titleCtrl.dispose();
-      subjectCtrl.dispose();
-      return;
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openCreateOrEditExamDialog({ExamEntity? existing}) async {
+    final s = SeasStrings.of(context);
+    final instRepo = ref.read(institutionalRepositoryProvider);
+    final s2Repo = ref.read(stage2IntegrationRepositoryProvider);
+
+    final allSubjects = await instRepo.watchSubjects(widget.institutionId).first;
+    final allUnits = await instRepo.watchAcademicUnits(widget.institutionId).first;
+    final profiles = await s2Repo.watchTeacherProfiles(widget.institutionId).first;
+    final allAssigns = await instRepo.watchTeacherAssignments(widget.institutionId).first;
+
+    final myIds = <String>{widget.userId};
+    for (final tp in profiles) {
+      if (tp.userId == widget.userId || tp.id == widget.userId) {
+        myIds.add(tp.id);
+        if (tp.userId != null) myIds.add(tp.userId!);
+      }
+    }
+    final myAssigns = allAssigns.where((a) => a.isActive && myIds.contains(a.teacherId)).toList();
+    final mySubjectIds = myAssigns.map((a) => a.subjectId).toSet();
+    final myUnitIds = myAssigns.map((a) => a.academicUnitId).toSet();
+
+    final allowedSubjects = (!widget.canManageAllExams && mySubjectIds.isNotEmpty)
+        ? allSubjects.where((sb) => mySubjectIds.contains(sb.id)).toList()
+        : allSubjects;
+    final allowedUnits = (!widget.canManageAllExams && myUnitIds.isNotEmpty)
+        ? allUnits.where((u) => myUnitIds.contains(u.id)).toList()
+        : allUnits.where((u) => u.unitLevel != 'stage').toList();
+
+    final bankItems = await ref
+        .read(questionBankRepositoryProvider)
+        .watchQuestions(
+          widget.institutionId,
+          createdByIds: widget.canManageAllExams ? null : myIds,
+          allowedSubjectNames: (!widget.canManageAllExams && mySubjectIds.isNotEmpty)
+              ? allowedSubjects.map((sb) => sb.name).toSet()
+              : null,
+        )
+        .first;
+    if (!mounted) return;
+
+    final subjectNames = allowedSubjects.map((sb) => sb.name).toSet().toList();
+    String? selectedSubjectName = existing?.subjectName;
+    if (selectedSubjectName == null && subjectNames.isNotEmpty) {
+      selectedSubjectName = subjectNames.first;
+    } else if (selectedSubjectName != null &&
+        subjectNames.isNotEmpty &&
+        !subjectNames.contains(selectedSubjectName)) {
+      subjectNames.insert(0, selectedSubjectName);
     }
 
-    var qCount = 20;
-    var tfCount = 5;
-    var marksPerQ = 1.0;
-    var identityMode = SheetIdentityMode.studentIdBubbleGrid;
-    var answers = _defaultAnswers(qCount, tfCount);
-    List<SheetQuestionSpec>? importedFromBank;
+    final titleCtrl = TextEditingController(
+      text: existing?.title ?? s.t('الاختبار النصفي', 'Midterm Exam'),
+    );
+    final subjectCtrl = TextEditingController(
+      text: selectedSubjectName ?? s.t('الرياضيات', 'Mathematics'),
+    );
+    final dateCtrl = TextEditingController(
+      text: existing?.examDateIso ?? DateTime.now().toIso8601String().substring(0, 10),
+    );
+    final importCountCtrl = TextEditingController(text: '20');
 
-    final created = await showDialog<bool>(
+    String? selectedUnitId = existing?.academicUnitId;
+    var identityMode = existing?.defaultIdentityMode ?? SheetIdentityMode.studentIdBubbleGrid;
+
+    final initialBuilt = existing != null
+        ? ExamSectionBuilder.fromExistingSpecs(existing.answerKeyForVersion('A'))
+        : (
+            sections: ExamSectionBuilder.defaultSections(),
+            rows: ExamSectionBuilder.synchronizeRows(
+              sections: ExamSectionBuilder.defaultSections(),
+              previousRows: const <ExamQuestionRowDraft>[],
+            ),
+          );
+    var sections = List<ExamSectionDraft>.from(initialBuilt.sections);
+    var rows = List<ExamQuestionRowDraft>.from(initialBuilt.rows);
+    String? bankImportNotice;
+
+    String fmtNum(double v) => v == v.roundToDouble() ? '${v.toInt()}' : '$v';
+
+    final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('إنشاء اختبار جديد ومفتاح الإجابة (أوفلاين)'),
-          content: SizedBox(
-            width: 560,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: titleCtrl,
-                    decoration: const InputDecoration(labelText: 'عنوان الاختبار'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: subjectCtrl,
-                    decoration: const InputDecoration(labelText: 'المادة الدراسية'),
-                  ),
-                  if (bankItems.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    FilledButton.tonalIcon(
-                      onPressed: () {
-                        final subj = subjectCtrl.text.trim().toLowerCase();
-                        final matching = subj.isEmpty
-                            ? bankItems
-                            : bankItems
-                                .where((q) => q.subjectName.toLowerCase().contains(subj))
-                                .toList();
-                        final pool = matching.isNotEmpty ? matching : bankItems;
-                        final selected = pool.take(50).toList();
-                        setDialogState(() {
-                          importedFromBank = List<SheetQuestionSpec>.generate(
-                            selected.length,
-                            (idx) => selected[idx].toSheetQuestionSpec(idx + 1),
-                          );
-                          qCount = selected.length;
-                          if (selected.isNotEmpty && subjectCtrl.text.trim().isEmpty) {
-                            subjectCtrl.text = selected.first.subjectName;
-                          }
-                        });
-                      },
-                      icon: const Icon(Icons.auto_awesome),
-                      label: Text(
-                        importedFromBank != null
-                            ? 'تم سحب ${importedFromBank!.length} سؤالاً من بنك الأسئلة ✓ (اضغط للتحديث)'
-                            : 'استيراد الأسئلة ومفتاح الإجابة تلقائياً من بنك الأسئلة (${bankItems.length})',
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  const Text('نمط ورقة الإجابة:', style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
-                  SegmentedButton<SheetIdentityMode>(
-                    segments: const [
-                      ButtonSegment<SheetIdentityMode>(
-                        value: SheetIdentityMode.studentIdBubbleGrid,
-                        label: Text('شبكة الرقم الأكاديمي'),
-                        icon: Icon(Icons.grid_on),
-                      ),
-                      ButtonSegment<SheetIdentityMode>(
-                        value: SheetIdentityMode.qrCode,
-                        label: Text('رمز QR مخصص'),
-                        icon: Icon(Icons.qr_code_2),
-                      ),
-                    ],
-                    selected: <SheetIdentityMode>{identityMode},
-                    onSelectionChanged: (s) => setDialogState(() => identityMode = s.first),
-                  ),
-                  const SizedBox(height: 12),
-                  if (importedFromBank != null)
+        builder: (ctx, setDlg) {
+          final totalQ = rows.length;
+          final totalMarks = ExamSectionBuilder.computeTotalMarks(rows);
+          final matchingBank = bankItems.where((q) {
+            final subj = subjectCtrl.text.trim().toLowerCase();
+            return subj.isEmpty || q.subjectName.trim().toLowerCase() == subj;
+          }).toList();
+
+          void syncFromSections() {
+            rows = ExamSectionBuilder.synchronizeRows(
+              sections: sections,
+              previousRows: rows,
+            );
+          }
+
+          return AlertDialog(
+            title: Text(existing == null
+                ? s.t('إنشاء اختبار مخصّص ومفتاح الإجابة', 'Create Custom Exam & Answer Key')
+                : s.t('تعديل الاختبار ومفتاح الإجابة', 'Edit Exam & Answer Key')),
+            content: SizedBox(
+              width: 640,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Live Summary Pill
                     Container(
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFECFDF5),
+                        color: SeasTheme.navyPrimary.withAlpha(18),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Expanded(
-                            child: Text(
-                              'سيتم إنشاء الاختبار من ${importedFromBank!.length} سؤالاً مسحوبة من بنك الأسئلة مع درجاتها وإجاباتها الصحيحة.',
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                            ),
+                          Text(
+                            s.t('إجمالي الأسئلة: $totalQ / 50', 'Total Questions: $totalQ / 50'),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                           ),
-                          TextButton(
-                            onPressed: () => setDialogState(() => importedFromBank = null),
-                            child: const Text('تعديل يدوي'),
-                          ),
-                        ],
-                      ),
-                    )
-                  else ...[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      const Text('عدد الأسئلة:', style: TextStyle(fontWeight: FontWeight.bold)),
-                      for (final count in const [10, 20, 30, 50])
-                        ChoiceChip(
-                          label: Text('$count'),
-                          selected: qCount == count,
-                          onSelected: (_) => setDialogState(() {
-                            qCount = count;
-                            if (tfCount > qCount) tfCount = 4;
-                            answers = _defaultAnswers(qCount, tfCount);
-                          }),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      const Text('أسئلة صح/خطأ:', style: TextStyle(fontWeight: FontWeight.bold)),
-                      for (final tf in const [0, 4, 5, 10])
-                        if (tf <= qCount)
-                          ChoiceChip(
-                            label: Text('$tf'),
-                            selected: tfCount == tf,
-                            onSelected: (_) => setDialogState(() {
-                              tfCount = tf;
-                              answers = _defaultAnswers(qCount, tfCount);
-                            }),
-                          ),
-                      const Text('درجة السؤال:'),
-                      for (final m in const [1.0, 2.0])
-                        ChoiceChip(
-                          label: Text('${m.toInt()}'),
-                          selected: marksPerQ == m,
-                          onSelected: (_) => setDialogState(() => marksPerQ = m),
-                        ),
-                    ],
-                  ),
-                  const Divider(height: 22),
-                  const Text(
-                    'مفتاح الإجابة الصحيح (نموذج أ — اضغط لاختيار الإجابة الصحيحة لكل سؤال):',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                  const SizedBox(height: 8),
-                  for (var i = 0; i < qCount; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 48,
-                            child: Text(
-                              'س ${(i + 1).toString().padLeft(2, '0')}',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                          Expanded(
-                            child: Wrap(
-                              spacing: 6,
-                              children: [
-                                for (final opt in (i < tfCount
-                                    ? const [('T', 'ص'), ('F', 'خ')]
-                                    : const [('1', '1'), ('2', '2'), ('3', '3'), ('4', '4')]))
-                                  ChoiceChip(
-                                    label: Text(opt.$2),
-                                    selected: answers[i] == opt.$1,
-                                    onSelected: (_) => setDialogState(() => answers[i] = opt.$1),
-                                  ),
-                              ],
+                          Text(
+                            s.t('الدرجة الكلية: ${fmtNum(totalMarks)} درجة', 'Total Marks: ${fmtNum(totalMarks)}'),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: SeasTheme.tealSecondary,
                             ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: titleCtrl,
+                            decoration: InputDecoration(labelText: s.t('عنوان الاختبار *', 'Exam Title *')),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: dateCtrl,
+                            readOnly: true,
+                            decoration: InputDecoration(
+                              labelText: s.t('تاريخ الاختبار', 'Exam Date'),
+                              suffixIcon: const Icon(Icons.calendar_today_outlined, size: 17),
+                            ),
+                            onTap: () async {
+                              final initial = DateTime.tryParse(dateCtrl.text) ?? DateTime.now();
+                              final picked = await showDatePicker(
+                                context: ctx,
+                                initialDate: initial,
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2040),
+                              );
+                              if (picked != null) {
+                                setDlg(() => dateCtrl.text = picked.toIso8601String().substring(0, 10));
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: subjectNames.isNotEmpty
+                              ? DropdownButtonFormField<String>(
+                                  value: selectedSubjectName,
+                                  decoration: InputDecoration(labelText: s.t('المادة الدراسية *', 'Subject *')),
+                                  items: [
+                                    for (final name in subjectNames)
+                                      DropdownMenuItem<String>(value: name, child: Text(name)),
+                                  ],
+                                  onChanged: (v) {
+                                    if (v != null) {
+                                      setDlg(() {
+                                        selectedSubjectName = v;
+                                        subjectCtrl.text = v;
+                                      });
+                                    }
+                                  },
+                                )
+                              : TextField(
+                                  controller: subjectCtrl,
+                                  decoration: InputDecoration(labelText: s.t('المادة الدراسية *', 'Subject *')),
+                                ),
+                        ),
+                        if (allowedUnits.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<String?>(
+                              value: allowedUnits.any((u) => u.id == selectedUnitId) ? selectedUnitId : null,
+                              decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
+                              items: [
+                                DropdownMenuItem<String?>(
+                                  value: null,
+                                  child: Text(s.t('عام', 'General')),
+                                ),
+                                for (final u in allowedUnits)
+                                  DropdownMenuItem<String?>(value: u.id, child: Text(u.name)),
+                              ],
+                              onChanged: (v) => setDlg(() => selectedUnitId = v),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<SheetIdentityMode>(
+                      segments: [
+                        ButtonSegment<SheetIdentityMode>(
+                          value: SheetIdentityMode.studentIdBubbleGrid,
+                          label: Text(s.t('شبكة الرقم الأكاديمي', 'Student ID Grid')),
+                          icon: const Icon(Icons.grid_on),
+                        ),
+                        ButtonSegment<SheetIdentityMode>(
+                          value: SheetIdentityMode.qrCode,
+                          label: Text(s.t('رمز QR مخصص', 'Personalized QR')),
+                          icon: const Icon(Icons.qr_code_2),
+                        ),
+                      ],
+                      selected: <SheetIdentityMode>{identityMode},
+                      onSelectionChanged: (sel) => setDlg(() => identityMode = sel.first),
+                    ),
+
+                    // Scoped Smart Question Bank Import
+                    if (matchingBank.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: SeasTheme.tealSecondary.withAlpha(20),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: SeasTheme.tealSecondary.withAlpha(70)),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                bankImportNotice ??
+                                    s.t(
+                                      'لديك ${matchingBank.length} سؤالاً في بنك أسئلتك لهذه المادة:',
+                                      '${matchingBank.length} question(s) in your bank for this subject:',
+                                    ),
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 70,
+                              child: TextField(
+                                controller: importCountCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  labelText: s.t('العدد', 'Count'),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: () {
+                                final wanted = (int.tryParse(importCountCtrl.text.trim()) ?? 20).clamp(1, 50);
+                                final picked = matchingBank.take(wanted).toList();
+                                final specs = List<SheetQuestionSpec>.generate(
+                                  picked.length,
+                                  (i) => picked[i].toSheetQuestionSpec(i + 1),
+                                );
+                                final rebuilt = ExamSectionBuilder.fromExistingSpecs(specs);
+                                setDlg(() {
+                                  sections = List<ExamSectionDraft>.from(rebuilt.sections);
+                                  rows = List<ExamQuestionRowDraft>.from(rebuilt.rows);
+                                  bankImportNotice = s.t(
+                                    'تم سحب ${rows.length} سؤالاً بدرجاتها من بنك أسئلتك ✓ (يمكنك التعديل أدناه)',
+                                    'Imported ${rows.length} question(s) with marks ✓',
+                                  );
+                                });
+                              },
+                              icon: const Icon(Icons.auto_awesome, size: 16),
+                              label: Text(s.t('سحب من البنك', 'Pull')),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    // Flexible Sections Builder ("فقرات الاختبار")
+                    const Divider(height: 22),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          s.t('فقرات الاختبار (خصّص عدد الأسئلة والدرجة لكل فقرة):',
+                              'Exam Sections (Custom count & marks per section):'),
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        TextButton.icon(
+                          onPressed: totalQ >= ExamSectionBuilder.maxOmrQuestions
+                              ? null
+                              : () {
+                                  setDlg(() {
+                                    final rem = ExamSectionBuilder.maxOmrQuestions - totalQ;
+                                    sections.add(
+                                      ExamSectionDraft(
+                                        title: 'الفقرة ${sections.length + 1}',
+                                        type: OmrQuestionType.mcq,
+                                        questionCount: rem >= 5 ? 5 : rem,
+                                        marksPerQuestion: 1.0,
+                                      ),
+                                    );
+                                    syncFromSections();
+                                  });
+                                },
+                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                          label: Text(s.t('إضافة فقرة', 'Add Section')),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    for (var sIdx = 0; sIdx < sections.length; sIdx++)
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  s.t('الفقرة ${sIdx + 1}', 'Sec ${sIdx + 1}'),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                ),
+                              ),
+                              DropdownButton<OmrQuestionType>(
+                                value: sections[sIdx].type,
+                                underline: const SizedBox.shrink(),
+                                items: [
+                                  DropdownMenuItem<OmrQuestionType>(
+                                    value: OmrQuestionType.trueFalse,
+                                    child: Text(s.t('صح / خطأ', 'True / False')),
+                                  ),
+                                  DropdownMenuItem<OmrQuestionType>(
+                                    value: OmrQuestionType.mcq,
+                                    child: Text(s.t('اختيار متعدد', 'MCQ (4)')),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v == null) return;
+                                  setDlg(() {
+                                    sections[sIdx] = sections[sIdx].copyWith(type: v);
+                                    syncFromSections();
+                                  });
+                                },
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(s.t('الأسئلة:', 'Qty:'), style: const TextStyle(fontSize: 12)),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.remove_circle_outline, size: 18),
+                                    onPressed: sections[sIdx].questionCount <= 1
+                                        ? null
+                                        : () => setDlg(() {
+                                              sections[sIdx] = sections[sIdx].copyWith(
+                                                questionCount: sections[sIdx].questionCount - 1,
+                                              );
+                                              syncFromSections();
+                                            }),
+                                  ),
+                                  Text(
+                                    '${sections[sIdx].questionCount}',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                                    onPressed: totalQ >= ExamSectionBuilder.maxOmrQuestions
+                                        ? null
+                                        : () => setDlg(() {
+                                              sections[sIdx] = sections[sIdx].copyWith(
+                                                questionCount: sections[sIdx].questionCount + 1,
+                                              );
+                                              syncFromSections();
+                                            }),
+                                  ),
+                                ],
+                              ),
+                              SizedBox(
+                                width: 112,
+                                child: TextFormField(
+                                  key: ValueKey<String>('sec_mark_$sIdx'),
+                                  initialValue: fmtNum(sections[sIdx].marksPerQuestion),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    labelText: s.t('درجة السؤال', 'Mark/Q'),
+                                  ),
+                                  onChanged: (val) {
+                                    final parsed = double.tryParse(val.trim());
+                                    if (parsed != null && parsed > 0) {
+                                      setDlg(() {
+                                        sections[sIdx] = sections[sIdx].copyWith(marksPerQuestion: parsed);
+                                        syncFromSections();
+                                      });
+                                    }
+                                  },
+                                ),
+                              ),
+                              Text(
+                                '= ${fmtNum(sections[sIdx].questionCount * sections[sIdx].marksPerQuestion)}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  color: SeasTheme.tealSecondary,
+                                ),
+                              ),
+                              if (sections.length > 1)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: s.t('حذف الفقرة', 'Remove Section'),
+                                  icon: const Icon(Icons.delete_outline, size: 18, color: SeasTheme.dangerRed),
+                                  onPressed: () => setDlg(() {
+                                    sections.removeAt(sIdx);
+                                    syncFromSections();
+                                  }),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                    // Per-Question Answer Key & Individual Mark Override
+                    const Divider(height: 20),
+                    Text(
+                      s.t(
+                        'مفتاح الإجابة ودرجة كل سؤال (يمكنك تعديل درجة أي سؤال بشكل مستقل):',
+                        'Answer Key & Per-Question Marks (editable per question):',
+                      ),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    for (var i = 0; i < rows.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 72,
+                              child: Text(
+                                'س ${(i + 1).toString().padLeft(2, '0')} (ف${rows[i].sectionIndex + 1})',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                            ),
+                            Expanded(
+                              child: Wrap(
+                                spacing: 5,
+                                children: [
+                                  for (final opt in (rows[i].type == OmrQuestionType.trueFalse
+                                      ? const [('T', 'ص'), ('F', 'خ')]
+                                      : const [('1', '1'), ('2', '2'), ('3', '3'), ('4', '4')]))
+                                    ChoiceChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(opt.$2),
+                                      selected: rows[i].correctOption == opt.$1,
+                                      onSelected: (_) => setDlg(() {
+                                        rows[i] = rows[i].copyWith(correctOption: opt.$1);
+                                      }),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(
+                              width: 78,
+                              child: TextFormField(
+                                key: ValueKey<String>(
+                                  'q_mark_${rows[i].sectionIndex}_${rows[i].indexInSection}_${rows[i].hasCustomMark ? "custom" : sections[rows[i].sectionIndex].marksPerQuestion}',
+                                ),
+                                initialValue: fmtNum(rows[i].marks),
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  labelText: s.t('درجة', 'Pts'),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                ),
+                                onChanged: (val) {
+                                  final parsed = double.tryParse(val.trim());
+                                  if (parsed != null && parsed > 0) {
+                                    setDlg(() {
+                                      rows[i] = rows[i].copyWith(marks: parsed, hasCustomMark: true);
+                                    });
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (titleCtrl.text.trim().isEmpty || subjectCtrl.text.trim().isEmpty) return;
-                final keySpecs = importedFromBank ??
-                    List<SheetQuestionSpec>.generate(
-                      qCount,
-                      (i) => SheetQuestionSpec(
-                        questionNumber: i + 1,
-                        type: i < tfCount ? OmrQuestionType.trueFalse : OmrQuestionType.mcq,
-                        correctOption: answers[i],
-                        marks: marksPerQ,
-                      ),
-                    );
-                await ref.read(examRepositoryProvider).upsertExam(
-                      institutionId: widget.institutionId,
-                      createdBy: widget.userId,
-                      title: titleCtrl.text.trim(),
-                      subjectName: subjectCtrl.text.trim(),
-                      examDateIso: DateTime.now().toIso8601String().substring(0, 10),
-                      answerKeysByVersion: {'A': keySpecs},
-                      defaultIdentityMode: identityMode,
-                    );
-                if (ctx.mounted) Navigator.of(ctx).pop(true);
-              },
-              child: const Text('حفظ الاختبار'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(s.cancel),
+              ),
+              FilledButton(
+                onPressed: rows.isEmpty
+                    ? null
+                    : () async {
+                        if (titleCtrl.text.trim().isEmpty || subjectCtrl.text.trim().isEmpty) return;
+                        final keySpecs = ExamSectionBuilder.toSheetQuestionSpecs(rows);
+                        await ref.read(examRepositoryProvider).upsertExam(
+                              id: existing?.id,
+                              institutionId: widget.institutionId,
+                              academicUnitId: selectedUnitId,
+                              createdBy: existing?.createdBy ?? widget.userId,
+                              title: titleCtrl.text.trim(),
+                              subjectName: subjectCtrl.text.trim(),
+                              examDateIso: dateCtrl.text.trim().isEmpty
+                                  ? DateTime.now().toIso8601String().substring(0, 10)
+                                  : dateCtrl.text.trim(),
+                              answerKeysByVersion: {'A': keySpecs},
+                              defaultIdentityMode: identityMode,
+                            );
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      },
+                child: Text(s.t('حفظ الاختبار', 'Save Exam')),
+              ),
+            ],
+          );
+        },
       ),
     );
 
     titleCtrl.dispose();
     subjectCtrl.dispose();
+    dateCtrl.dispose();
+    importCountCtrl.dispose();
 
-    if (created == true && mounted) {
+    if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ الاختبار ومفتاح الإجابة محلياً في Drift وجدولته للمزامنة ✓')),
+        SnackBar(
+          content: Text(s.t('تم حفظ الاختبار ومفتاح الإجابة بنجاح ✓', 'Exam & answer key saved ✓')),
+        ),
       );
     }
   }
 
-  List<String> _defaultAnswers(int qCount, int tfCount) {
-    return List<String>.generate(
-      qCount,
-      (i) => i < tfCount ? (i.isEven ? 'T' : 'F') : '${(i % 4) + 1}',
-    );
-  }
-
   Future<void> _generateLockedVersionsDialog(ExamEntity exam) async {
+    final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
     var versionCount = 2;
 
@@ -294,14 +620,17 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: Text('توليد وتقفيل نسخ اختبار متعددة — ${exam.title}'),
+          title: Text('${s.t("توليد وتقفيل نماذج اختبار متعددة", "Generate Locked Exam Forms")} — ${exam.title}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'سيتم تثبيت نص الأسئلة والخيارات وترتيبها ومفتاح إجابة كل نسخة كـ Snapshot مقفل لا يتأثر بأي تعديل لاحق في بنك الأسئلة.',
-                style: TextStyle(fontSize: 12.5),
+              Text(
+                s.t(
+                  'سيتم تثبيت ترتيب الأسئلة ودرجاتها ومفتاح إجابة كل نموذج كنسخة معتمدة لا تتأثر بأي تعديل لاحق.',
+                  'Locks question order, marks, and answer key for each exam form.',
+                ),
+                style: const TextStyle(fontSize: 12.5),
               ),
               const SizedBox(height: 12),
               SegmentedButton<int>(
@@ -317,7 +646,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('إلغاء')),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
             FilledButton.icon(
               onPressed: () async {
                 final baseKey = exam.answerKeyForVersion('A');
@@ -344,13 +673,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                 messenger.showSnackBar(
                   SnackBar(
                     content: Text(
-                      'تم توليد وتقفيل ${created.length} نسخة (${created.map((v) => v.versionCode).join(", ")}) كـ Snapshots ثابتة ✓',
+                      s.t(
+                        'تم توليد وتثبيت ${created.length} نماذج (${created.map((v) => v.versionCode).join(", ")}) بنجاح ✓',
+                        'Locked ${created.length} form(s) (${created.map((v) => v.versionCode).join(", ")}) ✓',
+                      ),
                     ),
                   ),
                 );
               },
               icon: const Icon(Icons.lock_outline),
-              label: const Text('توليد وتقفيل النسخ'),
+              label: Text(s.t('توليد وتثبيت النماذج', 'Generate & Lock Forms')),
             ),
           ],
         ),
@@ -358,12 +690,33 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     );
   }
 
+  Future<Map<String, List<SheetQuestionSpec>>> _loadVersionKeys(ExamEntity exam) async {
+    final map = <String, List<SheetQuestionSpec>>{
+      for (final e in exam.answerKeysByVersion.entries) e.key.trim().toUpperCase(): e.value,
+    };
+    final locked = await ref
+        .read(stage2IntegrationRepositoryProvider)
+        .watchExamVersionSnapshots(widget.institutionId, examId: exam.id)
+        .first;
+    for (final snap in locked) {
+      final specs = snap.toSheetQuestionSpecs();
+      if (specs.isNotEmpty) {
+        map[snap.versionCode.trim().toUpperCase()] = specs;
+      }
+    }
+    if (map.isEmpty) {
+      map['A'] = exam.answerKeyForVersion('A');
+    }
+    return map;
+  }
+
   Future<void> _printGenericSheet(ExamEntity exam) async {
     setState(() => _generatingPdf = true);
     try {
-      final questions = exam.answerKeyForVersion('A');
-      final pdfBytes = await ref.read(sheetPdfGeneratorProvider).generateBubbleSheetsPdf(
-        pages: [
+      final versionKeys = await _loadVersionKeys(exam);
+      final sortedCodes = versionKeys.keys.toList()..sort();
+      final pages = <BubbleSheetPageData>[
+        for (final verCode in sortedCodes)
           BubbleSheetPageData(
             institutionName: widget.institutionName,
             institutionLogoBytes: widget.institutionLogoBytes,
@@ -371,20 +724,24 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             subjectName: exam.subjectName,
             academicUnitName: 'عام',
             examDateIso: exam.examDateIso,
-            versionCode: 'A',
+            versionCode: verCode,
             identityMode: SheetIdentityMode.studentIdBubbleGrid,
-            questions: questions,
+            questions: versionKeys[verCode]!,
           ),
-        ],
+      ];
+      final pdfBytes = await ref.read(sheetPdfGeneratorProvider).generateBubbleSheetsPdf(
+        pages: pages,
         documentTitle: 'SEAS_Sheet_${exam.title}',
       );
       await Printing.layoutPdf(
-        name: 'SEAS_${exam.title}_IDGrid.pdf',
+        name: 'SEAS_${exam.title}_Forms_${sortedCodes.join("")}.pdf',
         onLayout: (_) async => pdfBytes,
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل توليد الورقة: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, SeasStrings.of(context)))),
+        );
       }
     } finally {
       if (mounted) setState(() => _generatingPdf = false);
@@ -395,50 +752,53 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     setState(() => _generatingPdf = true);
     try {
       final students = await ref.read(studentRepositoryProvider).watchStudents(widget.institutionId).first;
-      final questions = exam.answerKeyForVersion('A');
+      final versionKeys = await _loadVersionKeys(exam);
+      final sortedCodes = versionKeys.keys.toList()..sort();
+
       final pages = students.isEmpty
-          ? [
-              BubbleSheetPageData(
-                institutionName: widget.institutionName,
-                institutionLogoBytes: widget.institutionLogoBytes,
-                examTitle: exam.title,
-                subjectName: exam.subjectName,
-                academicUnitName: 'نموذج تجريبي',
-                examDateIso: exam.examDateIso,
-                versionCode: 'A',
-                identityMode: SheetIdentityMode.qrCode,
-                qrPayload: QrPayloadSigner.signV3(
-                  examId: exam.id,
-                  versionCode: 'A',
-                  studentCode: '000001',
-                ),
-                studentName: 'نموذج اختبار تجريبي',
-                studentCode: '000001',
-                questions: questions,
-              ),
-            ]
-          : students
-              .map(
-                (st) => BubbleSheetPageData(
+          ? <BubbleSheetPageData>[
+              for (final verCode in sortedCodes)
+                BubbleSheetPageData(
                   institutionName: widget.institutionName,
                   institutionLogoBytes: widget.institutionLogoBytes,
                   examTitle: exam.title,
                   subjectName: exam.subjectName,
-                  academicUnitName: st.classSection ?? '-',
+                  academicUnitName: 'نموذج عام',
                   examDateIso: exam.examDateIso,
-                  versionCode: 'A',
+                  versionCode: verCode,
                   identityMode: SheetIdentityMode.qrCode,
                   qrPayload: QrPayloadSigner.signV3(
                     examId: exam.id,
-                    versionCode: 'A',
-                    studentCode: st.academicNumber,
+                    versionCode: verCode,
+                    studentCode: '000001',
                   ),
-                  studentName: st.fullName,
-                  studentCode: st.academicNumber,
-                  questions: questions,
+                  studentName: 'نموذج اختبار ($verCode)',
+                  studentCode: '000001',
+                  questions: versionKeys[verCode]!,
                 ),
-              )
-              .toList();
+            ]
+          : List<BubbleSheetPageData>.generate(students.length, (idx) {
+              final st = students[idx];
+              final verCode = sortedCodes[idx % sortedCodes.length];
+              return BubbleSheetPageData(
+                institutionName: widget.institutionName,
+                institutionLogoBytes: widget.institutionLogoBytes,
+                examTitle: exam.title,
+                subjectName: exam.subjectName,
+                academicUnitName: st.classSection ?? '-',
+                examDateIso: exam.examDateIso,
+                versionCode: verCode,
+                identityMode: SheetIdentityMode.qrCode,
+                qrPayload: QrPayloadSigner.signV3(
+                  examId: exam.id,
+                  versionCode: verCode,
+                  studentCode: st.academicNumber,
+                ),
+                studentName: st.fullName,
+                studentCode: st.academicNumber,
+                questions: versionKeys[verCode]!,
+              );
+            });
 
       final pdfBytes = await ref.read(sheetPdfGeneratorProvider).generateBubbleSheetsPdf(
             pages: pages,
@@ -450,32 +810,75 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل توليد دفعة QR: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, SeasStrings.of(context)))),
+        );
       }
     } finally {
       if (mounted) setState(() => _generatingPdf = false);
     }
   }
 
+  Future<void> _confirmDeleteExam(ExamEntity exam) async {
+    final s = SeasStrings.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.t('تأكيد حذف الاختبار', 'Confirm Delete Exam')),
+        content: Text(
+          s.t(
+            'هل أنت متأكد من حذف اختبار «${exam.title}»؟',
+            'Are you sure you want to delete "${exam.title}"?',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancel)),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: SeasTheme.dangerRed),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(s.t('حذف', 'Delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ref.read(examRepositoryProvider).softDeleteExam(exam.id);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final s = SeasStrings.of(context);
     final repo = ref.watch(examRepositoryProvider);
 
     return StreamBuilder<List<ExamEntity>>(
       stream: repo.watchExams(widget.institutionId),
       builder: (context, snapshot) {
-        final exams = snapshot.data ?? const <ExamEntity>[];
+        final rawExams = snapshot.data ?? const <ExamEntity>[];
+        // Teachers see their own created exams cleanly; Admins/Exam Managers see all institution exams.
+        final scopedExams = widget.canManageAllExams
+            ? rawExams
+            : rawExams.where((e) => e.createdBy == null || e.createdBy == widget.userId).toList();
+        final q = _searchQuery.trim().toLowerCase();
+        final exams = q.isEmpty
+            ? scopedExams
+            : scopedExams
+                .where((e) => e.title.toLowerCase().contains(q) || e.subjectName.toLowerCase().contains(q))
+                .toList();
 
         return Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    'الاختبارات وأوراق الإجابة (${exams.length})',
+                    s.t('الاختبارات وأوراق الإجابة (${exams.length})', 'Exams & Answer Sheets (${exams.length})'),
                     style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -483,12 +886,31 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                     ),
                   ),
                   FilledButton.icon(
-                    onPressed: () => unawaited(_openCreateExamDialog()),
+                    onPressed: () => unawaited(_openCreateOrEditExamDialog()),
                     icon: const Icon(Icons.add_circle_outline),
-                    label: const Text('إنشاء اختبار جديد'),
+                    label: Text(s.t('إنشاء اختبار جديد', 'New Exam')),
                     style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _searchCtrl,
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search),
+                  hintText: s.t('ابحث بعنوان الاختبار أو المادة...', 'Search by exam title or subject...'),
+                  suffixIcon: _searchQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        ),
+                ),
+                onChanged: (v) => setState(() => _searchQuery = v),
               ),
               if (_generatingPdf) ...[
                 const SizedBox(height: 10),
@@ -503,20 +925,23 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                           children: [
                             const Icon(Icons.assignment_outlined, size: 56, color: SeasTheme.tealSecondary),
                             const SizedBox(height: 10),
-                            const Text(
-                              'لا توجد اختبارات بعد',
-                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            Text(
+                              s.t('لا توجد اختبارات بعد', 'No exams yet'),
+                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                             ),
                             const SizedBox(height: 6),
-                            const Text(
-                              'أنشئ اختبارك الأول وأدخل نموذج الإجابة لتوليد ورقة A4 القياسية أوفلاين.',
-                              style: TextStyle(color: Colors.black54),
+                            Text(
+                              s.t(
+                                'أنشئ اختبارك الأول بفقرات ودرجات مخصّصة لطباعة أوراق الإجابة القياسية A4.',
+                                'Create your first exam with custom sections and marks to print standard A4 sheets.',
+                              ),
+                              style: const TextStyle(color: Colors.black54),
                             ),
                             const SizedBox(height: 12),
                             FilledButton.icon(
-                              onPressed: () => unawaited(_openCreateExamDialog()),
+                              onPressed: () => unawaited(_openCreateOrEditExamDialog()),
                               icon: const Icon(Icons.add),
-                              label: const Text('إنشاء أول اختبار'),
+                              label: Text(s.t('إنشاء أول اختبار', 'Create First Exam')),
                             ),
                           ],
                         ),
@@ -548,12 +973,17 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                             ),
                                             const SizedBox(height: 2),
                                             Text(
-                                              '${exam.subjectName} • ${exam.questionCount} سؤالاً • '
-                                              'الدرجة الكلية: ${exam.totalMarks} • التاريخ: ${exam.examDateIso}',
+                                              '${exam.subjectName} • ${exam.questionCount} ${s.t("سؤالاً", "Qs")} • '
+                                              '${s.t("الدرجة الكلية", "Total")}: ${exam.totalMarks} • ${exam.examDateIso}',
                                               style: const TextStyle(fontSize: 12.5, color: Colors.black54),
                                             ),
                                           ],
                                         ),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.edit_outlined, color: SeasTheme.navyPrimary),
+                                        tooltip: s.t('تعديل الاختبار والدرجات', 'Edit Exam & Marks'),
+                                        onPressed: () => unawaited(_openCreateOrEditExamDialog(existing: exam)),
                                       ),
                                       Icon(
                                         exam.syncStatus == 'synced'
@@ -566,8 +996,8 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                       ),
                                       IconButton(
                                         icon: const Icon(Icons.delete_outline, color: SeasTheme.dangerRed),
-                                        tooltip: 'حذف الاختبار',
-                                        onPressed: () => unawaited(repo.softDeleteExam(exam.id)),
+                                        tooltip: s.t('حذف الاختبار', 'Delete Exam'),
+                                        onPressed: () => unawaited(_confirmDeleteExam(exam)),
                                       ),
                                     ],
                                   ),
@@ -594,8 +1024,14 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                                 ),
                                                 label: Text(
                                                   v.isLocked
-                                                      ? 'نسخة ${v.versionCode} (${v.totalMarks.toStringAsFixed(0)} درجة)'
-                                                      : 'نسخة ${v.versionCode} — مسودة بانتظار قفل الخادم',
+                                                      ? s.t(
+                                                          'نموذج ${v.versionCode} (${v.totalMarks.toStringAsFixed(0)} درجة)',
+                                                          'Form ${v.versionCode} (${v.totalMarks.toStringAsFixed(0)} pts)',
+                                                        )
+                                                      : s.t(
+                                                          'نموذج ${v.versionCode} — مسودة',
+                                                          'Form ${v.versionCode} — Draft',
+                                                        ),
                                                 ),
                                               ),
                                           ],
@@ -610,17 +1046,17 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                       FilledButton.icon(
                                         onPressed: () => unawaited(_generateLockedVersionsDialog(exam)),
                                         icon: const Icon(Icons.layers, size: 18),
-                                        label: const Text('توليد نسخ مقفلة (A–D)'),
+                                        label: Text(s.t('توليد نماذج مقفلة (A–D)', 'Generate Forms (A–D)')),
                                       ),
                                       FilledButton.tonalIcon(
                                         onPressed: _generatingPdf ? null : () => unawaited(_printGenericSheet(exam)),
                                         icon: const Icon(Icons.grid_on, size: 18),
-                                        label: const Text('طباعة ورقة عامة (ID Grid PDF)'),
+                                        label: Text(s.t('طباعة أوراق عامة (PDF)', 'Print Generic Sheets (PDF)')),
                                       ),
                                       OutlinedButton.icon(
                                         onPressed: _generatingPdf ? null : () => unawaited(_printBatchQrSheets(exam)),
                                         icon: const Icon(Icons.qr_code_2, size: 18),
-                                        label: const Text('طباعة دفعة QR للطلاب (PDF)'),
+                                        label: Text(s.t('طباعة دفعة QR للطلاب (PDF)', 'Print Student QR Batch (PDF)')),
                                       ),
                                     ],
                                   ),

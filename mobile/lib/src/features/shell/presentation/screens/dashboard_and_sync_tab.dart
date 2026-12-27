@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/config/app_platform.dart';
-import '../../../../core/config/supabase_config.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
@@ -50,7 +48,10 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
     final instRepo = ref.watch(institutionalRepositoryProvider);
     final examRepo = ref.watch(examRepositoryProvider);
     final qBankRepo = ref.watch(questionBankRepositoryProvider);
-    final pendingCount = ref.watch(pendingSyncCountProvider).valueOrNull ?? 0;
+    final pendingCount = ref
+            .watch(pendingSyncCountForInstitutionProvider(widget.session.institutionId))
+            .valueOrNull ??
+        0;
     final syncState = ref.watch(syncControllerProvider);
 
     final inst = widget.institution;
@@ -99,8 +100,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${widget.session.fullName} • ${s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn}'
-                      ' • ${AppPlatform.platformCode.toUpperCase()}',
+                      '${widget.session.fullName} • ${s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn}',
                       style: const TextStyle(color: Colors.white70, fontSize: 12.5),
                     ),
                     const SizedBox(height: 4),
@@ -117,14 +117,14 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
               ),
               Chip(
                 avatar: Icon(
-                  widget.session.hasCloudToken ? Icons.cloud_done : Icons.offline_bolt,
+                  widget.session.hasCloudToken ? Icons.verified_outlined : Icons.offline_pin_outlined,
                   size: 16,
                   color: SeasTheme.navyPrimary,
                 ),
                 label: Text(
                   widget.session.hasCloudToken
-                      ? s.t('سحابة SEAS متصلة', 'Cloud Connected')
-                      : s.t('وضع محلي مؤقت', 'Local Cache'),
+                      ? s.t('متصل بالنظام', 'Online')
+                      : s.t('وضع العمل المحلي', 'Local Mode'),
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -283,7 +283,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         ),
         const SizedBox(height: 16),
 
-        // Cloud SaaS Sync Panel
+        // Connection & Data Sync Status Panel (Clean Commercial UI — zero internal URLs)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -292,20 +292,36 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.cloud_sync_outlined, color: tokens.tealAccent),
+                    Icon(
+                      widget.session.hasCloudToken ? Icons.cloud_done_outlined : Icons.sync_outlined,
+                      color: tokens.tealAccent,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        s.t('المزامنة السحابية الآمنة (SEAS OMR Cloud SaaS)', 'SEAS OMR Cloud Sync'),
+                        s.t('حالة الاتصال وحفظ البيانات', 'Connection & Data Sync'),
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Text(
-                  SupabaseEnvConfig.url,
-                  style: TextStyle(fontSize: 11.5, color: tokens.textSecondary, fontFamily: 'Inter'),
+                  widget.session.hasCloudToken
+                      ? (pendingCount > 0
+                          ? s.t(
+                              'لديك $pendingCount تحديثات بانتظار المزامنة مع حساب المدرسة.',
+                              'You have $pendingCount pending update(s) ready to sync.',
+                            )
+                          : s.t(
+                              'جميع بيانات المدرسة محدثة ومتزامنة بأمان ✓',
+                              'All school records are safely up to date ✓',
+                            ))
+                      : s.t(
+                          'تعمل حالياً على البيانات المحفوظة على هذا الجهاز — ستُحفظ تغييراتك وتُرفع تلقائياً عند تسجيل الدخول بالإنترنت.',
+                          'Working on local device data — changes will sync automatically when you sign in online.',
+                        ),
+                  style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                 ),
                 const SizedBox(height: 12),
                 if (widget.session.hasCloudToken) ...[
@@ -317,7 +333,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                           icon: const Icon(Icons.sync),
                           label: Text(
                             syncState.isLoading
-                                ? s.t('جاري المزامنة...', 'Synchronizing...')
+                                ? s.t('جاري التحديث...', 'Syncing...')
                                 : s.syncNow,
                           ),
                         ),
@@ -326,25 +342,10 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                       OutlinedButton.icon(
                         onPressed: () =>
                             unawaited(ref.read(authSessionProvider.notifier).signOutToOffline()),
-                        icon: const Icon(Icons.cloud_off_outlined),
-                        label: Text(s.t('فصل السحابة مؤقتاً', 'Disconnect Cloud')),
+                        icon: const Icon(Icons.wifi_off_outlined),
+                        label: Text(s.t('العمل بدون إنترنت', 'Work Offline')),
                       ),
                     ],
-                  ),
-                ] else ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: tokens.subtleSurface,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      s.t(
-                        'الجلسة الحالية محلية مؤقتة — للربط والمزامنة السحابية الآمنة، سجّل الخروج ثم سجّل الدخول السحابي من شاشة الدخول الموحّدة.',
-                        'Currently running in local cached mode. Sign out and sign in via Cloud Auth to synchronize.',
-                      ),
-                      style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
-                    ),
                   ),
                 ],
                 if (syncState.valueOrNull != null) ...[

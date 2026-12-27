@@ -17,8 +17,19 @@ class StudentGradeRow {
     required this.submission,
   });
 
-  String get studentName => student?.fullName ?? 'طالب غير مسجل';
-  String get academicNumber => student?.academicNumber ?? submission.studentId.substring(0, 6);
+  String get studentName {
+    if (student != null) return student!.fullName;
+    if (submission.studentId.startsWith('UNMATCHED:')) return 'ورقة بانتظار ربط بطالب';
+    return 'طالب غير مسجل';
+  }
+
+  String get academicNumber {
+    if (student != null) return student!.academicNumber;
+    if (submission.studentId.startsWith('UNMATCHED:')) return 'غير مربوط';
+    return submission.studentId.length > 6
+        ? submission.studentId.substring(0, 6)
+        : submission.studentId;
+  }
   String get classSection => student?.classSection ?? '-';
 
   double get percentage => submission.totalMarks > 0

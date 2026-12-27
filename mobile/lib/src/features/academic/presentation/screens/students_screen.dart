@@ -55,15 +55,43 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     StudentEntity? existing,
   }) async {
     final s = SeasStrings.of(context);
-    final codeCtrl = TextEditingController(text: existing?.academicNumber ?? '');
+    final existingStudents = existing == null
+        ? await ref.read(studentRepositoryProvider).watchStudents(widget.institutionId, includeArchived: true).first
+        : const <StudentEntity>[];
+    final academicYears = existing == null
+        ? await ref.read(institutionalRepositoryProvider).watchAcademicYears(widget.institutionId).first
+        : const <AcademicYearEntity>[];
+    if (!mounted) return;
+
+    // Auto-suggest next clean sequential academic number (fully editable by user)
+    String suggestedCode = existing?.academicNumber ?? '';
+    if (existing == null) {
+      final yearPrefix = (DateTime.now().year % 100).toString().padLeft(2, '0');
+      var maxSeq = 0;
+      for (final st in existingStudents) {
+        final digits = st.academicNumber.replaceAll(RegExp(r'[^0-9]'), '');
+        if (digits.startsWith(yearPrefix) && digits.length >= 6) {
+          final parsed = int.tryParse(digits.substring(2));
+          if (parsed != null && parsed > maxSeq) maxSeq = parsed;
+        }
+      }
+      final nextSeq = (maxSeq > 0 ? maxSeq : existingStudents.length) + 1;
+      suggestedCode = '$yearPrefix${nextSeq.toString().padLeft(4, '0')}';
+    }
+
+    final codeCtrl = TextEditingController(text: suggestedCode);
     final seatCtrl = TextEditingController(text: existing?.seatingNumber ?? '');
     final nameCtrl = TextEditingController(text: existing?.fullName ?? '');
     final sectionCtrl = TextEditingController(text: existing?.classSection ?? '');
     final phoneCtrl = TextEditingController(text: existing?.guardianPhone ?? '');
     final guardianNameCtrl = TextEditingController();
     final guardianEmailCtrl = TextEditingController();
+    final initialFeeCtrl = TextEditingController();
     var guardianRelation = 'father';
-    var autoLinkGuardian = existing == null;
+    var autoLinkGuardian = false;
+    var addInitialFee = false;
+    var initialFeeExempt = false;
+    var feeCurrency = 'YER';
     String? selectedUnitId = existing?.academicUnitId;
     var status = existing?.enrollmentStatus ?? 'active';
     String? linkFeedback;
@@ -82,29 +110,37 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   TextField(
-                    controller: codeCtrl,
-                    decoration: InputDecoration(
-                      labelText: s.t('الرقم الأكاديمي الفريد *', 'Unique Academic Number *'),
-                    ),
-                    keyboardType: TextInputType.number,
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: seatCtrl,
-                    decoration: InputDecoration(
-                      labelText: s.t('رقم الجلوس / الاختبار (اختياري)', 'Examination / Seating Number'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
                     controller: nameCtrl,
                     decoration: InputDecoration(labelText: s.t('الاسم الكامل للطالب *', 'Student Full Name *')),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: codeCtrl,
+                          decoration: InputDecoration(
+                            labelText: s.t('الرقم الأكاديمي (تلقائي قابل للتعديل) *', 'Academic Number (Auto) *'),
+                          ),
+                          keyboardType: TextInputType.number,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: seatCtrl,
+                          decoration: InputDecoration(
+                            labelText: s.t('رقم الجلوس (اختياري)', 'Seat No. (optional)'),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 10),
                   if (classes.isNotEmpty)
                     DropdownButtonFormField<String?>(
                       value: classes.any((u) => u.id == selectedUnitId) ? selectedUnitId : null,
-                      decoration: InputDecoration(labelText: s.t('الفصل / الشعبة', 'Assigned Class / Section')),
+                      decoration: InputDecoration(labelText: s.t('الفصل / الشعبة', 'Class / Section')),
                       items: [
                         DropdownMenuItem<String?>(value: null, child: Text(s.t('غير معيّن', 'Unassigned'))),
                         for (final c in classes)
@@ -134,7 +170,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   TextField(
                     controller: phoneCtrl,
                     decoration: InputDecoration(
-                      labelText: s.t('رقم جوال ولي الأمر (يطابق تلقائياً دون تكرار)', 'Guardian Phone (auto-matches existing)'),
+                      labelText: s.t('جوال ولي الأمر (اختياري — يطابق تلقائياً)', 'Guardian Phone (optional)'),
                     ),
                     keyboardType: TextInputType.phone,
                   ),
@@ -144,12 +180,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        s.t('ربط تلقائي بولي الأمر (Linked Account)', 'Auto-Link Guardian Account'),
+                        s.t('إضافة تفاصيل ولي الأمر الآن (اختياري)', 'Add Guardian Details Now (optional)'),
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                       ),
                       subtitle: Text(
-                        s.t('يبحث بالجوال/البريد لعدم تكرار ولي الأمر أو ينشئ حساباً مرتبطاً.',
-                            'Matches existing guardian by phone/email without duplication.'),
+                        s.t('يربط تلقائياً برقم الجوال دون تكرار حتى إن لم تُفتح التفاصيل.',
+                            'Phone number auto-links to existing guardian even if collapsed.'),
                         style: const TextStyle(fontSize: 11.5),
                       ),
                       value: autoLinkGuardian,
@@ -159,47 +195,113 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       TextField(
                         controller: guardianNameCtrl,
                         decoration: InputDecoration(
-                          labelText: s.t('اسم ولي الأمر (مطلوب عند الإنشاء لأول مرة)', 'Guardian Full Name'),
+                          labelText: s.t('اسم ولي الأمر', 'Guardian Full Name'),
                         ),
                       ),
                       const SizedBox(height: 8),
-                      TextField(
-                        controller: guardianEmailCtrl,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: InputDecoration(
-                          labelText: s.t('بريد ولي الأمر الإلكتروني (اختياري)', 'Guardian Email (optional)'),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<String>(
-                        value: guardianRelation,
-                        decoration: InputDecoration(labelText: s.t('صلة القرابة', 'Relationship')),
-                        items: [
-                          DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'))),
-                          DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'))),
-                          DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'))),
-                          DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Legal Guardian'))),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: guardianEmailCtrl,
+                              keyboardType: TextInputType.emailAddress,
+                              decoration: InputDecoration(
+                                labelText: s.t('البريد (اختياري)', 'Email (optional)'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              value: guardianRelation,
+                              decoration: InputDecoration(labelText: s.t('صلة القرابة', 'Relation')),
+                              items: [
+                                DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'))),
+                                DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'))),
+                                DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'))),
+                                DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Guardian'))),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setDialogState(() => guardianRelation = v);
+                              },
+                            ),
+                          ),
                         ],
-                        onChanged: (v) {
-                          if (v != null) setDialogState(() => guardianRelation = v);
-                        },
                       ),
                     ],
-                  ],
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    value: status,
-                    decoration: InputDecoration(labelText: s.t('حالة القيد', 'Enrollment Status')),
-                    items: [
-                      DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'))),
-                      DropdownMenuItem<String>(value: 'archived', child: Text(s.t('مؤرشف', 'Archived'))),
-                      DropdownMenuItem<String>(value: 'transferred', child: Text(s.t('منقول', 'Transferred'))),
-                      DropdownMenuItem<String>(value: 'graduated', child: Text(s.t('متخرج', 'Graduated'))),
+                    if (academicYears.isNotEmpty) ...[
+                      const Divider(height: 16),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          s.t('تسجيل رسوم دراسية مبدئية للطالب (اختياري)', 'Add Initial Tuition Fee (optional)'),
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          s.t('يفتح حساب الرسوم للطالب مباشرة دون الحاجة للدخول لشاشة الرسوم.',
+                              'Optionally sets up the student tuition balance immediately.'),
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                        value: addInitialFee,
+                        onChanged: (v) => setDialogState(() => addInitialFee = v),
+                      ),
+                      if (addInitialFee) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 2,
+                              child: TextField(
+                                controller: initialFeeCtrl,
+                                enabled: !initialFeeExempt,
+                                keyboardType: TextInputType.number,
+                                decoration: InputDecoration(
+                                  labelText: s.t('مبلغ الرسوم المبدئي', 'Initial Fee Amount'),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                value: feeCurrency,
+                                decoration: InputDecoration(labelText: s.t('العملة', 'Currency')),
+                                items: const [
+                                  DropdownMenuItem<String>(value: 'YER', child: Text('YER')),
+                                  DropdownMenuItem<String>(value: 'SAR', child: Text('SAR')),
+                                  DropdownMenuItem<String>(value: 'USD', child: Text('USD')),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) setDialogState(() => feeCurrency = v);
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: initialFeeExempt,
+                          title: Text(s.t('إعفاء كامل من الرسوم', 'Full Fee Exemption')),
+                          onChanged: (v) => setDialogState(() => initialFeeExempt = v ?? false),
+                        ),
+                      ],
                     ],
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => status = v);
-                    },
-                  ),
+                  ] else ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: status,
+                      decoration: InputDecoration(labelText: s.t('حالة القيد', 'Enrollment Status')),
+                      items: [
+                        DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'))),
+                        DropdownMenuItem<String>(value: 'archived', child: Text(s.t('مؤرشف', 'Archived'))),
+                        DropdownMenuItem<String>(value: 'transferred', child: Text(s.t('منقول', 'Transferred'))),
+                        DropdownMenuItem<String>(value: 'graduated', child: Text(s.t('متخرج', 'Graduated'))),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => status = v);
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -218,13 +320,13 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       fullName: nameCtrl.text.trim(),
                       classSection: sectionCtrl.text.trim().isEmpty ? null : sectionCtrl.text.trim(),
                       guardianPhone: phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
-                      enrollmentStatus: status,
+                      enrollmentStatus: existing == null ? 'active' : status,
                     );
-                if (existing == null &&
-                    autoLinkGuardian &&
+                final shouldLinkGuardian = existing == null &&
                     (phoneCtrl.text.trim().isNotEmpty ||
                         guardianEmailCtrl.text.trim().isNotEmpty ||
-                        guardianNameCtrl.text.trim().isNotEmpty)) {
+                        guardianNameCtrl.text.trim().isNotEmpty);
+                if (shouldLinkGuardian) {
                   final res = await ref.read(pilotOperationsRepositoryProvider).findOrCreateGuardianAndLink(
                         institutionId: widget.institutionId,
                         studentId: savedStudent.id,
@@ -240,6 +342,27 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                           'Student saved & auto-linked to existing guardian without duplicate ✓')
                       : s.t('تم حفظ الطالب وإنشاء وربط ولي الأمر الجديد ✓',
                           'Student saved & new guardian linked ✓');
+                }
+                if (existing == null && addInitialFee && academicYears.isNotEmpty) {
+                  final feeAmt = initialFeeExempt ? 0.0 : (double.tryParse(initialFeeCtrl.text.trim()) ?? 0.0);
+                  if (initialFeeExempt || feeAmt > 0) {
+                    final activeYear =
+                        academicYears.firstWhere((y) => y.isCurrent, orElse: () => academicYears.first);
+                    await ref.read(pilotOperationsRepositoryProvider).upsertStudentFeeAccount(
+                          institutionId: widget.institutionId,
+                          studentId: savedStudent.id,
+                          academicYearId: activeYear.id,
+                          currencyCode: feeCurrency,
+                          addChargeAmount: feeAmt,
+                          isExempted: initialFeeExempt ? true : null,
+                          exemptionReason: initialFeeExempt ? 'إعفاء عند التسجيل' : null,
+                          actorUserId: 'admin',
+                        );
+                    linkFeedback = s.t(
+                      'تم حفظ الطالب وتسجيل حساب الرسوم الدراسية بنجاح ✓',
+                      'Student saved with tuition fee account ✓',
+                    );
+                  }
                 }
                 if (ctx.mounted) Navigator.of(ctx).pop(true);
               },
@@ -257,6 +380,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     phoneCtrl.dispose();
     guardianNameCtrl.dispose();
     guardianEmailCtrl.dispose();
+    initialFeeCtrl.dispose();
 
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -626,7 +750,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   OutlinedButton.icon(
                     onPressed: _importing ? null : () => unawaited(_importCsvRoster()),
                     icon: const Icon(Icons.upload_file_outlined),
-                    label: Text(_importing ? '...' : s.t('استيراد CSV', 'Import CSV')),
+                    label: Text(_importing ? '...' : s.t('استيراد Excel / CSV', 'Import Excel / CSV')),
                   ),
                 ],
               ),

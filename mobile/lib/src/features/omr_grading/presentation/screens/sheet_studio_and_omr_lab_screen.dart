@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
-import '../../../../core/config/app_platform.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/qr_payload_signer.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
@@ -99,7 +98,7 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
   Future<void> _generateAndPreviewPdf() async {
     setState(() {
       _busyPdf = true;
-      _statusBanner = 'جاري توليد ورقة الإجابة القياسية A4 داخل Isolate بدون إنترنت...';
+      _statusBanner = 'جاري تجهيز ورقة الإجابة القياسية A4 للطباعة...';
     });
 
     try {
@@ -135,7 +134,7 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
   Future<void> _runSyntheticStressTest() async {
     setState(() {
       _busyOmr = true;
-      _statusBanner = 'جاري محاكاة ورقة مصوّرة وتصحيحها داخل Isolate خلفي...';
+      _statusBanner = 'جاري فحص ومعاينة قراءة الورقة...';
     });
 
     try {
@@ -197,8 +196,8 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
       setState(() {
         _lastResult = graded;
         _statusBanner =
-            'اكتمل التصحيح داخل Isolate خلال ${graded.processingMs.toStringAsFixed(1)} مللي ثانية '
-            '— الزوايا الأربع: ${graded.fiducialsDetected ? "تم الرصد ✓" : "غير مرصودة"}';
+            'اكتملت القراءة بنجاح خلال ${graded.processingMs.toStringAsFixed(1)} مللي ثانية '
+            '— علامات المحاذاة: ${graded.fiducialsDetected ? "مقروءة ✓" : "غير واضحة"}';
       });
     } catch (e) {
       if (mounted) {
@@ -225,7 +224,7 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
 
     setState(() {
       _busyOmr = true;
-      _statusBanner = 'جاري تصحيح الصورة المختارة (${file.name}) داخل Isolate...';
+      _statusBanner = 'جاري تصحيح الصورة المختارة (${file.name})...';
     });
 
     try {
@@ -264,27 +263,7 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('استوديو ورقة الإجابة ومختبر التصحيح (OMR v3.0 Offline)'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Center(
-              child: Chip(
-                avatar: Icon(
-                  AppPlatform.isDesktop ? Icons.desktop_windows : Icons.smartphone,
-                  size: 16,
-                  color: Colors.white,
-                ),
-                label: Text(
-                  AppPlatform.platformCode.toUpperCase(),
-                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                ),
-                backgroundColor: SeasTheme.tealSecondary,
-                side: BorderSide.none,
-              ),
-            ),
-          ),
-        ],
+        title: const Text('استوديو تصميم وطباعة ورقة الإجابة'),
       ),
       body: SafeArea(
         child: Padding(
@@ -424,7 +403,7 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
                   : const Icon(Icons.picture_as_pdf),
-              label: const Text('توليد ومعاينة/طباعة ورقة A4 PDF (أوفلاين)'),
+              label: const Text('توليد ومعاينة / طباعة ورقة A4 PDF'),
               style: FilledButton.styleFrom(
                 backgroundColor: SeasTheme.navyPrimary,
                 padding: const EdgeInsets.symmetric(vertical: 14),
@@ -432,21 +411,21 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
             ),
             const Divider(height: 28),
             const Text(
-              '2. اختبار محرك التصحيح البصري (Isolate OMR)',
+              '2. التحقق السريع من قراءة ورقة الإجابة',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: SeasTheme.navyPrimary),
             ),
             const SizedBox(height: 8),
             CheckboxListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              title: const Text('محاكاة ميلان كاميرا (Perspective Skew)'),
+              title: const Text('معاينة تصحيح ميلان التصوير'),
               value: _applySkewInDemo,
               onChanged: (v) => setState(() => _applySkewInDemo = v ?? true),
             ),
             CheckboxListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              title: const Text('محاكاة ظل يد قوي (Adaptive Threshold Test)'),
+              title: const Text('معاينة تصحيح الإضاءة والظلال'),
               value: _applyShadowInDemo,
               onChanged: (v) => setState(() => _applyShadowInDemo = v ?? true),
             ),
@@ -460,7 +439,7 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
                   : const Icon(Icons.auto_fix_high),
-              label: const Text('تشغيل اختبار المحرك الفوري أوفلاين'),
+              label: const Text('معاينة سريعة لدقة القراءة'),
               style: FilledButton.styleFrom(
                 backgroundColor: SeasTheme.tealSecondary,
                 padding: const EdgeInsets.symmetric(vertical: 13),
@@ -492,13 +471,13 @@ class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLa
                 Icon(Icons.document_scanner_outlined, size: 64, color: SeasTheme.tealSecondary),
                 SizedBox(height: 12),
                 Text(
-                  'جاهز لتوليد الأوراق والتصحيح البصري 100% بدون إنترنت',
+                  'جاهز لتجهيز وطباعة أوراق الإجابة القياسية A4',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: SeasTheme.navyPrimary),
                 ),
                 SizedBox(height: 6),
                 Text(
-                  'اضغط "توليد ورقة A4 PDF" للطباعة أو "تشغيل اختبار المحرك الفوري" لرؤية التصحيح والمعاينة البصرية داخل Isolate.',
+                  'اضغط "توليد ومعاينة / طباعة ورقة A4 PDF" للطباعة أو اختر صورة ورقة مصوّرة لمعاينة نتائج القراءة.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.black54),
                 ),

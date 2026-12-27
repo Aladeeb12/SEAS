@@ -120,6 +120,11 @@ class OmrGradingInput {
   final Uint8List imageBytes;
   final OmrSheetLayoutSpec layoutSpec;
   final List<SheetQuestionSpec> answerKey;
+
+  /// Optional map of exam version codes (`A`, `B`, `C`, `D`) to their locked answer keys.
+  /// When provided, the engine automatically resolves the version from QR or version bubbles
+  /// and grades the sheet against THAT exact version's answer key!
+  final Map<String, List<SheetQuestionSpec>>? answerKeysByVersion;
   final String? qrPayload;
   final String? studentCodeHint;
   final String? versionCodeHint;
@@ -129,6 +134,7 @@ class OmrGradingInput {
     required this.imageBytes,
     required this.layoutSpec,
     required this.answerKey,
+    this.answerKeysByVersion,
     this.qrPayload,
     this.studentCodeHint,
     this.versionCodeHint,

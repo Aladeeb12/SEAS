@@ -129,7 +129,7 @@ class _AnnouncementsAndAuditScreenState extends ConsumerState<AnnouncementsAndAu
               ),
               Tab(
                 icon: const Icon(Icons.history_edu_outlined),
-                text: s.t('سجل التدقيق غير القابل للتعديل', 'Immutable Audit Log'),
+                text: s.t('سجل النشاط والعمليات', 'Activity Log'),
               ),
             ],
           ),
@@ -182,7 +182,9 @@ class _AnnouncementsAndAuditScreenState extends ConsumerState<AnnouncementsAndAu
                                 child: const Icon(Icons.campaign_outlined),
                               ),
                               title: Text(a.title, style: const TextStyle(fontWeight: FontWeight.bold)),
-                              subtitle: Text('${a.body}\n${a.audience} • ${a.publishedAtUtc.toIso8601String().substring(0, 16)}'),
+                              subtitle: Text(
+                                '${a.body}\n${_audienceLabel(s, a.audience)} • ${_formatDateTime(a.publishedAtUtc)}',
+                              ),
                               isThreeLine: true,
                             ),
                           ),
@@ -216,7 +218,7 @@ class _AnnouncementsAndAuditScreenState extends ConsumerState<AnnouncementsAndAu
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
                           ),
                           subtitle: Text(
-                            'Role: ${log.actorRole} • ${log.createdAtUtc.toIso8601String()}'
+                            '${_formatDateTime(log.createdAtUtc)}'
                             '${log.reason != null ? "\n${log.reason}" : ""}',
                             style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
                           ),
@@ -231,5 +233,23 @@ class _AnnouncementsAndAuditScreenState extends ConsumerState<AnnouncementsAndAu
         ),
       ],
     );
+  }
+
+  String _audienceLabel(SeasStrings s, String audience) => switch (audience) {
+        'all' => s.t('الجميع', 'All Users'),
+        'students_guardians' => s.t('الطلاب وأولياء الأمور', 'Students & Guardians'),
+        'teachers' => s.t('المعلمون فقط', 'Teachers Only'),
+        'staff' => s.t('الكادر الإداري', 'Staff Only'),
+        _ => audience,
+      };
+
+  String _formatDateTime(DateTime utc) {
+    final local = utc.toLocal();
+    final y = local.year.toString().padLeft(4, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    final h = local.hour.toString().padLeft(2, '0');
+    final min = local.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d  $h:$min';
   }
 }

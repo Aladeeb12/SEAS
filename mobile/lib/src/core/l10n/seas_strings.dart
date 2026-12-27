@@ -35,21 +35,21 @@ class SeasStrings {
   String get navTeachers => t('المعلمون والتعيينات', 'Teachers & Assignments');
   String get navQuestionBank => t('بنك الأسئلة', 'Question Bank');
   String get navExams => t('الاختبارات', 'Examinations');
-  String get navGrading => t('التصحيح OMR', 'OMR Grading');
+  String get navGrading => t('التصحيح الآلي', 'Automated Grading');
   String get navReports => t('التقارير والنتائج', 'Results & Reports');
-  String get navUsers => t('المستخدمون والصلاحيات', 'Users & RBAC');
+  String get navUsers => t('المستخدمون والصلاحيات', 'Users & Permissions');
   String get navSettings => t('إعدادات المؤسسة', 'Institution Settings');
-  String get navAnnouncements => t('الإعلانات والتدقيق', 'Announcements & Audit');
+  String get navAnnouncements => t('الإعلانات وسجل النشاط', 'Announcements & Activity');
 
   // Authentication
-  String get loginTitle => t('تسجيل الدخول الموحّد', 'Unified Sign In');
+  String get loginTitle => t('تسجيل الدخول', 'Sign In');
   String get loginSubtitle => t(
-      'منصة سحابية آمنة لإدارة المؤسسة، المعلمين، التصحيح، والطالب وولي الأمر',
-      'Secure Cloud SaaS for Institution Administration, Teachers, Examiners, Students & Guardians');
+      'منصة متكاملة لإدارة المدرسة، المعلمين، الاختبارات والتصحيح، ومتابعة الطالب وولي الأمر',
+      'Integrated platform for school administration, teachers, exams & grading, and student-guardian follow-up');
   String get emailLabel => t('البريد الإلكتروني الرسمي', 'Official Email');
   String get passwordLabel => t('كلمة المرور', 'Password');
-  String get signInCloud => t('تسجيل الدخول عبر السحابة (Supabase Auth)', 'Sign In via Cloud');
-  String get signInOfflinePin => t('فتح الجلسة المحفوظة محلياً (أوفلاين)', 'Unlock Local Cached Session');
+  String get signInCloud => t('تسجيل الدخول', 'Sign In');
+  String get signInOfflinePin => t('الدخول بدون إنترنت', 'Offline Sign In');
   String get signOut => t('تسجيل الخروج', 'Sign Out');
   String get switchLanguage => t('English (LTR)', 'العربية (RTL)');
   String get toggleTheme => t('تبديل المظهر', 'Toggle Theme');

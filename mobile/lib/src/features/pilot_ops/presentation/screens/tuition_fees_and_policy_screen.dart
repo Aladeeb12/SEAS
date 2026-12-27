@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -45,6 +46,8 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
     with SingleTickerProviderStateMixin {
   late final TabController _tabCtrl;
   final TextEditingController _policyThresholdCtrl = TextEditingController(text: '0');
+  final TextEditingController _accountSearchCtrl = TextEditingController();
+  String _accountQuery = '';
   String _policyMode = 'unrestricted';
   bool _policyIsActive = false;
   bool _policyHydrated = false;
@@ -59,6 +62,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
   void dispose() {
     _tabCtrl.dispose();
     _policyThresholdCtrl.dispose();
+    _accountSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -79,8 +83,11 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
     var scope = 'institution';
     String? targetUnitId = units.isNotEmpty ? units.first.id : null;
     final amountCtrl = TextEditingController(text: categories.first.defaultAmount.toStringAsFixed(0));
-    final batchKeyCtrl = TextEditingController(
-      text: 'BATCH-${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}',
+    final batchTitleCtrl = TextEditingController(
+      text: s.t(
+        'دفعة ${categories.first.name} (${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')})',
+        '${categories.first.name} (${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')})',
+      ),
     );
     final dueCtrl = TextEditingController(
       text: DateTime.now().add(const Duration(days: 30)).toIso8601String().substring(0, 10),
@@ -91,7 +98,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: Text(s.t('توليد استحقاقات رسوم جماعية (دون تكرار)', 'Idempotent Batch Tuition Generation')),
+          title: Text(s.t('إصدار رسوم جماعية للطلاب', 'Generate Batch Tuition Fees')),
           content: SizedBox(
             width: 480,
             child: SingleChildScrollView(
@@ -150,20 +157,40 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                   ),
                   const SizedBox(height: 10),
                   TextField(
-                    controller: batchKeyCtrl,
+                    controller: batchTitleCtrl,
                     decoration: InputDecoration(
-                      labelText: s.t('مفتاح الدفعة لمنع التكرار (Batch Key) *', 'Idempotency Batch Key *'),
+                      labelText: s.t('اسم الدفعة المالية *', 'Fee Batch Title *'),
+                      helperText: s.t(
+                        'يمنع النظام تلقائياً تكرار إصدار نفس الدفعة لنفس الطالب.',
+                        'Duplicate charges for the same student and batch are prevented automatically.',
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: dueCtrl,
-                    decoration: InputDecoration(labelText: s.t('تاريخ الاستحقاق (YYYY-MM-DD)', 'Due Date')),
+                    readOnly: true,
+                    decoration: InputDecoration(
+                      labelText: s.t('تاريخ الاستحقاق', 'Due Date'),
+                      suffixIcon: const Icon(Icons.calendar_today_outlined, size: 18),
+                    ),
+                    onTap: () async {
+                      final initial = DateTime.tryParse(dueCtrl.text) ?? DateTime.now().add(const Duration(days: 30));
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: initial,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2040),
+                      );
+                      if (picked != null) {
+                        setDlg(() => dueCtrl.text = picked.toIso8601String().substring(0, 10));
+                      }
+                    },
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: notesCtrl,
-                    decoration: InputDecoration(labelText: s.t('الوصف', 'Description')),
+                    decoration: InputDecoration(labelText: s.t('ملاحظات إضافية', 'Notes')),
                   ),
                 ],
               ),
@@ -174,37 +201,40 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
             FilledButton(
               onPressed: () async {
                 final amt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
-                if (amt <= 0 || batchKeyCtrl.text.trim().isEmpty) return;
+                final cleanBatchTitle = batchTitleCtrl.text.trim();
+                if (amt <= 0 || cleanBatchTitle.isEmpty) return;
+                final autoBatchKey =
+                    'BATCH_${yearId.substring(0, yearId.length >= 8 ? 8 : yearId.length)}_${catId.substring(0, catId.length >= 8 ? 8 : catId.length)}_${cleanBatchTitle.replaceAll(RegExp(r'\s+'), '_')}';
                 final res = await s2Repo.generateBatchFeeCharges(
                   institutionId: widget.institutionId,
                   academicYearId: yearId,
                   categoryId: catId,
-                  batchKey: batchKeyCtrl.text.trim(),
+                  batchKey: autoBatchKey,
                   amount: amt,
                   targetScope: scope,
                   targetAcademicUnitId: scope == 'academic_unit' ? targetUnitId : null,
                   dueDateIso: dueCtrl.text.trim().isEmpty ? null : dueCtrl.text.trim(),
-                  notes: notesCtrl.text.trim(),
+                  notes: notesCtrl.text.trim().isEmpty ? cleanBatchTitle : notesCtrl.text.trim(),
                   createdBy: widget.currentUserId,
                 );
                 if (ctx.mounted) Navigator.of(ctx).pop();
                 messenger.showSnackBar(
                   SnackBar(
                     content: Text(s.t(
-                      'تم توليد ${res.createdCount} استحقاقاً جديداً وتخطي ${res.skippedCount} مكرراً بأمان ✓',
+                      'تم إصدار ${res.createdCount} استحقاقاً جديداً وتخطي ${res.skippedCount} مكرراً بنجاح ✓',
                       'Generated ${res.createdCount} charge(s), skipped ${res.skippedCount} duplicate(s) ✓',
                     )),
                   ),
                 );
               },
-              child: Text(s.t('توليد الاستحقاقات', 'Generate Charges')),
+              child: Text(s.t('إصدار الاستحقاقات', 'Generate Charges')),
             ),
           ],
         ),
       ),
     );
     amountCtrl.dispose();
-    batchKeyCtrl.dispose();
+    batchTitleCtrl.dispose();
     dueCtrl.dispose();
     notesCtrl.dispose();
   }
@@ -552,23 +582,37 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
     Map<String, StudentEntity> stuMap,
     List<AcademicYearEntity> years,
   ) {
+    final q = _accountQuery.trim().toLowerCase();
+    final filteredAccounts = q.isEmpty
+        ? accounts
+        : accounts.where((a) {
+            final st = stuMap[a.studentId];
+            final name = st?.fullName.toLowerCase() ?? '';
+            final num = st?.academicNumber.toLowerCase() ?? '';
+            final cls = st?.classSection?.toLowerCase() ?? '';
+            return name.contains(q) || num.contains(q) || cls.contains(q);
+          }).toList();
+
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  s.t('الرسوم الدراسية للطلاب (مستقلة عن اشتراك منصة SEAS OMR)',
-                      'Student Tuition Accounts (Independent from SEAS OMR SaaS Billing)'),
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
+              Text(
+                s.t('حسابات الرسوم الدراسية للطلاب (${filteredAccounts.length})',
+                    'Student Tuition Accounts (${filteredAccounts.length})'),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
               if (widget.canManageFees)
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     OutlinedButton.icon(
                       onPressed: () async {
@@ -580,7 +624,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                         unawaited(_openBatchGenerateDialog(years: years, units: units));
                       },
                       icon: const Icon(Icons.layers_outlined),
-                      label: Text(s.t('توليد جماعي (Idempotent)', 'Batch Generate')),
+                      label: Text(s.t('إصدار رسوم جماعية', 'Batch Generate')),
                     ),
                     FilledButton.icon(
                       onPressed: () => unawaited(_openAddChargeDialog(students: students, years: years)),
@@ -591,15 +635,34 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                 ),
             ],
           ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _accountSearchCtrl,
+            decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: const Icon(Icons.search),
+              hintText: s.t('ابحث باسم الطالب أو الرقم الأكاديمي أو الصف...', 'Search student name, ID, or class...'),
+              suffixIcon: _accountQuery.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _accountSearchCtrl.clear();
+                        setState(() => _accountQuery = '');
+                      },
+                    ),
+            ),
+            onChanged: (v) => setState(() => _accountQuery = v),
+          ),
           const SizedBox(height: 12),
           Expanded(
-            child: accounts.isEmpty
-                ? Center(child: Text(s.t('لا توجد حسابات رسوم مسجلة بعد.', 'No student fee accounts yet.')))
+            child: filteredAccounts.isEmpty
+                ? Center(child: Text(s.t('لا توجد حسابات رسوم مطابقة.', 'No matching student fee accounts.')))
                 : ListView.separated(
-                    itemCount: accounts.length,
+                    itemCount: filteredAccounts.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, idx) {
-                      final a = accounts[idx];
+                      final a = filteredAccounts[idx];
                       final stName = stuMap[a.studentId]?.fullName ?? a.studentId;
                       return Card(
                         child: ListTile(
@@ -615,7 +678,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Chip(
-                                label: Text(a.accountStatus),
+                                label: Text(_accountStatusLabel(s, a.accountStatus, a.isExempted)),
                                 backgroundColor: a.accountStatus == 'clear' || a.isExempted
                                     ? tokens.success.withAlpha(30)
                                     : tokens.warning.withAlpha(30),
@@ -637,6 +700,34 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
       ),
     );
   }
+
+  String _accountStatusLabel(SeasStrings s, String status, bool exempted) {
+    if (exempted || status == 'exempted') return s.t('معفى', 'Exempted');
+    return switch (status) {
+      'clear' || 'paid' => s.t('مسدّد بالكامل', 'Paid'),
+      'partial' => s.t('مسدّد جزئياً', 'Partial'),
+      'overdue' => s.t('متأخر', 'Overdue'),
+      'unpaid' || 'due' => s.t('غير مسدّد', 'Unpaid'),
+      _ => status,
+    };
+  }
+
+  String _paymentStatusLabel(SeasStrings s, String status) {
+    if (status.startsWith('pending_server_')) return s.t('بانتظار التأكيد', 'Pending Confirmation');
+    return switch (status) {
+      'verified' => s.t('معتمد', 'Verified'),
+      'pending' || 'submitted' => s.t('قيد المراجعة', 'Pending Review'),
+      'rejected' => s.t('مرفوض', 'Rejected'),
+      'reversed' => s.t('معكوس', 'Reversed'),
+      _ => status,
+    };
+  }
+
+  String _paymentMethodLabel(SeasStrings s, String method) => switch (method) {
+        'cash' => s.t('نقداً', 'Cash'),
+        'bank_transfer' => s.t('تحويل بنكي', 'Bank Transfer'),
+        _ => method,
+      };
 
   Widget _buildPaymentsTab(
     SeasStrings s,
@@ -663,9 +754,9 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                       p.paymentMethod == 'cash' ? Icons.payments_outlined : Icons.account_balance_outlined,
                       color: tokens.primaryNavy,
                     ),
-                    title: Text('$stName — ${p.amount.toStringAsFixed(0)} ${p.currencyCode} (${p.paymentMethod})'),
+                    title: Text('$stName — ${p.amount.toStringAsFixed(0)} ${p.currencyCode} (${_paymentMethodLabel(s, p.paymentMethod)})'),
                     subtitle: Text(
-                      '${s.t("الحالة", "Status")}: ${p.paymentStatus}'
+                      '${s.t("الحالة", "Status")}: ${_paymentStatusLabel(s, p.paymentStatus)}'
                       '${p.receiptNumber != null ? " • ${s.t("رقم الإيصال", "Receipt")}: ${p.receiptNumber}" : ""}'
                       '${p.bankName != null ? " • ${p.bankName} (${p.transferReference ?? ""})" : ""}',
                     ),
@@ -686,7 +777,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                                   } catch (e) {
                                     if (!mounted) return;
                                     messenger.showSnackBar(
-                                      SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+                                      SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
                                     );
                                   }
                                 },
@@ -711,11 +802,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Chip(
-                                label: Text(
-                                  isAwaitingServer
-                                      ? s.t('بانتظار تأكيد الخادم', 'Awaiting Server')
-                                      : p.paymentStatus,
-                                ),
+                                label: Text(_paymentStatusLabel(s, p.paymentStatus)),
                                 backgroundColor: isAwaitingServer
                                     ? tokens.warning.withAlpha(35)
                                     : null,

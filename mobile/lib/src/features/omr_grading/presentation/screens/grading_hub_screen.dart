@@ -5,14 +5,16 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:printing/printing.dart';
 
 import '../../../../core/config/app_platform.dart';
+import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
-import '../../data/engine/synthetic_sheet_renderer.dart';
 import '../../domain/entities/omr_grading_models.dart';
 import '../../domain/entities/submission_entity.dart';
 import '../providers/omr_providers.dart';
@@ -50,8 +52,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
   String? _selectedSubmissionId;
 
   Future<void> _runBatchImageGrading(ExamEntity exam) async {
+    final s = SeasStrings.of(context);
     final picked = await FilePicker.platform.pickFiles(
-      type: FileType.image,
+      type: FileType.custom,
+      allowedExtensions: const <String>['jpg', 'jpeg', 'png', 'pdf'],
       allowMultiple: true,
       withData: true,
     );
@@ -61,29 +65,79 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
       _grading = true;
       _batchDone = 0;
       _batchTotal = picked.files.length;
-      _bannerMsg = 'جاري التصحيح الدفعي لـ ${picked.files.length} ورقة داخل Worker Isolates...';
+      _bannerMsg = s.t(
+        'جاري تجهيز وتصحيح أوراق الإجابة (صور وملفات PDF)...',
+        'Preparing & grading answer sheets (images & PDF pages)...',
+      );
     });
 
     var succeeded = 0;
+    var unmatched = 0;
     var failed = 0;
+    final versionsGraded = <String>{};
 
     try {
-      final key = exam.answerKeyForVersion('A');
+      // Load ALL locked multi-version answer keys (A, B, C, D) so every version grades accurately!
+      final versionKeys = <String, List<SheetQuestionSpec>>{
+        for (final e in exam.answerKeysByVersion.entries) e.key.trim().toUpperCase(): e.value,
+      };
+      final lockedSnapshots = await ref
+          .read(stage2IntegrationRepositoryProvider)
+          .watchExamVersionSnapshots(widget.institutionId, examId: exam.id)
+          .first;
+      for (final snap in lockedSnapshots) {
+        final specs = snap.toSheetQuestionSpecs();
+        if (specs.isNotEmpty) {
+          versionKeys[snap.versionCode.trim().toUpperCase()] = specs;
+        }
+      }
+
+      final primaryKey = versionKeys['A'] ?? exam.answerKeyForVersion('A');
       final spec = OmrSheetLayoutSpec.forQuestionCount(
-        key.length,
+        primaryKey.length,
         identityMode: exam.defaultIdentityMode,
       );
       final inputs = <OmrGradingInput>[];
-      final names = <String>[];
 
       for (final pf in picked.files) {
         Uint8List? bytes = pf.bytes;
         if (bytes == null && pf.path != null) {
           bytes = await File(pf.path!).readAsBytes();
         }
-        if (bytes == null) continue;
-        inputs.add(OmrGradingInput(imageBytes: bytes, layoutSpec: spec, answerKey: key));
-        names.add(pf.name);
+        if (bytes == null || bytes.isEmpty) continue;
+
+        final isPdf = pf.name.toLowerCase().endsWith('.pdf') ||
+            (bytes.length >= 4 &&
+                bytes[0] == 0x25 &&
+                bytes[1] == 0x50 &&
+                bytes[2] == 0x44 &&
+                bytes[3] == 0x46);
+        if (isPdf) {
+          await for (final pdfPage in Printing.raster(bytes, dpi: 200)) {
+            final pagePng = await pdfPage.toPng();
+            inputs.add(
+              OmrGradingInput(
+                imageBytes: pagePng,
+                layoutSpec: spec,
+                answerKey: primaryKey,
+                answerKeysByVersion: versionKeys,
+              ),
+            );
+          }
+        } else {
+          inputs.add(
+            OmrGradingInput(
+              imageBytes: bytes,
+              layoutSpec: spec,
+              answerKey: primaryKey,
+              answerKeysByVersion: versionKeys,
+            ),
+          );
+        }
+      }
+
+      if (mounted) {
+        setState(() => _batchTotal = inputs.length);
       }
 
       final engine = ref.read(omrEngineProvider);
@@ -93,26 +147,34 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
       for (var i = 0; i < inputs.length; i++) {
         try {
           final result = await engine.gradeSheet(inputs[i]);
+          if (result.resolvedVersionCode != null && result.resolvedVersionCode!.isNotEmpty) {
+            versionsGraded.add(result.resolvedVersionCode!.toUpperCase());
+          }
           final studentCode =
               (result.resolvedStudentCode != null && !result.resolvedStudentCode!.contains('?'))
-                  ? result.resolvedStudentCode!
-                  : 'SCAN_${DateTime.now().millisecondsSinceEpoch % 100000}_$i';
+                  ? result.resolvedStudentCode!.trim()
+                  : null;
 
-          var student = await studentRepo.findByAcademicNumber(
-            institutionId: widget.institutionId,
-            academicNumber: studentCode,
-          );
-          student ??= await studentRepo.upsertStudent(
-            institutionId: widget.institutionId,
-            academicNumber: studentCode,
-            fullName: 'طالب ($studentCode - ${names[i]})',
-          );
+          StudentEntity? matchedStudent;
+          if (studentCode != null && studentCode.isNotEmpty) {
+            matchedStudent = await studentRepo.findByAcademicNumber(
+              institutionId: widget.institutionId,
+              academicNumber: studentCode,
+            );
+          }
+
+          // Never create synthetic fake students in the school's roster!
+          // Unmatched sheets are safely queued for quick manual student linking.
+          final targetStudentId = matchedStudent?.id ??
+              'UNMATCHED:${DateTime.now().millisecondsSinceEpoch}_$i';
+          if (matchedStudent == null) unmatched++;
 
           String? localAuditPath;
           if (result.annotatedAuditImageJpeg != null) {
             final tmpDir = Directory.systemTemp;
+            final tag = matchedStudent?.academicNumber ?? 'unmatched_$i';
             final auditFile = File(
-              '${tmpDir.path}${Platform.pathSeparator}seas_audit_${exam.id.substring(0, 8)}_${student.academicNumber}.jpg',
+              '${tmpDir.path}${Platform.pathSeparator}seas_audit_${exam.id.substring(0, 8)}_$tag.jpg',
             );
             await auditFile.writeAsBytes(result.annotatedAuditImageJpeg!);
             localAuditPath = auditFile.path;
@@ -122,7 +184,7 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
           final saved = await subRepo.saveGradingResult(
             institutionId: widget.institutionId,
             examId: exam.id,
-            studentId: student.id,
+            studentId: targetStudentId,
             gradedBy: widget.userId,
             gradingResult: result,
             localSheetImagePath: localAuditPath,
@@ -141,8 +203,20 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
       if (mounted) {
         setState(() {
-          _bannerMsg =
-              'اكتمل التصحيح الدفعي: نجحت $succeeded ورقة${failed > 0 ? ' وتعذرت قراءة $failed ورقة' : ''} وحُفظت جميعاً في Drift ✓';
+          final verNote = versionsGraded.isNotEmpty
+              ? s.t(' • النماذج: ${(versionsGraded.toList()..sort()).join(", ")}',
+                  ' • Forms: ${(versionsGraded.toList()..sort()).join(", ")}')
+              : '';
+          final unmatchedNote = unmatched > 0
+              ? s.t(' (منها $unmatched بانتظار ربطها بطالب)', ' ($unmatched awaiting student match)')
+              : '';
+          final failedNote = failed > 0
+              ? s.t(' وتعذرت قراءة $failed ورقة', ' and $failed unreadable')
+              : '';
+          _bannerMsg = s.t(
+            'اكتمل التصحيح: تم حفظ $succeeded ورقة$verNote$unmatchedNote$failedNote ✓',
+            'Grading complete: saved $succeeded sheet(s)$verNote$unmatchedNote$failedNote ✓',
+          );
         });
       }
     } finally {
@@ -150,115 +224,44 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     }
   }
 
-  Future<void> _gradeSyntheticDemoForExam(ExamEntity exam) async {
-    setState(() {
-      _grading = true;
-      _bannerMsg = 'جاري محاكاة ورقة طالب مائلة وبظل يد وتصحيحها وحفظها في Drift...';
-    });
-
+  Future<void> _linkUnmatchedStudent(SubmissionEntity sub, String newStudentId) async {
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      final studentRepo = ref.read(studentRepositoryProvider);
-      final subRepo = ref.read(submissionRepositoryProvider);
-      final existingStudents = await studentRepo.watchStudents(widget.institutionId).first;
-      final demoCode = existingStudents.isNotEmpty
-          ? existingStudents.first.academicNumber
-          : '${240900 + (DateTime.now().second % 89)}';
-      final student = existingStudents.isNotEmpty
-          ? existingStudents.first
-          : await studentRepo.upsertStudent(
-              institutionId: widget.institutionId,
-              academicNumber: demoCode,
-              fullName: 'أحمد محمد العتيبي',
-              classSection: 'الثالث الثانوي - أ',
-            );
-
-      final key = exam.answerKeyForVersion('A');
-      final spec = OmrSheetLayoutSpec.forQuestionCount(
-        key.length,
-        identityMode: SheetIdentityMode.studentIdBubbleGrid,
-      );
-
-      final marks = <int, List<String>>{
-        for (final q in key) q.questionNumber: [q.correctOption],
-      };
-      if (key.length >= 2) {
-        marks[key.last.questionNumber] = const []; // BLANK anomaly for live review demo
-        marks[key[key.length - 2].questionNumber] =
-            key[key.length - 2].type == OmrQuestionType.trueFalse ? const ['T', 'F'] : const ['1', '3'];
-      }
-
-      final cleanSixDigit = student.academicNumber.replaceAll(RegExp(r'[^0-9]'), '').padLeft(6, '0').substring(0, 6);
-      final png = await SyntheticSheetRenderer.renderPngAsync(
-        SyntheticSheetOptions(
-          layoutSpec: spec,
-          questions: key,
-          markedAnswers: marks,
-          shadedStudentId: cleanSixDigit,
-          shadedVersionCode: 'A',
-          applyPerspectiveSkew: true,
-          applyHandShadow: true,
-        ),
-      );
-
-      final result = await ref.read(omrEngineProvider).gradeSheet(
-            OmrGradingInput(imageBytes: png, layoutSpec: spec, answerKey: key),
+      await ref.read(submissionRepositoryProvider).reassignStudent(
+            submissionId: sub.id,
+            newStudentId: newStudentId,
           );
-
-      String? localAuditPath;
-      if (result.annotatedAuditImageJpeg != null) {
-        final auditFile = File(
-          '${Directory.systemTemp.path}${Platform.pathSeparator}seas_demo_${exam.id.substring(0, 8)}_${student.academicNumber}.jpg',
-        );
-        await auditFile.writeAsBytes(result.annotatedAuditImageJpeg!);
-        localAuditPath = auditFile.path;
-      }
-
-      final saved = await subRepo.saveGradingResult(
-        institutionId: widget.institutionId,
-        examId: exam.id,
-        studentId: student.id,
-        gradedBy: widget.userId,
-        gradingResult: result,
-        localSheetImagePath: localAuditPath,
-        devicePlatform: AppPlatform.platformCode,
+      messenger.showSnackBar(
+        SnackBar(content: Text(s.t('تم ربط الورقة بالطالب بنجاح ✓', 'Sheet linked to student ✓'))),
       );
-
-      if (mounted) {
-        setState(() {
-          _selectedAuditPreviewBytes = result.annotatedAuditImageJpeg;
-          _selectedSubmissionId = saved.id;
-          _bannerMsg =
-              'تم تصحيح ورقة (${student.fullName}) خلال ${result.processingMs.toStringAsFixed(0)}ms وحفظها في Drift '
-              '(الدرجة: ${saved.finalScore}/${saved.totalMarks} — جرّب تعديل الحالات البرتقالية أدناه!).';
-        });
-      }
     } catch (e) {
-      if (mounted) setState(() => _bannerMsg = 'تعذر التصحيح التجريبي: $e');
-    } finally {
-      if (mounted) setState(() => _grading = false);
+      messenger.showSnackBar(SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))));
     }
   }
 
   Future<void> _approveSubmission(SubmissionEntity sub) async {
+    final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
     try {
       await ref.read(stage2IntegrationRepositoryProvider).approveExamSubmission(
             institutionId: widget.institutionId,
             submissionId: sub.id,
             actorUserId: widget.userId,
-            reason: 'Approved via OMR Grading Hub',
+            reason: 'Approved via Grading Hub',
           );
       messenger.showSnackBar(
-        const SnackBar(content: Text('تم اعتماد نتيجة الورقة وتسجيلها في سجل التدقيق ✓')),
+        SnackBar(content: Text(s.t('تم اعتماد نتيجة الورقة بنجاح ✓', 'Sheet result approved ✓'))),
       );
     } catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+        SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
       );
     }
   }
 
   Future<void> _publishExamResults(ExamEntity exam) async {
+    final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
     try {
       await ref.read(stage2IntegrationRepositoryProvider).publishExamResults(
@@ -268,16 +271,22 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
             reason: 'Official exam results published',
           );
       messenger.showSnackBar(
-        SnackBar(content: Text('تم نشر نتائج «${exam.title}» للطلاب وأولياء الأمور بتدقيق ✓')),
+        SnackBar(
+          content: Text(s.t(
+            'تم نشر نتائج «${exam.title}» للطلاب وأولياء الأمور ✓',
+            'Published results for "${exam.title}" ✓',
+          )),
+        ),
       );
     } catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+        SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
       );
     }
   }
 
   Future<void> _overrideFlaggedQuestion(SubmissionEntity sub, int qNo, String newOpt) async {
+    final s = SeasStrings.of(context);
     await ref.read(submissionRepositoryProvider).applyManualOverride(
           submissionId: sub.id,
           questionNumber: qNo,
@@ -285,13 +294,19 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
         );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم اعتماد الإجابة ($newOpt) للسؤال $qNo وتحديث الدرجة وطابور المزامنة ✓')),
+        SnackBar(
+          content: Text(s.t(
+            'تم اعتماد الإجابة ($newOpt) للسؤال $qNo وتحديث الدرجة ✓',
+            'Saved answer ($newOpt) for Q$qNo and updated score ✓',
+          )),
+        ),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final s = SeasStrings.of(context);
     final examRepo = ref.watch(examRepositoryProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
     final subRepo = ref.watch(submissionRepositoryProvider);
@@ -309,10 +324,13 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                 children: [
                   const Icon(Icons.document_scanner_outlined, size: 60, color: SeasTheme.tealSecondary),
                   const SizedBox(height: 10),
-                  const Text(
-                    'أنشئ اختباراً أولاً من تبويب "الاختبارات" لبدء التصحيح وحفظ الدرجات',
+                  Text(
+                    s.t(
+                      'أنشئ اختباراً أولاً من قسم "الاختبارات" لبدء التصحيح وحفظ الدرجات',
+                      'Create an exam first under "Examinations" to start grading answer sheets.',
+                    ),
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
@@ -323,8 +341,8 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                         ),
                       );
                     },
-                    icon: const Icon(Icons.science),
-                    label: const Text('فتح مختبر OMR السريع (بدون اختبار محفوظ)'),
+                    icon: const Icon(Icons.print_outlined),
+                    label: Text(s.t('تصميم وطباعة ورقة إجابة قياسية', 'Design & Print Answer Sheet')),
                   ),
                 ],
               ),
@@ -392,14 +410,9 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                           ),
                           FilledButton.icon(
                             onPressed: _grading ? null : () => unawaited(_runBatchImageGrading(selectedExam)),
-                            icon: const Icon(Icons.burst_mode),
-                            label: const Text('تصحيح دفعي لصور السكانر'),
+                            icon: const Icon(Icons.document_scanner_outlined),
+                            label: Text(s.t('استيراد صور / PDF وتصحيح الأوراق', 'Import Images / PDF & Grade')),
                             style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
-                          ),
-                          FilledButton.tonalIcon(
-                            onPressed: _grading ? null : () => unawaited(_gradeSyntheticDemoForExam(selectedExam)),
-                            icon: const Icon(Icons.auto_fix_high),
-                            label: const Text('تصحيح ورقة تجريبية وحفظها'),
                           ),
                           OutlinedButton.icon(
                             onPressed: () {
@@ -409,8 +422,8 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                                 ),
                               );
                             },
-                            icon: const Icon(Icons.tune),
-                            label: const Text('استوديو الورقة'),
+                            icon: const Icon(Icons.print_outlined),
+                            label: Text(s.t('قالب ورقة الإجابة', 'Sheet Designer')),
                           ),
                           if (widget.canApproveResults && activeSub != null)
                             FilledButton.tonalIcon(
@@ -418,13 +431,13 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                                   ? null
                                   : () => unawaited(_approveSubmission(activeSub)),
                               icon: const Icon(Icons.verified_outlined, size: 18),
-                              label: const Text('اعتماد الورقة'),
+                              label: Text(s.t('اعتماد الورقة', 'Approve Sheet')),
                             ),
                           if (widget.canPublishResults)
                             FilledButton.icon(
                               onPressed: () => unawaited(_publishExamResults(selectedExam)),
                               icon: const Icon(Icons.publish, size: 18),
-                              label: const Text('نشر نتائج الاختبار'),
+                              label: Text(s.t('نشر نتائج الاختبار', 'Publish Exam Results')),
                               style: FilledButton.styleFrom(backgroundColor: SeasTheme.tealSecondary),
                             ),
                         ],
@@ -476,11 +489,14 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                       const SizedBox(height: 10),
                       Expanded(
                         child: filteredSubs.isEmpty
-                            ? const Center(
+                            ? Center(
                                 child: Text(
-                                  'لم تُصحح أوراق لهذا الاختبار بعد — ارفع صور السكانر أو اضغط "تصحيح ورقة تجريبية".',
+                                  s.t(
+                                    'لم تُصحح أوراق لهذا الاختبار بعد — اضغط "استيراد وتصحيح أوراق الإجابة" للبدء.',
+                                    'No sheets graded yet — click "Import & Grade Answer Sheets" to begin.',
+                                  ),
                                   textAlign: TextAlign.center,
-                                  style: TextStyle(color: Colors.black54),
+                                  style: const TextStyle(color: Colors.black54),
                                 ),
                               )
                             : LayoutBuilder(
@@ -513,9 +529,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                                             style: const TextStyle(fontWeight: FontWeight.bold),
                                           ),
                                           subtitle: Text(
-                                            'رقم: ${st?.academicNumber ?? '-'} • '
-                                            'صحيح: ${sub.correctCount} | خطأ: ${sub.wrongCount} | '
-                                            'فارغ: ${sub.blankCount} | مزدوج: ${sub.doubleMarkCount}',
+                                            '${s.t("نموذج", "Form")} ${sub.versionCode} • '
+                                            '${s.t("رقم", "ID")}: ${st?.academicNumber ?? s.t("غير مربوط", "Unmatched")} • '
+                                            '${s.t("صحيح", "OK")}: ${sub.correctCount} | ${s.t("خطأ", "Wrong")}: ${sub.wrongCount} | '
+                                            '${s.t("فارغ", "Blank")}: ${sub.blankCount} | ${s.t("مزدوج", "Multi")}: ${sub.doubleMarkCount}',
                                           ),
                                           trailing: Text(
                                             '${sub.finalScore}/${sub.totalMarks}',
@@ -532,7 +549,12 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
                                   final detailWidget = activeSub == null
                                       ? const SizedBox.shrink()
-                                      : _buildReviewDetailCard(activeSub, studentsById[activeSub.studentId]);
+                                      : _buildReviewDetailCard(
+                                          s,
+                                          activeSub,
+                                          studentsById[activeSub.studentId],
+                                          stSnap.data ?? const <StudentEntity>[],
+                                        );
 
                                   if (split) {
                                     return Row(
@@ -567,10 +589,16 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     );
   }
 
-  Widget _buildReviewDetailCard(SubmissionEntity sub, StudentEntity? student) {
+  Widget _buildReviewDetailCard(
+    SeasStrings s,
+    SubmissionEntity sub,
+    StudentEntity? student,
+    List<StudentEntity> allStudents,
+  ) {
     final flagged = sub.questionGrades
         .where((g) => g.flag == OmrAnswerFlag.blank || g.flag == OmrAnswerFlag.doubleMark)
         .toList();
+    final isUnmatched = student == null || sub.studentId.startsWith('UNMATCHED:');
 
     return Card(
       child: SingleChildScrollView(
@@ -579,13 +607,60 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'مراجعة ورقة: ${student?.fullName ?? '-'} (${sub.finalScore} / ${sub.totalMarks})',
+              '${s.t("مراجعة ورقة", "Review Sheet")}: '
+              '${student?.fullName ?? s.t("ورقة غير مربوطة بطالب", "Unmatched Sheet")} '
+              '• ${s.t("نموذج", "Form")} ${sub.versionCode} '
+              '(${sub.finalScore} / ${sub.totalMarks})',
               style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 15,
                 color: SeasTheme.navyPrimary,
               ),
             ),
+            if (isUnmatched && allStudents.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: SeasTheme.warningAmber.withAlpha(28),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: SeasTheme.warningAmber),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      s.t(
+                        'لم يتم التعرف تلقائياً على الرقم الأكاديمي في هذه الورقة — اختر الطالب المسجّل لربطها:',
+                        'Student ID could not be matched automatically — select the enrolled student to link:',
+                      ),
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      decoration: InputDecoration(
+                        isDense: true,
+                        labelText: s.t('اختر الطالب المسجّل', 'Select Enrolled Student'),
+                      ),
+                      items: [
+                        for (final st in allStudents)
+                          DropdownMenuItem<String>(
+                            value: st.id,
+                            child: Text('${st.fullName} (${st.academicNumber})'),
+                          ),
+                      ],
+                      onChanged: widget.canManualOverride
+                          ? (chosenId) {
+                              if (chosenId != null) {
+                                unawaited(_linkUnmatchedStudent(sub, chosenId));
+                              }
+                            }
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             if (_selectedAuditPreviewBytes != null)
               ClipRRect(

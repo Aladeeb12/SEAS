@@ -702,13 +702,22 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
                 _profileRow(s.t('رقم الجلوس', 'Seating Number'), student.seatingNumber!),
               if (student.classSection != null)
                 _profileRow(s.t('الصف / الفصل', 'Class / Section'), student.classSection!),
-              _profileRow(s.t('حالة القيد', 'Enrollment Status'), student.enrollmentStatus),
+              _profileRow(
+                s.t('حالة القيد', 'Enrollment Status'),
+                switch (student.enrollmentStatus) {
+                  'active' => s.t('منتظم', 'Active'),
+                  'graduated' => s.t('متخرّج', 'Graduated'),
+                  'transferred' => s.t('منقول', 'Transferred'),
+                  'withdrawn' => s.t('منسحب', 'Withdrawn'),
+                  _ => student.enrollmentStatus,
+                },
+              ),
             ],
             _profileRow(
-              s.t('وضع الاتصال', 'Connection'),
+              s.t('حالة البيانات', 'Data Status'),
               (snap?.isFromCloud ?? false)
-                  ? s.t('متصل بسحابة SEAS OMR', 'Connected to SEAS OMR Cloud')
-                  : s.t('وضع الذاكرة المحلية المؤقتة', 'Local Cached Mode'),
+                  ? s.t('محدّث ومتصل بالنظام', 'Up to date')
+                  : s.t('عرض البيانات المحفوظة على الجهاز', 'Saved on device'),
             ),
           ],
         ),

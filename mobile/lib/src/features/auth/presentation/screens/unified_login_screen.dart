@@ -3,11 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/config/app_platform.dart';
 import '../../../../core/config/institution_category.dart';
 import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 
@@ -78,7 +78,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           );
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
+        setState(() => _errorMsg = UserFriendlyErrors.formatFor(e, s));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -112,7 +112,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           );
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
+        setState(() => _errorMsg = UserFriendlyErrors.formatFor(e, s));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -138,7 +138,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
               children: [
                 Text(
                   s.t(
-                    'أدخل بريدك الإلكتروني المسجّل وسيتم إرسال رابط إعادة تعيين كلمة المرور عبر سحابة SEAS OMR.',
+                    'أدخل بريدك الإلكتروني المسجّل وسيتم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك.',
                     'Enter your registered email to receive a password reset link.',
                   ),
                   style: const TextStyle(fontSize: 12.5),
@@ -182,7 +182,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       } catch (e) {
                         setDlg(() {
                           busy = false;
-                          err = e.toString().replaceFirst('Exception: ', '');
+                          err = UserFriendlyErrors.formatFor(e, s);
                         });
                       }
                     },
@@ -287,7 +287,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       } catch (e) {
                         setDlg(() {
                           busy = false;
-                          err = e.toString().replaceFirst('Exception: ', '');
+                          err = UserFriendlyErrors.formatFor(e, s);
                         });
                       }
                     },
@@ -317,8 +317,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(s.t('تهيئة بيئة عمل محلية جديدة (مدير المؤسسة)',
-              'Initialize Local Evaluation Workspace')),
+          title: Text(s.t('إعداد مساحة عمل تجريبية سريعة',
+              'Quick Local Trial Workspace')),
           content: SizedBox(
             width: 480,
             child: SingleChildScrollView(
@@ -483,7 +483,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      '${s.loginSubtitle} (${AppPlatform.platformCode.toUpperCase()})',
+                      s.loginSubtitle,
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                     ),
@@ -492,13 +492,13 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                       segments: [
                         ButtonSegment<int>(
                           value: 0,
-                          icon: const Icon(Icons.cloud_done_outlined),
-                          label: Text(s.t('دخول سحابي موحّد', 'Cloud Sign In')),
+                          icon: const Icon(Icons.login_outlined),
+                          label: Text(s.t('تسجيل الدخول', 'Sign In')),
                         ),
                         ButtonSegment<int>(
                           value: 1,
-                          icon: const Icon(Icons.offline_bolt_outlined),
-                          label: Text(s.t('جلسة محلية (أوفلاين)', 'Offline Unlock')),
+                          icon: const Icon(Icons.lock_clock_outlined),
+                          label: Text(s.t('بدون إنترنت', 'Offline Access')),
                         ),
                       ],
                       selected: <int>{_authMode},
@@ -566,8 +566,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           ),
           child: Text(
             s.t(
-              'تسجيل دخول موثّق عبر Supabase Auth لجميع الأدوار: الإدارة، المعلمين، المحاسب، المصححين، الطالب، وولي الأمر.',
-              'Authenticated Supabase Auth sign-in for Administration, Teachers, Accountant, Examiners, Students & Guardians.',
+              'بوابة دخول موحّدة لإدارة المدرسة، المعلمين، المحاسب، المصححين، الطالب، وولي الأمر.',
+              'Unified sign-in portal for School Administration, Teachers, Accountant, Examiners, Students & Guardians.',
             ),
             style: TextStyle(fontSize: 12, color: tokens.textSecondary),
           ),
@@ -648,8 +648,12 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           controller: _localPinCtrl,
           obscureText: _obscurePass,
           decoration: InputDecoration(
-            labelText: s.t('رمز الدخول المحلي (PBKDF2)', 'Local PIN'),
+            labelText: s.t('رمز الدخول السريع', 'Quick Access PIN'),
             prefixIcon: const Icon(Icons.pin_outlined),
+            suffixIcon: IconButton(
+              icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              onPressed: () => setState(() => _obscurePass = !_obscurePass),
+            ),
           ),
           onSubmitted: (_) => unawaited(_submitLocalUnlock()),
         ),
@@ -659,12 +663,15 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           icon: const Icon(Icons.lock_open_outlined),
           label: Text(_submitting ? s.t('جاري التحقق...', 'Verifying...') : s.signInOfflinePin),
         ),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: _submitting ? null : () => unawaited(_openInitialOfflineProvisionDialog()),
-          icon: const Icon(Icons.add_business_outlined),
-          label: Text(
-            s.t('تهيئة مؤسسة محلية جديدة لأول مرة', 'Provision New Local Institution'),
+        const SizedBox(height: 14),
+        Center(
+          child: TextButton.icon(
+            onPressed: _submitting ? null : () => unawaited(_openInitialOfflineProvisionDialog()),
+            icon: const Icon(Icons.add_business_outlined, size: 17),
+            label: Text(
+              s.t('بدء تجربة محلية جديدة للمدرسة', 'Start Quick Local School Trial'),
+              style: const TextStyle(fontSize: 12.5),
+            ),
           ),
         ),
       ],

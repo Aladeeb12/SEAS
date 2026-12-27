@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
+import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
@@ -52,14 +54,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         await File(savePath).writeAsBytes(bytes);
       }
       if (mounted && savePath != null) {
+        final s = SeasStrings.of(context);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم تصدير ملف Excel بنجاح (ورقتان RTL): $savePath ✓')),
+          SnackBar(content: Text(s.t('تم تصدير كشف الدرجات بصيغة Excel بنجاح ✓', 'Excel gradebook exported ✓'))),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تصدير ملف Excel: $e')),
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, SeasStrings.of(context)))),
         );
       }
     } finally {
@@ -78,7 +81,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر توليد تقرير PDF: $e')),
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, SeasStrings.of(context)))),
         );
       }
     } finally {
@@ -88,6 +91,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = SeasStrings.of(context);
     final examRepo = ref.watch(examRepositoryProvider);
     final studentRepo = ref.watch(studentRepositoryProvider);
     final subRepo = ref.watch(submissionRepositoryProvider);
@@ -97,18 +101,21 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       builder: (context, examSnap) {
         final exams = examSnap.data ?? const <ExamEntity>[];
         if (exams.isEmpty) {
-          return const Center(
+          return Center(
             child: Padding(
-              padding: EdgeInsets.all(24),
+              padding: const EdgeInsets.all(24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.analytics_outlined, size: 60, color: SeasTheme.tealSecondary),
-                  SizedBox(height: 10),
+                  const Icon(Icons.analytics_outlined, size: 60, color: SeasTheme.tealSecondary),
+                  const SizedBox(height: 10),
                   Text(
-                    'لا توجد تقارير بعد — أنشئ اختباراً وصحّح أوراقه أولاً',
+                    l10n.t(
+                      'لا توجد تقارير بعد — أنشئ اختباراً وصحّح أوراقه أولاً',
+                      'No reports yet — create an exam and grade sheets first.',
+                    ),
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                 ],
               ),
@@ -150,7 +157,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           width: 290,
                           child: DropdownButtonFormField<String>(
                             value: selectedExam.id,
-                            decoration: const InputDecoration(labelText: 'اختر الاختبار للتحليل'),
+                            decoration: InputDecoration(labelText: l10n.t('اختر الاختبار للتحليل', 'Select Exam')),
                             items: [
                               for (final ex in exams)
                                 DropdownMenuItem<String>(
@@ -167,7 +174,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 ? null
                                 : () => unawaited(_exportExcel(report)),
                             icon: const Icon(Icons.table_view),
-                            label: const Text('تصدير Excel (.xlsx)'),
+                            label: Text(l10n.t('تصدير Excel', 'Export Excel')),
                             style: FilledButton.styleFrom(backgroundColor: SeasTheme.successGreen),
                           ),
                           FilledButton.icon(
@@ -175,7 +182,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 ? null
                                 : () => unawaited(_exportPdf(report)),
                             icon: const Icon(Icons.picture_as_pdf),
-                            label: const Text('تصدير / طباعة PDF عربي'),
+                            label: Text(l10n.t('تصدير / طباعة PDF', 'Export / Print PDF')),
                             style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
                           ),
                         ],
@@ -222,14 +229,17 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     ),
                     const SizedBox(height: 14),
                     if (s.totalSubmissions == 0)
-                      const Card(
+                      Card(
                         child: Padding(
-                          padding: EdgeInsets.all(24),
+                          padding: const EdgeInsets.all(24),
                           child: Center(
                             child: Text(
-                              'لا توجد أوراق مصححة لهذا الاختبار بعد. انتقل لتبويب "التصحيح" لمسح الأوراق أو تشغيل تجربة سريعة.',
+                              l10n.t(
+                                'لا توجد أوراق مصححة لهذا الاختبار بعد. انتقل لقسم "التصحيح الآلي" لبدء التصحيح.',
+                                'No graded sheets for this exam yet. Go to "Automated Grading" to begin.',
+                              ),
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.black54),
+                              style: const TextStyle(color: Colors.black54),
                             ),
                           ),
                         ),

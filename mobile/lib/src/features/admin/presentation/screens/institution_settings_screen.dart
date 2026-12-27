@@ -11,6 +11,7 @@ import 'package:image/image.dart' as img;
 import '../../../../core/config/institution_category.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -156,7 +157,9 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -212,7 +215,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                 ),
                 Chip(
                   avatar: Icon(Icons.verified_outlined, size: 16, color: tokens.tealAccent),
-                  label: Text('${s.t("الاشتراك", "Plan")}: ${subStatus.toUpperCase()}'),
+                  label: Text('${s.t("حالة الاشتراك", "Plan")}: ${_subscriptionLabel(s, subStatus)}'),
                 ),
               ],
             ),
@@ -420,4 +423,13 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
       },
     );
   }
+
+  String _subscriptionLabel(SeasStrings s, String status) => switch (status.toLowerCase()) {
+        'active' => s.t('نشط', 'Active'),
+        'trial' => s.t('تجريبي', 'Trial'),
+        'grace_period' => s.t('فترة سماح', 'Grace Period'),
+        'expired' => s.t('منتهي', 'Expired'),
+        'suspended' => s.t('معلّق', 'Suspended'),
+        _ => status,
+      };
 }

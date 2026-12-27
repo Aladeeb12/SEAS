@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../../database/app_database.dart';
 import '../../../../database/tables/core_tables.dart';
+import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../domain/entities/question_item_entity.dart';
 import '../../domain/repositories/question_bank_repository.dart';
@@ -17,11 +18,33 @@ class DriftQuestionBankRepository implements QuestionBankRepository {
   const DriftQuestionBankRepository(this._db);
 
   @override
-  Stream<List<QuestionItemEntity>> watchQuestions(String institutionId) {
+  Stream<List<QuestionItemEntity>> watchQuestions(
+    String institutionId, {
+    Set<String>? createdByIds,
+    Set<String>? allowedSubjectNames,
+  }) {
+    final normalizedSubjects = allowedSubjectNames
+        ?.map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
     final query = _db.select(_db.questionBankItems)
-      ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull())
+      ..where((t) {
+        var pred = t.institutionId.equals(institutionId) & t.deletedAt.isNull();
+        if (createdByIds != null && createdByIds.isNotEmpty) {
+          pred = pred & t.createdBy.isIn(createdByIds);
+        }
+        return pred;
+      })
       ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]);
-    return query.watch().map((rows) => rows.map(_mapRow).toList());
+    return query.watch().map((rows) {
+      final mapped = rows.map(_mapRow);
+      if (normalizedSubjects == null || normalizedSubjects.isEmpty) {
+        return mapped.toList();
+      }
+      return mapped
+          .where((q) => normalizedSubjects.contains(q.subjectName.trim().toLowerCase()))
+          .toList();
+    });
   }
 
   @override
@@ -209,6 +232,60 @@ class DriftQuestionBankRepository implements QuestionBankRepository {
             ];
 
       final rawCorrect = cols.length > 7 ? cols[7].trim() : (qType == OmrQuestionType.trueFalse ? 'T' : '1');
+      final marks = cols.length > 8 ? (double.tryParse(cols[8].trim()) ?? 1.0) : 1.0;
+      final difficulty = cols.length > 9 ? _normalizeDifficulty(cols[9].trim()) : 'medium';
+
+      drafts.add(
+        ImportedQuestionDraft(
+          subjectName: subject,
+          questionText: qText,
+          questionType: qType,
+          options: options,
+          correctOption: _normalizeCorrectOption(rawCorrect, qType),
+          marks: marks > 0 ? marks : 1.0,
+          difficulty: difficulty,
+        ),
+      );
+    }
+    return drafts;
+  }
+
+  /// Auto-detects Microsoft Excel (`.xlsx`) vs CSV/TXT and parses question bank rows.
+  static List<ImportedQuestionDraft> parseQuestionsFile(Uint8List bytes) {
+    final isZip =
+        bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
+    if (!isZip) return parseQuestionsCsv(bytes);
+
+    final tableRows = OfflineXlsxGradebookExporter.parseXlsxTableRows(bytes);
+    final drafts = <ImportedQuestionDraft>[];
+    for (var i = 0; i < tableRows.length; i++) {
+      final cols = tableRows[i];
+      if (cols.length < 3) continue;
+      final first = cols[0].trim();
+      if (i == 0 &&
+          (first.contains('المقرر') ||
+              first.contains('المادة') ||
+              first.toLowerCase().contains('subject'))) {
+        continue;
+      }
+      final subject = first.isEmpty ? 'عام' : first;
+      final typeToken = cols[1].trim().toUpperCase();
+      final qType = (typeToken.contains('TRUE') || typeToken == 'TF' || typeToken.contains('صح'))
+          ? OmrQuestionType.trueFalse
+          : OmrQuestionType.mcq;
+      final qText = cols[2].trim();
+      if (qText.isEmpty) continue;
+
+      final options = qType == OmrQuestionType.trueFalse
+          ? const ['صحيح', 'خطأ']
+          : [
+              cols.length > 3 ? cols[3].trim() : '',
+              cols.length > 4 ? cols[4].trim() : '',
+              cols.length > 5 ? cols[5].trim() : '',
+              cols.length > 6 ? cols[6].trim() : '',
+            ];
+      final rawCorrect =
+          cols.length > 7 && cols[7].trim().isNotEmpty ? cols[7].trim() : (qType == OmrQuestionType.trueFalse ? 'T' : '1');
       final marks = cols.length > 8 ? (double.tryParse(cols[8].trim()) ?? 1.0) : 1.0;
       final difficulty = cols.length > 9 ? _normalizeDifficulty(cols[9].trim()) : 'medium';
 

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
+
 // Pure domain entities and repository interface for SEAS OMR Stage 2 & Stage 3 Functional Workflows.
 //
 // Covers:
@@ -264,6 +266,34 @@ class ExamVersionSnapshotEntity {
       return computeSnapshotHash(decoded) == snapshotHash;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Parses this locked exam version snapshot into ordered [SheetQuestionSpec] items
+  /// ready for both multi-version sheet printing and automatic A/B/C/D OMR grading.
+  List<SheetQuestionSpec> toSheetQuestionSpecs() {
+    try {
+      final raw = jsonDecode(questionsSnapshotJson) as List<dynamic>;
+      final specs = <SheetQuestionSpec>[];
+      for (var i = 0; i < raw.length; i++) {
+        final m = Map<String, dynamic>.from(raw[i] as Map);
+        final qNo = (m['question_number'] as num?)?.toInt() ?? (i + 1);
+        final qType = OmrQuestionType.fromWire((m['question_type'] ?? 'MCQ').toString());
+        final correct = (m['correct_answer'] ?? (qType == OmrQuestionType.trueFalse ? 'T' : '1')).toString();
+        final marks = (m['max_marks'] as num?)?.toDouble() ?? 1.0;
+        specs.add(
+          SheetQuestionSpec(
+            questionNumber: qNo,
+            type: qType,
+            correctOption: correct,
+            marks: marks > 0 ? marks : 1.0,
+          ),
+        );
+      }
+      specs.sort((a, b) => a.questionNumber.compareTo(b.questionNumber));
+      return specs;
+    } catch (_) {
+      return const <SheetQuestionSpec>[];
     }
   }
 }

@@ -74,20 +74,19 @@ class _WhatsappSettingsScreenState extends ConsumerState<WhatsappSettingsScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      s.t('تكامل WhatsApp Business Cloud API الرسمي (Meta)',
-                          'Official Meta WhatsApp Business Cloud API Integration'),
+                      s.t('إعدادات إشعارات واتساب الرسمية للمدرسة', 'School WhatsApp Notification Settings'),
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                     const SizedBox(height: 6),
                     Text(
                       _providerMode == 'mock_testing'
                           ? s.t(
-                              'تنبيه: الوضع التجريبي (Mock Testing) مفعل — يتم تسجيل الرسائل محلياً للاختبار فقط ولا يتم إرسال أي رسائل واتساب حقيقية.',
-                              'Notice: Mock Testing Mode active — logs test messages only; ZERO real WhatsApp messages are delivered.',
+                              'ملاحظة: وضع المعاينة مفعّل حالياً — يتم تسجيل الإشعارات داخل النظام دون إرسال فعلي لواتساب.',
+                              'Notice: Preview mode is active — alerts are logged internally without sending live WhatsApp messages.',
                             )
                           : s.t(
-                              'التكامل يعتمد حصراً على Meta Cloud API الرسمي. لا تُخزّن مفاتيح Access Token في التطبيق إطلاقاً؛ بل تُدار خادمياً في private.whatsapp_credentials عبر Edge Functions.',
-                              'Uses official Meta Cloud API exclusively. Access tokens are NEVER stored in Flutter; they are secured server-side in private.whatsapp_credentials.',
+                              'اربط رقم واتساب الأعمال الرسمي لمدرستك لإرسال تنبيهات الغياب والنتائج والرسوم لأولياء الأمور بأمان تام.',
+                              'Connect your school\'s official WhatsApp Business account to securely send attendance, results, and fee alerts to guardians.',
                             ),
                       style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
                     ),
@@ -113,13 +112,13 @@ class _WhatsappSettingsScreenState extends ConsumerState<WhatsappSettingsScreen>
                       value: _providerMode,
                       decoration: InputDecoration(labelText: s.t('وضع المزوّد', 'Provider Mode')),
                       items: [
-                        DropdownMenuItem<String>(value: 'disabled', child: Text(s.t('معطّل (Disabled)', 'Disabled'))),
+                        DropdownMenuItem<String>(value: 'disabled', child: Text(s.t('غير مفعّل', 'Disabled'))),
                         DropdownMenuItem<String>(
                             value: 'meta_cloud_api',
-                            child: Text(s.t('Meta WhatsApp Cloud API الرسمي', 'Official Meta Cloud API'))),
+                            child: Text(s.t('واتساب الأعمال الرسمي (Meta Business)', 'Official WhatsApp Business'))),
                         DropdownMenuItem<String>(
                             value: 'mock_testing',
-                            child: Text(s.t('وضع اختبار محلي فقط (Mock — بدون إرسال حقيقي)', 'Mock Testing Only (No Real Delivery)'))),
+                            child: Text(s.t('وضع المعاينة الداخلية (بدون إرسال فعلي)', 'Internal Preview Only (No Live Sending)'))),
                       ],
                       onChanged: (v) {
                         if (v != null) setState(() => _providerMode = v);

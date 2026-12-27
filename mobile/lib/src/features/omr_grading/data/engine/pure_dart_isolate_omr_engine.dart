@@ -154,6 +154,29 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     resolvedVersionCode ??= studentIdRead.detectedVersionCode;
   }
 
+  // 4b. Select exact Answer Key matching the detected Exam Version (`A`, `B`, `C`, `D`)
+  var activeAnswerKey = input.answerKey;
+  var versionMismatchRequiresReview = false;
+  final versionMap = input.answerKeysByVersion;
+  if (versionMap != null && versionMap.isNotEmpty) {
+    final normalizedMap = <String, List<SheetQuestionSpec>>{
+      for (final e in versionMap.entries) e.key.trim().toUpperCase(): e.value,
+    };
+    final detectedVer = resolvedVersionCode?.trim().toUpperCase();
+    if (detectedVer != null && normalizedMap.containsKey(detectedVer)) {
+      activeAnswerKey = normalizedMap[detectedVer]!;
+      resolvedVersionCode = detectedVer;
+    } else if (normalizedMap.length > 1) {
+      // Multi-version exam but version bubble/QR was unreadable or unmatched -> flag for manual review!
+      versionMismatchRequiresReview = true;
+      activeAnswerKey = normalizedMap['A'] ?? input.answerKey;
+    } else {
+      final onlyEntry = normalizedMap.entries.first;
+      activeAnswerKey = onlyEntry.value;
+      resolvedVersionCode ??= onlyEntry.key;
+    }
+  }
+
   // 5. Grade all questions using deterministic millimeter centers from OmrSheetLayoutSpec
   final innerRadiusMm = spec.bubbleRadiusMm * 0.76;
   final grades = <OmrQuestionGrade>[];
@@ -165,8 +188,8 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
   var blankCnt = 0;
   var doubleMarkCnt = 0;
 
-  for (var i = 0; i < input.answerKey.length; i++) {
-    final qSpec = input.answerKey[i];
+  for (var i = 0; i < activeAnswerKey.length; i++) {
+    final qSpec = activeAnswerKey[i];
     final optionKeys = qSpec.type.optionKeys;
     final ratios = <String, double>{};
     final marked = <String>[];
@@ -251,6 +274,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
 
   final requiresReview = blankCnt > 0 ||
       doubleMarkCnt > 0 ||
+      versionMismatchRequiresReview ||
       (studentIdRead?.requiresIdentityReview ?? false);
 
   return OmrSheetGradingResult(
