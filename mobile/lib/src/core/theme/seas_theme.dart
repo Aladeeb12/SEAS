@@ -282,7 +282,6 @@ final class SeasTheme {
           borderRadius: BorderRadius.circular(12),
           color: isDark ? tokens.tealAccent : tokens.primaryNavy,
         ),
-        indicatorPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: tokens.cardSurface,

@@ -906,12 +906,13 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                     ),
                                     FilledButton.tonalIcon(
                                       onPressed: () async {
+                                        final messenger = ScaffoldMessenger.of(context);
                                         final notified = await pilotRepo.approveAttendanceSessionAndNotify(
                                           sessionId: att.id,
                                           approvedBy: widget.session.userId,
                                         );
                                         if (mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
+                                          messenger.showSnackBar(
                                             SnackBar(
                                               content: Text(s.t(
                                                 'تم اعتماد الكشف وإرسال $notified إشعار غياب ✓',
@@ -969,6 +970,7 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                         Expanded(
                                           child: FilledButton.icon(
                                             onPressed: () async {
+                                              final messenger = ScaffoldMessenger.of(context);
                                               try {
                                                 await pilotRepo.verifyTuitionPayment(
                                                   paymentId: pay.id,
@@ -979,7 +981,7 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                                 );
                                               } catch (e) {
                                                 if (mounted) {
-                                                  ScaffoldMessenger.of(context).showSnackBar(
+                                                  messenger.showSnackBar(
                                                     SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
                                                   );
                                                 }
@@ -992,6 +994,7 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                         const SizedBox(width: 8),
                                         OutlinedButton(
                                           onPressed: () async {
+                                            final messenger = ScaffoldMessenger.of(context);
                                             try {
                                               await pilotRepo.verifyTuitionPayment(
                                                 paymentId: pay.id,
@@ -1003,7 +1006,7 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                               );
                                             } catch (e) {
                                               if (mounted) {
-                                                ScaffoldMessenger.of(context).showSnackBar(
+                                                messenger.showSnackBar(
                                                   SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
                                                 );
                                               }
