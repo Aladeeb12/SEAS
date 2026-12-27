@@ -132,13 +132,26 @@ class SupabaseAuthService {
       throw Exception('يجب أن لا يقل رمز الدخول المحلي عن 6 أحرف أو أرقام.');
     }
 
+    final rawCode = institutionCode.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '');
+    final baseCode = rawCode.isEmpty ? 'school' : rawCode;
+    final uniqueCode = '$baseCode-${_uuid.v4().substring(0, 4)}';
+
     final inst = await studentRepo.upsertInstitution(
       id: _uuid.v4(),
-      code: institutionCode.trim(),
+      code: rawCode.isEmpty ? uniqueCode : rawCode,
       name: institutionName.trim(),
       institutionType: institutionType,
-      academicYear: '2026-2027',
-    );
+      academicYear: '${DateTime.now().year}-${DateTime.now().year + 1}',
+    ).catchError((_) async {
+      // If the chosen code already exists locally, append a clean unique suffix instead of crashing!
+      return studentRepo.upsertInstitution(
+        id: _uuid.v4(),
+        code: uniqueCode,
+        name: institutionName.trim(),
+        institutionType: institutionType,
+        academicYear: '${DateTime.now().year}-${DateTime.now().year + 1}',
+      );
+    });
 
     final user = await userRepo.upsertUser(
       institutionId: inst.id,
@@ -203,6 +216,58 @@ class SupabaseAuthService {
     );
     await saveSession(session);
     return session;
+  }
+
+  /// Smart Unified Sign-In: ONE single login flow for Cloud AND Local/Offline accounts!
+  /// - Tries Cloud Sign-In when an email is entered; if successful, returns the Cloud Session.
+  /// - If offline, unreachable, or the account exists locally on this device (e.g. local school
+  ///   workspace or auto-activated teacher), transparently falls back to verified local PBKDF2 auth!
+  Future<AuthSession> signInUnified({
+    required String identifier,
+    required String password,
+    required StudentRepository studentRepo,
+    required UserManagementRepository userRepo,
+    bool rememberMe = true,
+    AuthSession? fallbackLocalSession,
+  }) async {
+    final cleanId = identifier.trim();
+    if (cleanId.isEmpty || password.isEmpty) {
+      throw Exception('يرجى إدخال البريد الإلكتروني أو اسم المستخدم وكلمة المرور.');
+    }
+
+    Object? cloudError;
+    if (cleanId.contains('@')) {
+      try {
+        return await signInWithCloud(
+          email: cleanId,
+          password: password,
+          rememberMe: rememberMe,
+          studentRepo: studentRepo,
+          fallbackLocalSession: fallbackLocalSession,
+        ).timeout(const Duration(seconds: 6));
+      } catch (e) {
+        cloudError = e;
+      }
+    }
+
+    // Transparently verify against local device accounts (never forces user to switch tabs!)
+    try {
+      return await signInLocalAccount(
+        emailOrUsername: cleanId,
+        pinOrPassword: password,
+        rememberMe: rememberMe,
+        studentRepo: studentRepo,
+        userRepo: userRepo,
+      );
+    } catch (_) {
+      if (cloudError != null) {
+        final msg = cloudError.toString();
+        if (msg.contains('موقوف') || msg.contains('ملف المستخدم')) {
+          throw cloudError;
+        }
+      }
+      throw Exception('بيانات الدخول غير صحيحة. تأكد من البريد الإلكتروني وكلمة المرور.');
+    }
   }
 
   /// Primary Cloud SaaS Sign-In (Fail-Closed on missing profile + Multi-Role RBAC loading).

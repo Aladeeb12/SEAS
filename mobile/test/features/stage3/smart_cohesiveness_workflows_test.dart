@@ -14,6 +14,9 @@ import 'package:seas_mobile/src/database/database_providers.dart';
 import 'package:seas_mobile/src/database/repository_providers.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_institutional_repository.dart';
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
+import 'package:seas_mobile/src/features/auth/data/repositories/drift_user_management_repository.dart';
+import 'package:seas_mobile/src/features/auth/data/supabase_auth_service.dart';
+import 'package:seas_mobile/src/features/auth/presentation/screens/unified_login_screen.dart';
 import 'package:seas_mobile/src/features/exams/domain/entities/exam_section_builder.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/engine/pure_dart_isolate_omr_engine.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/engine/synthetic_sheet_renderer.dart';
@@ -643,6 +646,91 @@ void main() {
       // Admin sees all institution questions across teachers
       final allForAdmin = await qRepo.watchQuestions('inst-qb').first;
       expect(allForAdmin.length, 2);
+    });
+
+    test('authenticateLocal & provisionInitialLocalAdmin never crash on duplicate emails or duplicate school codes',
+        () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final stuRepo = DriftStudentRepository(db);
+      final userRepo = DriftUserManagementRepository(db);
+      final authSvc = SupabaseAuthService(tokenStore: InMemorySecureTokenStore());
+
+      // Create TWO local school workspaces with the SAME code and SAME admin email!
+      final s1 = await authSvc.provisionInitialLocalAdmin(
+        institutionName: 'مدرسة الأمل 1',
+        institutionCode: 'school2026',
+        institutionType: 'SCHOOL',
+        adminFullName: 'المدير الأول',
+        adminEmail: 'admin@school.edu',
+        strongPin: '123456',
+        studentRepo: stuRepo,
+        userRepo: userRepo,
+      );
+      final s2 = await authSvc.provisionInitialLocalAdmin(
+        institutionName: 'مدرسة الأمل 2',
+        institutionCode: 'school2026',
+        institutionType: 'SCHOOL',
+        adminFullName: 'المدير الثاني',
+        adminEmail: 'admin@school.edu',
+        strongPin: '654321',
+        studentRepo: stuRepo,
+        userRepo: userRepo,
+      );
+      expect(s1.institutionId, isNot(s2.institutionId));
+
+      // authenticateLocal works for BOTH PINs without throwing `Too many elements`!
+      final matched1 = await userRepo.authenticateLocal(
+        emailOrUsername: 'admin@school.edu',
+        pinOrPassword: '123456',
+      );
+      final matched2 = await userRepo.authenticateLocal(
+        emailOrUsername: 'admin@school.edu',
+        pinOrPassword: '654321',
+      );
+      expect(matched1, isNotNull);
+      expect(matched2, isNotNull);
+      expect(matched1!.institutionId, s1.institutionId);
+      expect(matched2!.institutionId, s2.institutionId);
+    });
+
+    testWidgets('UnifiedLoginScreen renders a clean single-form login without Offline/Cloud mode tabs',
+        (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final db = _openWidgetTestMemoryDb();
+      final secureStore = InMemorySecureTokenStore();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            secureTokenStoreProvider.overrideWithValue(secureStore),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            supportedLocales: const <Locale>[Locale('ar'), Locale('en')],
+            localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+              SeasStrings.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            theme: SeasTheme.light(isDesktop: true, locale: const Locale('ar')),
+            home: const UnifiedLoginScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byType(UnifiedLoginScreen), findsOneWidget);
+      expect(find.text('بدون إنترنت'), findsNothing);
+      expect(find.text('دخول سحابي موحّد'), findsNothing);
+      expect(find.text('إنشاء حساب مدرسة جديد'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(db.close);
     });
   });
 }

@@ -54,6 +54,27 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     state = AsyncData(session);
   }
 
+  Future<AuthSession> signInUnified({
+    required String identifier,
+    required String password,
+    bool rememberMe = true,
+  }) async {
+    final current = state.valueOrNull;
+    final auth = ref.read(supabaseAuthServiceProvider);
+    final studentRepo = ref.read(studentRepositoryProvider);
+    final userRepo = ref.read(userManagementRepositoryProvider);
+    final session = await auth.signInUnified(
+      identifier: identifier,
+      password: password,
+      rememberMe: rememberMe,
+      studentRepo: studentRepo,
+      userRepo: userRepo,
+      fallbackLocalSession: current,
+    );
+    _setSession(session);
+    return session;
+  }
+
   Future<AuthSession> signInWithCloud({
     required String email,
     required String password,

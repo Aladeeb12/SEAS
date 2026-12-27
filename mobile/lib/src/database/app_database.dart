@@ -82,34 +82,46 @@ class AppDatabase extends _$AppDatabase {
         await _createPerformanceIndexes();
       },
       onUpgrade: (Migrator m, int from, int to) async {
+        Future<void> addColIfMissing(
+          String table,
+          String colName,
+          Future<void> Function() addFn,
+        ) async {
+          final cols = await customSelect("PRAGMA table_info('$table')").get();
+          final exists = cols.any((r) => (r.data['name'] as String?) == colName);
+          if (!exists) {
+            await addFn();
+          }
+        }
+
         if (from < 2) {
-          await m.addColumn(institutions, institutions.logoBase64);
-          await m.addColumn(institutions, institutions.contactPhone);
-          await m.addColumn(institutions, institutions.contactEmail);
-          await m.addColumn(institutions, institutions.address);
-          await m.addColumn(institutions, institutions.portalEnabled);
-          await m.addColumn(appUsers, appUsers.linkedStudentId);
-          await m.addColumn(appUsers, appUsers.localPinHash);
+          await addColIfMissing('institutions', 'logo_base64', () => m.addColumn(institutions, institutions.logoBase64));
+          await addColIfMissing('institutions', 'contact_phone', () => m.addColumn(institutions, institutions.contactPhone));
+          await addColIfMissing('institutions', 'contact_email', () => m.addColumn(institutions, institutions.contactEmail));
+          await addColIfMissing('institutions', 'address', () => m.addColumn(institutions, institutions.address));
+          await addColIfMissing('institutions', 'portal_enabled', () => m.addColumn(institutions, institutions.portalEnabled));
+          await addColIfMissing('users', 'linked_student_id', () => m.addColumn(appUsers, appUsers.linkedStudentId));
+          await addColIfMissing('users', 'local_pin_hash', () => m.addColumn(appUsers, appUsers.localPinHash));
           await m.createTable(questionBankItems);
         }
         if (from < 3) {
-          await m.addColumn(institutions, institutions.primaryColor);
-          await m.addColumn(institutions, institutions.secondaryColor);
-          await m.addColumn(institutions, institutions.accentColor);
-          await m.addColumn(institutions, institutions.defaultLocale);
-          await m.addColumn(institutions, institutions.subscriptionStatus);
+          await addColIfMissing('institutions', 'primary_color', () => m.addColumn(institutions, institutions.primaryColor));
+          await addColIfMissing('institutions', 'secondary_color', () => m.addColumn(institutions, institutions.secondaryColor));
+          await addColIfMissing('institutions', 'accent_color', () => m.addColumn(institutions, institutions.accentColor));
+          await addColIfMissing('institutions', 'default_locale', () => m.addColumn(institutions, institutions.defaultLocale));
+          await addColIfMissing('institutions', 'subscription_status', () => m.addColumn(institutions, institutions.subscriptionStatus));
 
-          await m.addColumn(appUsers, appUsers.phone);
-          await m.addColumn(appUsers, appUsers.preferredLocale);
+          await addColIfMissing('users', 'phone', () => m.addColumn(appUsers, appUsers.phone));
+          await addColIfMissing('users', 'preferred_locale', () => m.addColumn(appUsers, appUsers.preferredLocale));
 
-          await m.addColumn(academicUnits, academicUnits.academicYearId);
-          await m.addColumn(academicUnits, academicUnits.code);
-          await m.addColumn(academicUnits, academicUnits.displayOrder);
+          await addColIfMissing('academic_units', 'academic_year_id', () => m.addColumn(academicUnits, academicUnits.academicYearId));
+          await addColIfMissing('academic_units', 'code', () => m.addColumn(academicUnits, academicUnits.code));
+          await addColIfMissing('academic_units', 'display_order', () => m.addColumn(academicUnits, academicUnits.displayOrder));
 
-          await m.addColumn(students, students.userId);
-          await m.addColumn(students, students.seatingNumber);
-          await m.addColumn(students, students.enrollmentStatus);
-          await m.addColumn(students, students.qrIdentityCode);
+          await addColIfMissing('students', 'user_id', () => m.addColumn(students, students.userId));
+          await addColIfMissing('students', 'seating_number', () => m.addColumn(students, students.seatingNumber));
+          await addColIfMissing('students', 'enrollment_status', () => m.addColumn(students, students.enrollmentStatus));
+          await addColIfMissing('students', 'qr_identity_code', () => m.addColumn(students, students.qrIdentityCode));
 
           await m.createTable(academicYears);
           await m.createTable(academicTerms);
@@ -144,13 +156,13 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(examVersionSnapshots);
         }
         if (from < 6) {
-          await m.addColumn(syncOutboxEntries, syncOutboxEntries.institutionId);
-          await m.addColumn(syncOutboxEntries, syncOutboxEntries.status);
-          await m.addColumn(syncOutboxEntries, syncOutboxEntries.nextRetryAt);
-          await m.addColumn(syncOutboxEntries, syncOutboxEntries.errorClass);
-          await m.addColumn(submissions, submissions.approvalStatus);
-          await m.addColumn(examVersionSnapshots, examVersionSnapshots.serverConfirmed);
-          await m.addColumn(examVersionSnapshots, examVersionSnapshots.snapshotHash);
+          await addColIfMissing('sync_outbox', 'institution_id', () => m.addColumn(syncOutboxEntries, syncOutboxEntries.institutionId));
+          await addColIfMissing('sync_outbox', 'status', () => m.addColumn(syncOutboxEntries, syncOutboxEntries.status));
+          await addColIfMissing('sync_outbox', 'next_retry_at', () => m.addColumn(syncOutboxEntries, syncOutboxEntries.nextRetryAt));
+          await addColIfMissing('sync_outbox', 'error_class', () => m.addColumn(syncOutboxEntries, syncOutboxEntries.errorClass));
+          await addColIfMissing('submissions', 'approval_status', () => m.addColumn(submissions, submissions.approvalStatus));
+          await addColIfMissing('exam_version_snapshots', 'server_confirmed', () => m.addColumn(examVersionSnapshots, examVersionSnapshots.serverConfirmed));
+          await addColIfMissing('exam_version_snapshots', 'snapshot_hash', () => m.addColumn(examVersionSnapshots, examVersionSnapshots.snapshotHash));
           // Backfill tenant ownership of legacy rows from their own payload.
           await customStatement(
             "UPDATE sync_outbox SET institution_id = json_extract(payload_json, '\$.institution_id') WHERE institution_id IS NULL",

@@ -247,24 +247,24 @@ class DriftUserManagementRepository implements UserManagementRepository {
     required String pinOrPassword,
   }) async {
     final cleanLogin = emailOrUsername.trim().toLowerCase();
-    final row = await (_db.select(_db.appUsers)
+    // Use `.get()` ordered by most recently updated instead of `.getSingleOrNull()`
+    // so having the same email in multiple local institutions never throws `Too many elements`!
+    final rows = await (_db.select(_db.appUsers)
           ..where(
             (t) =>
                 t.emailOrUsername.equals(cleanLogin) &
                 t.isActive.equals(true) &
                 t.deletedAt.isNull(),
-          ))
-        .getSingleOrNull();
-    if (row == null) return null;
-
-    final stored = row.localPinHash;
-    if (stored == null || stored.isEmpty) {
-      return null;
+          )
+          ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
+        .get();
+    for (final row in rows) {
+      final stored = row.localPinHash;
+      if (stored != null && stored.isNotEmpty && verifyPin(pinOrPassword, stored)) {
+        return _mapRow(row);
+      }
     }
-    if (!verifyPin(pinOrPassword, stored)) {
-      return null;
-    }
-    return _mapRow(row);
+    return null;
   }
 
   UserAccountEntity _mapRow(AppUserRow row) {
