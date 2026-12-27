@@ -11,6 +11,7 @@ import '../../../../core/utils/qr_payload_signer.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../omr_grading/presentation/providers/omr_providers.dart';
+import '../../../question_bank/presentation/screens/question_bank_screen.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/exam_entity.dart';
@@ -27,6 +28,9 @@ class ExamsScreen extends ConsumerStatefulWidget {
   final Uint8List? institutionLogoBytes;
   final String userId;
   final bool canManageAllExams;
+  final bool includeQuestionBankTab;
+  final bool canViewAllQuestionBanks;
+  final int initialTabIndex;
 
   const ExamsScreen({
     super.key,
@@ -35,24 +39,56 @@ class ExamsScreen extends ConsumerStatefulWidget {
     this.institutionLogoBytes,
     required this.userId,
     this.canManageAllExams = false,
+    this.includeQuestionBankTab = false,
+    this.canViewAllQuestionBanks = false,
+    this.initialTabIndex = 0,
   });
 
   @override
   ConsumerState<ExamsScreen> createState() => _ExamsScreenState();
 }
 
-class _ExamsScreenState extends ConsumerState<ExamsScreen> {
+class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderStateMixin {
   final TextEditingController _searchCtrl = TextEditingController();
+  TabController? _hubTabCtrl;
   String _searchQuery = '';
+  String _selectedSubjectFilter = 'الكل';
   bool _generatingPdf = false;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.includeQuestionBankTab) {
+      _hubTabCtrl = TabController(
+        length: 2,
+        vsync: this,
+        initialIndex: widget.initialTabIndex.clamp(0, 1),
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ExamsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.includeQuestionBankTab && _hubTabCtrl != null && oldWidget.initialTabIndex != widget.initialTabIndex) {
+      _hubTabCtrl!.animateTo(widget.initialTabIndex.clamp(0, 1));
+    }
+  }
+
+  @override
   void dispose() {
+    _hubTabCtrl?.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _openCreateOrEditExamDialog({ExamEntity? existing}) async {
+  Future<void> _openCreateOrEditExamDialog({
+    ExamEntity? existing,
+    String? presetTitle,
+    String? presetSubjectName,
+    String? presetAcademicUnitId,
+    String? presetGroupTopic,
+  }) async {
     final s = SeasStrings.of(context);
     final instRepo = ref.read(institutionalRepositoryProvider);
     final s2Repo = ref.read(stage2IntegrationRepositoryProvider);
@@ -73,27 +109,42 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     final mySubjectIds = myAssigns.map((a) => a.subjectId).toSet();
     final myUnitIds = myAssigns.map((a) => a.academicUnitId).toSet();
 
-    final allowedSubjects = (!widget.canManageAllExams && mySubjectIds.isNotEmpty)
-        ? allSubjects.where((sb) => mySubjectIds.contains(sb.id)).toList()
-        : allSubjects;
-    final allowedUnits = (!widget.canManageAllExams && myUnitIds.isNotEmpty)
-        ? allUnits.where((u) => myUnitIds.contains(u.id)).toList()
-        : allUnits.where((u) => u.unitLevel != 'stage').toList();
+    // STRICT TEACHER ISOLATION: Teachers can ONLY create exams for subjects assigned to them!
+    final allowedSubjects = widget.canManageAllExams
+        ? allSubjects
+        : allSubjects.where((sb) => mySubjectIds.contains(sb.id)).toList();
+    final allowedUnits = widget.canManageAllExams
+        ? allUnits.where((u) => u.unitLevel != 'stage').toList()
+        : allUnits.where((u) => myUnitIds.contains(u.id)).toList();
+
+    if (!widget.canManageAllExams && allowedSubjects.isEmpty && existing == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.t(
+              'لم يتم تكليفك بمادة دراسية بعد — تواصل مع إدارة المدرسة لتحديد موادك وصفوفك.',
+              'No subjects assigned to you yet — please contact school administration.',
+            )),
+          ),
+        );
+      }
+      return;
+    }
 
     final bankItems = await ref
         .read(questionBankRepositoryProvider)
         .watchQuestions(
           widget.institutionId,
           createdByIds: widget.canManageAllExams ? null : myIds,
-          allowedSubjectNames: (!widget.canManageAllExams && mySubjectIds.isNotEmpty)
-              ? allowedSubjects.map((sb) => sb.name).toSet()
-              : null,
+          allowedSubjectNames: widget.canManageAllExams
+              ? null
+              : allowedSubjects.map((sb) => sb.name).toSet(),
         )
         .first;
     if (!mounted) return;
 
     final subjectNames = allowedSubjects.map((sb) => sb.name).toSet().toList();
-    String? selectedSubjectName = existing?.subjectName;
+    String? selectedSubjectName = existing?.subjectName ?? presetSubjectName;
     if (selectedSubjectName == null && subjectNames.isNotEmpty) {
       selectedSubjectName = subjectNames.first;
     } else if (selectedSubjectName != null &&
@@ -103,7 +154,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     }
 
     final titleCtrl = TextEditingController(
-      text: existing?.title ?? s.t('الاختبار النصفي', 'Midterm Exam'),
+      text: existing?.title ?? presetTitle ?? s.t('الاختبار النصفي', 'Midterm Exam'),
     );
     final subjectCtrl = TextEditingController(
       text: selectedSubjectName ?? s.t('الرياضيات', 'Mathematics'),
@@ -113,21 +164,44 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     );
     final importCountCtrl = TextEditingController(text: '20');
 
-    String? selectedUnitId = existing?.academicUnitId;
+    String? selectedUnitId = existing?.academicUnitId ?? presetAcademicUnitId;
     var identityMode = existing?.defaultIdentityMode ?? SheetIdentityMode.studentIdBubbleGrid;
+
+    // If launched directly from a Period Question Bank group, pre-load matching bank questions!
+    final presetMatchedBank = (existing == null && presetGroupTopic != null && presetGroupTopic.trim().isNotEmpty)
+        ? bankItems
+            .where((q) => (q.topic?.trim() ?? '') == presetGroupTopic.trim())
+            .take(50)
+            .toList()
+        : bankItems.take(0).toList();
 
     final initialBuilt = existing != null
         ? ExamSectionBuilder.fromExistingSpecs(existing.answerKeyForVersion('A'))
-        : (
-            sections: ExamSectionBuilder.defaultSections(),
-            rows: ExamSectionBuilder.synchronizeRows(
-              sections: ExamSectionBuilder.defaultSections(),
-              previousRows: const <ExamQuestionRowDraft>[],
-            ),
-          );
+        : (presetMatchedBank.isNotEmpty
+            ? ExamSectionBuilder.fromExistingSpecs([
+                for (var i = 0; i < presetMatchedBank.length; i++)
+                  SheetQuestionSpec(
+                    questionNumber: i + 1,
+                    type: presetMatchedBank[i].questionType,
+                    correctOption: presetMatchedBank[i].correctOption,
+                    marks: presetMatchedBank[i].marks,
+                  ),
+              ])
+            : (
+                sections: ExamSectionBuilder.defaultSections(),
+                rows: ExamSectionBuilder.synchronizeRows(
+                  sections: ExamSectionBuilder.defaultSections(),
+                  previousRows: const <ExamQuestionRowDraft>[],
+                ),
+              ));
     var sections = List<ExamSectionDraft>.from(initialBuilt.sections);
     var rows = List<ExamQuestionRowDraft>.from(initialBuilt.rows);
-    String? bankImportNotice;
+    String? bankImportNotice = presetMatchedBank.isNotEmpty
+        ? s.t(
+            'تم تحميل ${presetMatchedBank.length} سؤالاً تلقائياً من بنك «$presetGroupTopic» ✓',
+            'Auto-loaded ${presetMatchedBank.length} question(s) from "$presetGroupTopic" ✓',
+          )
+        : null;
 
     String fmtNum(double v) => v == v.roundToDouble() ? '${v.toInt()}' : '$v';
 
@@ -849,6 +923,64 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   @override
   Widget build(BuildContext context) {
     final s = SeasStrings.of(context);
+    final tokens = SeasTheme.tokensOf(context);
+
+    if (!widget.includeQuestionBankTab || _hubTabCtrl == null) {
+      return _buildExamsListTab(context, s);
+    }
+
+    return Column(
+      children: [
+        Material(
+          color: tokens.cardSurface,
+          child: TabBar(
+            controller: _hubTabCtrl,
+            tabs: [
+              Tab(
+                icon: const Icon(Icons.assignment_outlined),
+                text: s.t('الاختبارات والنماذج', 'Examinations & Forms'),
+              ),
+              Tab(
+                icon: const Icon(Icons.quiz_outlined),
+                text: s.t('بنوك الأسئلة (حسب المادة والفترة)', 'Question Banks (By Subject & Cycle)'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: TabBarView(
+            controller: _hubTabCtrl,
+            children: [
+              _buildExamsListTab(context, s),
+              QuestionBankScreen(
+                institutionId: widget.institutionId,
+                userId: widget.userId,
+                canViewAllTeachers: widget.canViewAllQuestionBanks,
+                onCreateExamFromBank: ({
+                  required String title,
+                  required String subjectName,
+                  String? academicUnitId,
+                  String? groupTopic,
+                }) {
+                  _hubTabCtrl?.animateTo(0);
+                  unawaited(
+                    _openCreateOrEditExamDialog(
+                      presetTitle: title,
+                      presetSubjectName: subjectName,
+                      presetAcademicUnitId: academicUnitId,
+                      presetGroupTopic: groupTopic,
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildExamsListTab(BuildContext context, SeasStrings s) {
     final repo = ref.watch(examRepositoryProvider);
 
     return StreamBuilder<List<ExamEntity>>(
@@ -858,13 +990,18 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         // Teachers see their own created exams cleanly; Admins/Exam Managers see all institution exams.
         final scopedExams = widget.canManageAllExams
             ? rawExams
-            : rawExams.where((e) => e.createdBy == null || e.createdBy == widget.userId).toList();
+            : rawExams.where((e) => e.createdBy == widget.userId).toList();
+        final examSubjects = <String>{'الكل', ...scopedExams.map((e) => e.subjectName)}.toList();
+        final activeSubject =
+            examSubjects.contains(_selectedSubjectFilter) ? _selectedSubjectFilter : 'الكل';
         final q = _searchQuery.trim().toLowerCase();
-        final exams = q.isEmpty
-            ? scopedExams
-            : scopedExams
-                .where((e) => e.title.toLowerCase().contains(q) || e.subjectName.toLowerCase().contains(q))
-                .toList();
+        final exams = scopedExams.where((e) {
+          if (activeSubject != 'الكل' && e.subjectName != activeSubject) {
+            return false;
+          }
+          if (q.isEmpty) return true;
+          return e.title.toLowerCase().contains(q) || e.subjectName.toLowerCase().contains(q);
+        }).toList();
 
         return Padding(
           padding: const EdgeInsets.all(16),
@@ -912,6 +1049,25 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                 ),
                 onChanged: (v) => setState(() => _searchQuery = v),
               ),
+              if (examSubjects.length > 2) ...[
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final subj in examSubjects)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 6),
+                          child: ChoiceChip(
+                            label: Text(subj),
+                            selected: activeSubject == subj,
+                            onSelected: (_) => setState(() => _selectedSubjectFilter = subj),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
               if (_generatingPdf) ...[
                 const SizedBox(height: 10),
                 const LinearProgressIndicator(),

@@ -5,9 +5,11 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:printing/printing.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../domain/entities/institutional_entities.dart';
@@ -35,6 +37,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   String _statusFilter = 'all'; // all | active | archived
+  String _unitFilterId = 'ALL'; // ALL or AcademicUnit.id (stage, grade, or section)
   bool _importing = false;
 
   @override
@@ -578,7 +581,21 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     );
   }
 
-  Future<void> _importCsvRoster() async {
+  Future<void> _downloadStudentExcelTemplate() async {
+    final s = SeasStrings.of(context);
+    try {
+      final bytes = OfflineXlsxGradebookExporter.exportStudentsTemplateXlsx();
+      await Printing.sharePdf(bytes: bytes, filename: 'SEAS_OMR_Students_Template.xlsx');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
+        );
+      }
+    }
+  }
+
+  Future<void> _importCsvRoster({required List<AcademicUnitEntity> units}) async {
     final s = SeasStrings.of(context);
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -597,15 +614,36 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
       if (bytes == null) return;
 
       final rows = OfflineXlsxGradebookExporter.parseStudentsFile(bytes);
+      if (rows.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(s.t(
+                'لم يتم العثور على صفوف طلاب صالحة. استخدم قالب Excel الجاهز (الأعمدة: الرقم الأكاديمي، اسم الطالب، الصف/الشعبة، جوال ولي الأمر).',
+                'No valid student rows found. Use the Excel template (ID, Name, Class, Phone).',
+              )),
+            ),
+          );
+        }
+        return;
+      }
+
+      final unitByNormalizedName = <String, AcademicUnitEntity>{
+        for (final u in units.where((u) => u.unitLevel != 'stage')) u.name.trim().toLowerCase(): u,
+      };
       final repo = ref.read(studentRepositoryProvider);
       var imported = 0;
       for (final r in rows) {
         if (r.academicNumber.isEmpty || r.fullName.isEmpty) continue;
+        final matchedUnit = r.classSection != null
+            ? unitByNormalizedName[r.classSection!.trim().toLowerCase()]
+            : null;
         await repo.upsertStudent(
           institutionId: widget.institutionId,
           academicNumber: r.academicNumber,
           fullName: r.fullName,
-          classSection: r.classSection,
+          academicUnitId: matchedUnit?.id,
+          classSection: matchedUnit?.name ?? r.classSection,
           guardianPhone: r.guardianPhone,
         );
         imported++;
@@ -613,12 +651,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(s.t('تم استيراد $imported طالباً بنجاح ✓', 'Imported $imported students ✓'))),
+          SnackBar(content: Text(s.t('تم استيراد $imported طالباً بنجاح بدون أي أخطاء ترميز ✓', 'Imported $imported students cleanly ✓'))),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
+        );
       }
     } finally {
       if (mounted) setState(() => _importing = false);
@@ -696,9 +736,31 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     List<StudentEntity> allStudents,
     List<AcademicUnitEntity> units,
   ) {
+    // Expand selected Stage or Grade to include all child Grade/Section IDs!
+    Set<String>? matchedUnitIds;
+    if (_unitFilterId != 'ALL' && units.any((u) => u.id == _unitFilterId)) {
+      matchedUnitIds = <String>{_unitFilterId};
+      var added = true;
+      while (added) {
+        added = false;
+        for (final u in units) {
+          if (u.parentId != null && matchedUnitIds.contains(u.parentId) && !matchedUnitIds.contains(u.id)) {
+            matchedUnitIds.add(u.id);
+            added = true;
+          }
+        }
+      }
+    }
+
     final filtered = allStudents.where((st) {
       if (_statusFilter == 'active' && st.enrollmentStatus != 'active') return false;
       if (_statusFilter == 'archived' && st.enrollmentStatus != 'archived') return false;
+      if (matchedUnitIds != null) {
+        final byIdMatch = st.academicUnitId != null && matchedUnitIds.contains(st.academicUnitId);
+        final byNameMatch = st.classSection != null &&
+            units.any((u) => matchedUnitIds!.contains(u.id) && u.name == st.classSection);
+        if (!byIdMatch && !byNameMatch) return false;
+      }
       if (_query.isEmpty) return true;
       final q = _query.toLowerCase();
       return st.fullName.toLowerCase().contains(q) ||
@@ -706,6 +768,23 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
           (st.seatingNumber ?? '').toLowerCase().contains(q) ||
           (st.classSection ?? '').toLowerCase().contains(q);
     }).toList();
+
+    final filterableUnits = <AcademicUnitEntity>[];
+    final stages = units.where((u) => u.unitLevel == 'stage').toList();
+    final grades = units.where((u) => u.unitLevel == 'class' || u.unitLevel == 'level').toList();
+    final sections = units.where((u) => u.unitLevel == 'section').toList();
+    for (final st in stages) {
+      filterableUnits.add(st);
+      for (final g in grades.where((g) => g.parentId == st.id)) {
+        filterableUnits.add(g);
+        filterableUnits.addAll(sections.where((sc) => sc.parentId == g.id));
+      }
+    }
+    for (final u in units) {
+      if (!filterableUnits.any((x) => x.id == u.id)) {
+        filterableUnits.add(u);
+      }
+    }
 
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -716,22 +795,22 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
             spacing: 10,
             runSpacing: 8,
             alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
                 children: [
                   ChoiceChip(
                     label: Text(s.t('الكل (${allStudents.length})', 'All (${allStudents.length})')),
                     selected: _statusFilter == 'all',
                     onSelected: (_) => setState(() => _statusFilter = 'all'),
                   ),
-                  const SizedBox(width: 6),
                   ChoiceChip(
                     label: Text(s.t('نشط', 'Active')),
                     selected: _statusFilter == 'active',
                     onSelected: (_) => setState(() => _statusFilter = 'active'),
                   ),
-                  const SizedBox(width: 6),
                   ChoiceChip(
                     label: Text(s.t('مؤرشف', 'Archived')),
                     selected: _statusFilter == 'archived',
@@ -741,29 +820,74 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
               ),
               Wrap(
                 spacing: 8,
+                runSpacing: 6,
                 children: [
-                  FilledButton.icon(
-                    onPressed: () => unawaited(_showStudentDialog(classes: units)),
-                    icon: const Icon(Icons.person_add_alt_1),
-                    label: Text(s.t('إضافة طالب', 'Add Student')),
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(_downloadStudentExcelTemplate()),
+                    icon: const Icon(Icons.download_outlined, size: 18),
+                    label: Text(s.t('قالب Excel', 'Excel Template')),
                   ),
                   OutlinedButton.icon(
-                    onPressed: _importing ? null : () => unawaited(_importCsvRoster()),
-                    icon: const Icon(Icons.upload_file_outlined),
+                    onPressed: _importing ? null : () => unawaited(_importCsvRoster(units: units)),
+                    icon: const Icon(Icons.upload_file_outlined, size: 18),
                     label: Text(_importing ? '...' : s.t('استيراد Excel / CSV', 'Import Excel / CSV')),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () => unawaited(_showStudentDialog(classes: units.where((u) => u.unitLevel != 'stage').toList())),
+                    icon: const Icon(Icons.person_add_alt_1),
+                    label: Text(s.t('إضافة طالب', 'Add Student')),
                   ),
                 ],
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _searchCtrl,
-            decoration: InputDecoration(
-              hintText: s.t('ابحث بالاسم أو الرقم الأكاديمي أو رقم الجلوس...', 'Search by name, ID, or seat...'),
-              prefixIcon: const Icon(Icons.search),
-            ),
-            onChanged: (v) => setState(() => _query = v.trim()),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              SizedBox(
+                width: 300,
+                child: TextField(
+                  controller: _searchCtrl,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: s.t('ابحث بالاسم أو الرقم الأكاديمي أو رقم الجلوس...', 'Search by name, ID, or seat...'),
+                    prefixIcon: const Icon(Icons.search),
+                  ),
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                ),
+              ),
+              if (filterableUnits.isNotEmpty)
+                SizedBox(
+                  width: 260,
+                  child: DropdownButtonFormField<String>(
+                    value: (_unitFilterId == 'ALL' || filterableUnits.any((u) => u.id == _unitFilterId))
+                        ? _unitFilterId
+                        : 'ALL',
+                    isDense: true,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: s.t('تصفية حسب المرحلة / الصف / الشعبة', 'Filter by Stage / Grade / Section'),
+                    ),
+                    items: [
+                      DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('جميع المراحل والصفوف', 'All Stages & Grades'))),
+                      for (final u in filterableUnits)
+                        DropdownMenuItem<String>(
+                          value: u.id,
+                          child: Text(
+                            u.unitLevel == 'stage'
+                                ? '🏛 ${u.name}'
+                                : (u.unitLevel == 'section' ? '    • ${u.name}' : '  └─ ${u.name}'),
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _unitFilterId = v);
+                    },
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           Expanded(

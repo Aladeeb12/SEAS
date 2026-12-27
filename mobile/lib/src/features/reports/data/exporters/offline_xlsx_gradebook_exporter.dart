@@ -130,9 +130,53 @@ final class OfflineXlsxGradebookExporter {
   /// Generates a ready-to-fill Arabic UTF-8 BOM CSV template for bulk student import.
   static Uint8List buildStudentImportCsvTemplate() {
     const csv = 'الرقم_الاكاديمي,اسم_الطالب,الصف_الشعبة,جوال_ولي_الامر\r\n'
-        '240918,أحمد محمد العتيبي,الثالث الثانوي - أ,0500000001\r\n'
-        '240919,سالم عبدالله الحربي,الثالث الثانوي - أ,0500000002\r\n';
+        '240918,أحمد محمد العتيبي,الصف السابع - شعبة أ,777000001\r\n'
+        '240919,سالم عبدالله الحربي,الصف السابع - شعبة أ,777000002\r\n';
     return Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(csv)]);
+  }
+
+  /// Exports a ready-to-fill Arabic RTL Microsoft Excel (`.xlsx`) template for bulk student import.
+  /// Using `.xlsx` prevents Windows Microsoft Excel from corrupting Arabic CSV encoding.
+  static Uint8List exportStudentsTemplateXlsx() {
+    final rows = <List<Object?>>[
+      const <Object?>['الرقم الأكاديمي', 'اسم الطالب الكامل', 'الصف / الشعبة', 'جوال ولي الأمر'],
+      const <Object?>['240918', 'أحمد محمد الصالح', 'الصف السابع - شعبة أ', '777000001'],
+      const <Object?>['240919', 'سالم عبدالله المنصور', 'الصف السابع - شعبة أ', '777000002'],
+    ];
+    return _buildSingleSheetXlsx('الطلاب', rows);
+  }
+
+  static Uint8List _buildSingleSheetXlsx(String sheetName, List<List<Object?>> rows) {
+    const singleSheetContentTypes =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>';
+    final singleSheetWb =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="${_xmlEscape(sheetName)}" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>';
+    const singleSheetRels =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>';
+
+    return _buildStoredZip(<String, Uint8List>{
+      '[Content_Types].xml': _utf8(singleSheetContentTypes),
+      '_rels/.rels': _utf8(_rootRelsXml),
+      'xl/workbook.xml': _utf8(singleSheetWb),
+      'xl/_rels/workbook.xml.rels': _utf8(singleSheetRels),
+      'xl/styles.xml': _utf8(_stylesXml),
+      'xl/worksheets/sheet1.xml': _utf8(_buildWorksheetXml(rows)),
+    });
   }
 
   /// Exports a ready-to-fill Arabic RTL Microsoft Excel (`.xlsx`) template for bulk teacher import.
@@ -281,30 +325,82 @@ final class OfflineXlsxGradebookExporter {
     return result;
   }
 
-  /// Auto-detects Microsoft Excel (`.xlsx`) vs UTF-8 CSV/TSV and parses student rosters.
+  /// Auto-detects Microsoft Excel (`.xlsx`) vs CSV/TSV (UTF-8, UTF-16LE/BE, or Windows-1256 Arabic)
+  /// and parses student rosters cleanly without garbled symbols.
   static List<ImportedStudentRow> parseStudentsFile(Uint8List bytes) {
-    if (!_isZipArchive(bytes)) return parseStudentsCsv(bytes);
-    final tableRows = parseXlsxTableRows(bytes);
+    final tableRows = _isZipArchive(bytes) ? parseXlsxTableRows(bytes) : _parseCsvTableRows(bytes);
+    return _parseStudentTableRows(tableRows);
+  }
+
+  static List<ImportedStudentRow> _parseStudentTableRows(List<List<String>> tableRows) {
+    if (tableRows.isEmpty) return const <ImportedStudentRow>[];
+
+    var codeCol = 0;
+    var nameCol = 1;
+    var classCol = 2;
+    var phoneCol = 3;
+    var startRow = 0;
+
+    final firstRow = tableRows.first.map((c) => c.trim()).toList();
+    final headerJoined = firstRow.join(' ').toLowerCase();
+    final hasHeader = firstRow.any((cell) {
+      final low = cell.toLowerCase();
+      return cell.contains('الرقم') ||
+          cell.contains('اسم') ||
+          cell.contains('الطالب') ||
+          low.contains('academic') ||
+          low.contains('student') ||
+          low.contains('name') ||
+          low == 'id' ||
+          low == 'code';
+    });
+
+    if (hasHeader) {
+      startRow = 1;
+      for (var c = 0; c < firstRow.length; c++) {
+        final cell = firstRow[c];
+        final low = cell.toLowerCase();
+        if (cell.contains('الرقم') || low.contains('academic') || low == 'id' || low == 'code' || low.contains('number')) {
+          codeCol = c;
+        } else if (cell.contains('اسم') || cell.contains('الطالب') || low.contains('name')) {
+          nameCol = c;
+        } else if (cell.contains('الصف') || cell.contains('الشعبة') || cell.contains('الفصل') || low.contains('class') || low.contains('grade') || low.contains('section')) {
+          classCol = c;
+        } else if (cell.contains('جوال') || cell.contains('هاتف') || cell.contains('ولي') || low.contains('phone') || low.contains('mobile') || low.contains('guardian')) {
+          phoneCol = c;
+        }
+      }
+      if (codeCol == nameCol && headerJoined.isNotEmpty) {
+        codeCol = 0;
+        nameCol = 1;
+      }
+    }
+
+    String cleanCell(List<String> cols, int idx, {bool stripDecimalZero = false}) {
+      if (idx < 0 || idx >= cols.length) return '';
+      var v = cols[idx].trim();
+      if (stripDecimalZero && RegExp(r'^\d+\.0+$').hasMatch(v)) {
+        v = v.substring(0, v.indexOf('.'));
+      }
+      return v;
+    }
+
     final result = <ImportedStudentRow>[];
-    for (var i = 0; i < tableRows.length; i++) {
+    for (var i = startRow; i < tableRows.length; i++) {
       final cols = tableRows[i];
       if (cols.length < 2) continue;
-      final code = cols[0].trim();
-      final name = cols[1].trim();
-      if (i == 0 &&
-          (code.contains('الرقم') ||
-              code.toLowerCase().contains('id') ||
-              code.toLowerCase().contains('code') ||
-              code.toLowerCase().contains('academic'))) {
-        continue;
-      }
+      final code = cleanCell(cols, codeCol, stripDecimalZero: true);
+      final name = cleanCell(cols, nameCol);
       if (code.isEmpty || name.isEmpty) continue;
+      if (code.contains('\uFFFD') || name.contains('\uFFFD')) continue;
+      final cls = cleanCell(cols, classCol);
+      final phone = cleanCell(cols, phoneCol, stripDecimalZero: true);
       result.add(
         ImportedStudentRow(
           academicNumber: code,
           fullName: name,
-          classSection: cols.length > 2 && cols[2].trim().isNotEmpty ? cols[2].trim() : null,
-          guardianPhone: cols.length > 3 && cols[3].trim().isNotEmpty ? cols[3].trim() : null,
+          classSection: cls.isNotEmpty ? cls : null,
+          guardianPhone: phone.isNotEmpty ? phone : null,
         ),
       );
     }
@@ -314,9 +410,101 @@ final class OfflineXlsxGradebookExporter {
   static bool _isZipArchive(Uint8List bytes) =>
       bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
 
+  static bool _isLegacyOle2Xls(Uint8List bytes) =>
+      bytes.length >= 4 && bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0;
+
+  static bool _isPdfDocument(Uint8List bytes) =>
+      bytes.length >= 4 && bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46;
+
+  /// Official Microsoft Windows-1256 (Arabic ANSI) codepage mapping for bytes `0x80..0xFF`.
+  static const List<int> _cp1256Upper = <int>[
+    0x20AC, 0x067E, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0679, 0x2039, 0x0152, 0x0686, 0x0698, 0x0688,
+    0x06AF, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x06A9, 0x2122, 0x0691, 0x203A, 0x0153, 0x200C, 0x200D, 0x06BA,
+    0x00A0, 0x060C, 0x00A2, 0x00A3, 0x00A4, 0x00A5, 0x00A6, 0x00A7,
+    0x00A8, 0x00A9, 0x06BE, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF,
+    0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
+    0x00B8, 0x00B9, 0x061B, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x061F,
+    0x06C1, 0x0621, 0x0622, 0x0623, 0x0624, 0x0625, 0x0626, 0x0627,
+    0x0628, 0x0629, 0x062A, 0x062B, 0x062C, 0x062D, 0x062E, 0x062F,
+    0x0630, 0x0631, 0x0632, 0x0633, 0x0634, 0x0635, 0x0636, 0x00D7,
+    0x0637, 0x0638, 0x0639, 0x063A, 0x0640, 0x0641, 0x0642, 0x0643,
+    0x00E0, 0x0644, 0x00E2, 0x0645, 0x0646, 0x0647, 0x0648, 0x00E7,
+    0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x0649, 0x064A, 0x00EE, 0x00EF,
+    0x064B, 0x064C, 0x064D, 0x064E, 0x00F4, 0x064F, 0x0650, 0x00F7,
+    0x0651, 0x00F9, 0x0652, 0x00FB, 0x00FC, 0x200E, 0x200F, 0x06D2,
+  ];
+
+  /// Decodes Arabic/English CSV or TXT bytes reliably across UTF-8 (with/without BOM),
+  /// UTF-16LE/UTF-16BE (Excel Unicode Text), and Windows-1256 (Excel Arabic CSV on Windows).
+  /// Rejects legacy binary `.xls` and non-text files cleanly instead of producing garbled text.
+  static String decodeArabicTextBytes(Uint8List bytes) {
+    if (bytes.isEmpty) return '';
+    if (_isLegacyOle2Xls(bytes)) {
+      throw const FormatException(
+        'ملف Excel القديم (.xls) غير مدعوم مباشرة — افتحه في Excel واحفظه بصيغة Excel حديث (.xlsx) أو CSV UTF-8.',
+      );
+    }
+    if (_isPdfDocument(bytes)) {
+      throw const FormatException(
+        'لا يمكن استيراد ملفات PDF ككشف بيانات — استخدم ملف Excel (.xlsx) أو CSV.',
+      );
+    }
+
+    // 1. UTF-8 with BOM
+    if (bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+      return utf8.decode(bytes.sublist(3), allowMalformed: false);
+    }
+
+    // 2. UTF-16LE BOM (Microsoft Excel "Unicode Text")
+    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      final units = <int>[];
+      for (var i = 2; i + 1 < bytes.length; i += 2) {
+        units.add(bytes[i] | (bytes[i + 1] << 8));
+      }
+      return String.fromCharCodes(units);
+    }
+
+    // 3. UTF-16BE BOM
+    if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      final units = <int>[];
+      for (var i = 2; i + 1 < bytes.length; i += 2) {
+        units.add((bytes[i] << 8) | bytes[i + 1]);
+      }
+      return String.fromCharCodes(units);
+    }
+
+    // 4. Reject unknown binary files (null bytes without UTF-16 BOM)
+    var nullCount = 0;
+    final sampleLen = bytes.length < 512 ? bytes.length : 512;
+    for (var i = 0; i < sampleLen; i++) {
+      if (bytes[i] == 0) nullCount++;
+    }
+    if (nullCount > 4) {
+      throw const FormatException(
+        'صيغة الملف غير مدعومة أو الملف تالف — يرجى استخدام ملف Excel (.xlsx) أو CSV نصي.',
+      );
+    }
+
+    // 5. Try strict UTF-8 first
+    try {
+      var decoded = utf8.decode(bytes, allowMalformed: false);
+      if (decoded.startsWith('\uFEFF')) decoded = decoded.substring(1);
+      return decoded;
+    } on FormatException {
+      // 6. Fallback to exact Windows-1256 (Arabic ANSI saved by Excel on Windows!)
+      final units = List<int>.filled(bytes.length, 0);
+      for (var i = 0; i < bytes.length; i++) {
+        final b = bytes[i];
+        units[i] = b < 0x80 ? b : _cp1256Upper[b - 0x80];
+      }
+      return String.fromCharCodes(units);
+    }
+  }
+
   static List<List<String>> _parseCsvTableRows(Uint8List bytes) {
-    var content = utf8.decode(bytes, allowMalformed: true);
-    if (content.startsWith('\uFEFF')) content = content.substring(1);
+    final content = decodeArabicTextBytes(bytes);
     final lines = const LineSplitter()
         .convert(content)
         .map((l) => l.trim())
@@ -331,31 +519,39 @@ final class OfflineXlsxGradebookExporter {
   }
 
   /// Pure-Dart OOXML `.xlsx` worksheet reader (supports STORE & DEFLATE ZIP entries,
-  /// `sharedStrings.xml`, `inlineStr`, and numeric cells — zero external packages!).
+  /// `sharedStrings.xml`, `inlineStr`, numeric cells, and XML character entities).
   static List<List<String>> parseXlsxTableRows(Uint8List bytes) {
     final entries = _readZipEntries(bytes);
+    if (entries.isEmpty) return const <List<String>>[];
+    final lowerEntries = <String, Uint8List>{
+      for (final e in entries.entries) e.key.toLowerCase(): e.value,
+    };
+
     final sharedStrings = <String>[];
-    final sstBytes = entries['xl/sharedStrings.xml'];
+    final sstBytes = lowerEntries['xl/sharedstrings.xml'];
     if (sstBytes != null) {
       final sstXml = utf8.decode(sstBytes, allowMalformed: true);
       final siRx = RegExp(r'<si\b[^>]*>([\s\S]*?)</si>');
+      final rPhRx = RegExp(r'<rPh\b[^>]*>[\s\S]*?</rPh>');
       final tRx = RegExp(r'<t\b[^>]*>([\s\S]*?)</t>');
       for (final si in siRx.allMatches(sstXml)) {
+        final cleanedSi = (si.group(1) ?? '').replaceAll(rPhRx, '');
         final buf = StringBuffer();
-        for (final t in tRx.allMatches(si.group(1) ?? '')) {
+        for (final t in tRx.allMatches(cleanedSi)) {
           buf.write(_xmlUnescape(t.group(1) ?? ''));
         }
         sharedStrings.add(buf.toString());
       }
     }
 
-    Uint8List? sheetBytes = entries['xl/worksheets/sheet1.xml'];
+    Uint8List? sheetBytes = lowerEntries['xl/worksheets/sheet1.xml'];
     if (sheetBytes == null) {
-      for (final e in entries.entries) {
-        if (e.key.startsWith('xl/worksheets/sheet') && e.key.endsWith('.xml')) {
-          sheetBytes = e.value;
-          break;
-        }
+      final sheetKeys = lowerEntries.keys
+          .where((k) => k.startsWith('xl/worksheets/sheet') && k.endsWith('.xml'))
+          .toList()
+        ..sort();
+      if (sheetKeys.isNotEmpty) {
+        sheetBytes = lowerEntries[sheetKeys.first];
       }
     }
     if (sheetBytes == null) return const <List<String>>[];
@@ -413,12 +609,23 @@ final class OfflineXlsxGradebookExporter {
     return result - 1;
   }
 
-  static String _xmlUnescape(String s) => s
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&apos;', "'")
-      .replaceAll('&amp;', '&');
+  static String _xmlUnescape(String s) {
+    if (!s.contains('&')) return s;
+    var out = s.replaceAllMapped(RegExp(r'&#x([0-9A-Fa-f]+);'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 16);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1)!);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    return out
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&amp;', '&');
+  }
 
   /// Pure-Dart ZIP reader using Central Directory (handles Excel data-descriptor entries cleanly!).
   static Map<String, Uint8List> _readZipEntries(Uint8List bytes) {
@@ -468,47 +675,9 @@ final class OfflineXlsxGradebookExporter {
     return entries;
   }
 
-  /// Parses a UTF-8 CSV roster file (with or without BOM, comma or semicolon delimited).
+  /// Parses a CSV/TSV roster file (UTF-8, UTF-16LE/BE, or Windows-1256 Arabic ANSI; comma, semicolon, or tab delimited).
   static List<ImportedStudentRow> parseStudentsCsv(Uint8List bytes) {
-    var content = utf8.decode(bytes, allowMalformed: true);
-    if (content.startsWith('\uFEFF')) {
-      content = content.substring(1);
-    }
-
-    final lines = const LineSplitter()
-        .convert(content)
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    if (lines.isEmpty) return const [];
-
-    final delimiter = lines.first.contains(';') && !lines.first.contains(',') ? ';' : ',';
-    final result = <ImportedStudentRow>[];
-
-    for (var i = 0; i < lines.length; i++) {
-      final cols = _splitCsvLine(lines[i], delimiter);
-      if (cols.length < 2) continue;
-      final code = cols[0].trim();
-      final name = cols[1].trim();
-      // Skip header line automatically
-      if (i == 0 &&
-          (code.contains('الرقم') ||
-              code.toLowerCase().contains('id') ||
-              code.toLowerCase().contains('code') ||
-              code.toLowerCase().contains('academic'))) {
-        continue;
-      }
-      if (code.isEmpty || name.isEmpty) continue;
-      result.add(
-        ImportedStudentRow(
-          academicNumber: code,
-          fullName: name,
-          classSection: cols.length > 2 && cols[2].trim().isNotEmpty ? cols[2].trim() : null,
-          guardianPhone: cols.length > 3 && cols[3].trim().isNotEmpty ? cols[3].trim() : null,
-        ),
-      );
-    }
-    return result;
+    return _parseStudentTableRows(_parseCsvTableRows(bytes));
   }
 
   static List<String> _splitCsvLine(String line, String delimiter) {

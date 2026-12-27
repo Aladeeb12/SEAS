@@ -9,6 +9,7 @@ import 'package:printing/printing.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../auth/domain/entities/user_account_entity.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
@@ -42,6 +43,8 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
   late final TabController _tabCtrl;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
+  String _assignTeacherFilter = 'ALL';
+  String _assignSubjectFilter = 'ALL';
   bool _importing = false;
 
   @override
@@ -57,12 +60,17 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     super.dispose();
   }
 
-  Future<void> _openCreateOrEditTeacherDialog({TeacherProfileEntity? existing}) async {
+  Future<void> _openCreateOrEditTeacherDialog({
+    TeacherProfileEntity? existing,
+    required List<SubjectEntity> subjects,
+    required List<AcademicUnitEntity> assignableUnits,
+    required List<AcademicYearEntity> years,
+  }) async {
     final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
     final nameCtrl = TextEditingController(text: existing?.fullName ?? '');
     final empCtrl = TextEditingController(text: existing?.employeeCode ?? '');
-    final specCtrl = TextEditingController(text: existing?.specialization ?? '');
+    final customSpecCtrl = TextEditingController(text: existing?.specialization ?? '');
     final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
     final emailCtrl = TextEditingController(text: existing?.email ?? '');
     final pinCtrl = TextEditingController();
@@ -70,6 +78,27 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     var autoCreateAccount = existing == null;
     ProvisionedTeacherResult? provisioned;
     String? err;
+
+    // Build deduplicated subject names for the Specialization Dropdown!
+    final uniqueSubjectNames = <String>{for (final sb in subjects) sb.name.trim()}
+        .where((n) => n.isNotEmpty)
+        .toList();
+    const otherValue = '__OTHER__';
+    String? selectedSpec;
+    if (existing?.specialization != null && existing!.specialization!.trim().isNotEmpty) {
+      final exSpec = existing.specialization!.trim();
+      selectedSpec = uniqueSubjectNames.contains(exSpec) ? exSpec : otherValue;
+    } else if (uniqueSubjectNames.isNotEmpty) {
+      selectedSpec = uniqueSubjectNames.first;
+    } else {
+      selectedSpec = otherValue;
+    }
+
+    // Optional quick class/section assignment on new teacher creation
+    final selectedQuickUnitIds = <String>{};
+    final activeYear = years.isEmpty
+        ? null
+        : years.firstWhere((y) => y.isCurrent, orElse: () => years.first);
 
     await showDialog<void>(
       context: context,
@@ -81,10 +110,11 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                 : s.t('تعديل ملف المعلم', 'Edit Teacher Profile'),
           ),
           content: SizedBox(
-            width: 480,
+            width: 500,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextField(
                     controller: nameCtrl,
@@ -93,25 +123,100 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   const SizedBox(height: 10),
                   TextField(
                     controller: empCtrl,
-                    decoration: InputDecoration(labelText: s.t('الرقم الوظيفي', 'Employee Number')),
+                    decoration: InputDecoration(labelText: s.t('الرقم الوظيفي (اختياري)', 'Employee Number')),
                   ),
                   const SizedBox(height: 10),
-                  TextField(
-                    controller: specCtrl,
-                    decoration: InputDecoration(labelText: s.t('التخصص الدراسي', 'Specialization')),
-                  ),
+                  if (uniqueSubjectNames.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      value: selectedSpec,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: s.t('التخصص الدراسي (اختر من مواد المدرسة)', 'Specialization (School Subjects)'),
+                      ),
+                      items: [
+                        for (final subName in uniqueSubjectNames)
+                          DropdownMenuItem<String>(value: subName, child: Text(subName)),
+                        DropdownMenuItem<String>(
+                          value: otherValue,
+                          child: Text(s.t('تخصص آخر (كتابة يدوية)...', 'Other (Custom)...')),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setDlg(() {
+                            selectedSpec = v;
+                            if (v != otherValue) customSpecCtrl.text = v;
+                          });
+                        }
+                      },
+                    ),
+                    if (selectedSpec == otherValue) ...[
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: customSpecCtrl,
+                        decoration: InputDecoration(labelText: s.t('اكتب التخصص الدراسي', 'Custom Specialization')),
+                      ),
+                    ],
+                  ] else ...[
+                    TextField(
+                      controller: customSpecCtrl,
+                      decoration: InputDecoration(
+                        labelText: s.t('التخصص الدراسي (أضف مواد في الهيكل لتظهر هنا تلقائياً)', 'Specialization'),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
-                  TextField(
-                    controller: phoneCtrl,
-                    keyboardType: TextInputType.phone,
-                    decoration: InputDecoration(labelText: s.t('رقم الهاتف', 'Phone Number')),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: phoneCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration: InputDecoration(labelText: s.t('رقم الهاتف', 'Phone')),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: emailCtrl,
+                          keyboardType: TextInputType.emailAddress,
+                          decoration: InputDecoration(labelText: s.t('البريد الإلكتروني', 'Email')),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: emailCtrl,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: InputDecoration(labelText: s.t('البريد الإلكتروني (يُستخدم للدخول تلقائياً)', 'Email (used for auto-login)')),
-                  ),
+                  if (existing == null &&
+                      selectedSpec != null &&
+                      selectedSpec != otherValue &&
+                      assignableUnits.isNotEmpty &&
+                      activeYear != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      s.t('تكليف فوري بالصفوف والشعب لمادة «$selectedSpec» (اختياري):',
+                          'Quick Assign Classes for "$selectedSpec" (optional):'),
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final u in assignableUnits.take(18))
+                          FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(u.name, style: const TextStyle(fontSize: 11.5)),
+                            selected: selectedQuickUnitIds.contains(u.id),
+                            onSelected: (checked) => setDlg(() {
+                              if (checked) {
+                                selectedQuickUnitIds.add(u.id);
+                              } else {
+                                selectedQuickUnitIds.remove(u.id);
+                              }
+                            }),
+                          ),
+                      ],
+                    ),
+                  ],
                   if (existing == null) ...[
                     const SizedBox(height: 8),
                     SwitchListTile(
@@ -169,6 +274,9 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   setDlg(() => err = s.t('يرجى إدخال الاسم الكامل للمعلم.', 'Enter teacher full name.'));
                   return;
                 }
+                final resolvedSpec = (selectedSpec != null && selectedSpec != otherValue)
+                    ? selectedSpec!
+                    : customSpecCtrl.text.trim();
                 try {
                   final repo = ref.read(stage2IntegrationRepositoryProvider);
                   if (existing == null) {
@@ -176,20 +284,36 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                       institutionId: widget.institutionId,
                       fullName: nameCtrl.text.trim(),
                       employeeCode: empCtrl.text.trim().isEmpty ? null : empCtrl.text.trim(),
-                      specialization: specCtrl.text.trim().isEmpty ? null : specCtrl.text.trim(),
+                      specialization: resolvedSpec.isEmpty ? null : resolvedSpec,
                       phone: phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
                       email: emailCtrl.text.trim().isEmpty ? null : emailCtrl.text.trim(),
                       autoCreateAccount: autoCreateAccount,
                       initialPin: pinCtrl.text.trim().isEmpty ? null : pinCtrl.text.trim(),
                       actorUserId: widget.currentUserId,
                     );
+                    if (selectedQuickUnitIds.isNotEmpty && activeYear != null && provisioned != null) {
+                      final matchedSub = subjects.where((sb) => sb.name.trim() == resolvedSpec).toList();
+                      if (matchedSub.isNotEmpty) {
+                        final teacherKey = provisioned!.profile.userId ?? provisioned!.profile.id;
+                        final instRepo = ref.read(institutionalRepositoryProvider);
+                        for (final unitId in selectedQuickUnitIds) {
+                          await instRepo.upsertTeacherAssignment(
+                            institutionId: widget.institutionId,
+                            teacherId: teacherKey,
+                            subjectId: matchedSub.first.id,
+                            academicUnitId: unitId,
+                            academicYearId: activeYear.id,
+                          );
+                        }
+                      }
+                    }
                   } else {
                     await repo.updateTeacherProfile(
                       institutionId: widget.institutionId,
                       teacherProfileId: existing.id,
                       fullName: nameCtrl.text.trim(),
                       employeeCode: empCtrl.text.trim().isEmpty ? null : empCtrl.text.trim(),
-                      specialization: specCtrl.text.trim().isEmpty ? null : specCtrl.text.trim(),
+                      specialization: resolvedSpec.isEmpty ? null : resolvedSpec,
                       phone: phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
                       email: emailCtrl.text.trim().isEmpty ? null : emailCtrl.text.trim(),
                       employmentStatus: status,
@@ -197,7 +321,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   }
                   if (ctx.mounted) Navigator.of(ctx).pop();
                 } catch (e) {
-                  setDlg(() => err = e.toString().replaceFirst('Bad state: ', ''));
+                  setDlg(() => err = UserFriendlyErrors.formatFor(e, s));
                 }
               },
               child: Text(s.save),
@@ -209,7 +333,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
 
     nameCtrl.dispose();
     empCtrl.dispose();
-    specCtrl.dispose();
+    customSpecCtrl.dispose();
     phoneCtrl.dispose();
     emailCtrl.dispose();
     pinCtrl.dispose();
@@ -232,7 +356,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${s.t("تعذر تصدير القالب", "Template export failed")}: $e')),
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
         );
       }
     }
@@ -309,7 +433,9 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
+        );
       }
     } finally {
       if (mounted) setState(() => _importing = false);
@@ -535,6 +661,9 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                             final unitMap = <String, AcademicUnitEntity>{for (final u in units) u.id: u};
                             final yearMap = <String, AcademicYearEntity>{for (final y in years) y.id: y};
 
+                            final assignableUnits =
+                                units.where((u) => u.unitLevel != 'stage').toList();
+
                             final filteredProfiles = profiles.where((p) {
                               if (_query.isEmpty) return true;
                               final q = _query.toLowerCase();
@@ -542,6 +671,21 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                   (p.employeeCode ?? '').toLowerCase().contains(q) ||
                                   (p.specialization ?? '').toLowerCase().contains(q) ||
                                   (p.phone ?? '').toLowerCase().contains(q);
+                            }).toList();
+
+                            final filteredAssignments = assignments.where((a) {
+                              if (_assignTeacherFilter != 'ALL') {
+                                final matchedProfile = profileById[a.teacherId];
+                                if (a.teacherId != _assignTeacherFilter &&
+                                    matchedProfile?.id != _assignTeacherFilter &&
+                                    matchedProfile?.userId != _assignTeacherFilter) {
+                                  return false;
+                                }
+                              }
+                              if (_assignSubjectFilter != 'ALL' && a.subjectId != _assignSubjectFilter) {
+                                return false;
+                              }
+                              return true;
                             }).toList();
 
                             return Column(
@@ -600,7 +744,13 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                     label: Text(s.t('استيراد Excel/CSV', 'Import Excel/CSV')),
                                                   ),
                                                   FilledButton.icon(
-                                                    onPressed: () => unawaited(_openCreateOrEditTeacherDialog()),
+                                                    onPressed: () => unawaited(
+                                                      _openCreateOrEditTeacherDialog(
+                                                        subjects: subjects,
+                                                        assignableUnits: assignableUnits,
+                                                        years: years,
+                                                      ),
+                                                    ),
                                                     icon: const Icon(Icons.person_add_alt_1),
                                                     label: Text(s.t('إضافة معلم جديد', 'Add Teacher')),
                                                   ),
@@ -655,7 +805,14 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                       IconButton(
                                                         tooltip: s.t('تعديل', 'Edit'),
                                                         icon: const Icon(Icons.edit_outlined),
-                                                        onPressed: () => unawaited(_openCreateOrEditTeacherDialog(existing: p)),
+                                                        onPressed: () => unawaited(
+                                                          _openCreateOrEditTeacherDialog(
+                                                            existing: p,
+                                                            subjects: subjects,
+                                                            assignableUnits: assignableUnits,
+                                                            years: years,
+                                                          ),
+                                                        ),
                                                       ),
                                                       IconButton(
                                                         tooltip: s.t('ملف المعلم 360', 'Teacher 360'),
@@ -678,40 +835,91 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                         ],
                                       ),
 
-                                      // Tab 2: Multi-Subject / Multi-Class Assignments
+                                      // Tab 2: Multi-Subject / Multi-Class Assignments (Filterable!)
                                       ListView(
                                         padding: const EdgeInsets.all(16),
                                         children: [
-                                          Align(
-                                            alignment: AlignmentDirectional.centerEnd,
-                                            child: FilledButton.icon(
-                                              onPressed: () => unawaited(
-                                                _openAssignDialog(
-                                                  teachers: profiles,
-                                                  subjects: subjects,
-                                                  classes: units,
-                                                  years: years,
-                                                ),
+                                          Wrap(
+                                            spacing: 10,
+                                            runSpacing: 8,
+                                            alignment: WrapAlignment.spaceBetween,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              Wrap(
+                                                spacing: 8,
+                                                runSpacing: 8,
+                                                children: [
+                                                  SizedBox(
+                                                    width: 220,
+                                                    child: DropdownButtonFormField<String>(
+                                                      value: _assignTeacherFilter == 'ALL' ||
+                                                              profiles.any((p) => p.id == _assignTeacherFilter)
+                                                          ? _assignTeacherFilter
+                                                          : 'ALL',
+                                                      isDense: true,
+                                                      isExpanded: true,
+                                                      decoration: InputDecoration(labelText: s.t('تصفية حسب المعلم', 'Filter Teacher')),
+                                                      items: [
+                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المعلمين', 'All Teachers'))),
+                                                        for (final p in profiles)
+                                                          DropdownMenuItem<String>(value: p.id, child: Text(p.fullName)),
+                                                      ],
+                                                      onChanged: (v) {
+                                                        if (v != null) setState(() => _assignTeacherFilter = v);
+                                                      },
+                                                    ),
+                                                  ),
+                                                  SizedBox(
+                                                    width: 210,
+                                                    child: DropdownButtonFormField<String>(
+                                                      value: _assignSubjectFilter == 'ALL' ||
+                                                              subjects.any((sb) => sb.id == _assignSubjectFilter)
+                                                          ? _assignSubjectFilter
+                                                          : 'ALL',
+                                                      isDense: true,
+                                                      isExpanded: true,
+                                                      decoration: InputDecoration(labelText: s.t('تصفية حسب المادة', 'Filter Subject')),
+                                                      items: [
+                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المواد', 'All Subjects'))),
+                                                        for (final sb in subjects)
+                                                          DropdownMenuItem<String>(value: sb.id, child: Text(sb.name)),
+                                                      ],
+                                                      onChanged: (v) {
+                                                        if (v != null) setState(() => _assignSubjectFilter = v);
+                                                      },
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
-                                              icon: const Icon(Icons.assignment_ind_outlined),
-                                              label: Text(s.t('إضافة تكليف تدريسي', 'Add Teaching Assignment')),
-                                            ),
+                                              FilledButton.icon(
+                                                onPressed: () => unawaited(
+                                                  _openAssignDialog(
+                                                    teachers: profiles,
+                                                    subjects: subjects,
+                                                    classes: assignableUnits,
+                                                    years: years,
+                                                  ),
+                                                ),
+                                                icon: const Icon(Icons.assignment_ind_outlined),
+                                                label: Text(s.t('إضافة تكليف تدريسي', 'Add Teaching Assignment')),
+                                              ),
+                                            ],
                                           ),
                                           const SizedBox(height: 12),
-                                          if (assignments.isEmpty)
+                                          if (filteredAssignments.isEmpty)
                                             Card(
                                               child: Padding(
                                                 padding: const EdgeInsets.all(24),
                                                 child: Center(
                                                   child: Text(s.t(
-                                                    'لا توجد تكليفات تدريسية بعد. أضف المعلمين ثم اربطهم بالمواد والصفوف والشعب.',
-                                                    'No teaching assignments yet.',
+                                                    'لا توجد تكليفات تدريسية مطابقة حالياً.',
+                                                    'No matching teaching assignments found.',
                                                   )),
                                                 ),
                                               ),
                                             )
                                           else
-                                            for (final a in assignments)
+                                            for (final a in filteredAssignments)
                                               Card(
                                                 margin: const EdgeInsets.only(bottom: 8),
                                                 child: ListTile(

@@ -29,7 +29,6 @@ import '../../../pilot_ops/presentation/screens/timetable_screen.dart';
 import '../../../pilot_ops/presentation/screens/tuition_fees_and_policy_screen.dart';
 import '../../../pilot_ops/presentation/screens/whatsapp_settings_screen.dart';
 import '../../../portal/presentation/screens/student_guardian_portal_screen.dart';
-import '../../../question_bank/presentation/screens/question_bank_screen.dart';
 import '../../../reports/presentation/screens/reports_screen.dart';
 import 'dashboard_and_sync_tab.dart';
 
@@ -104,6 +103,23 @@ class SeasAppShell extends ConsumerStatefulWidget {
 
 class _SeasAppShellState extends ConsumerState<SeasAppShell> {
   String _activeTabKey = 'dashboard';
+  int _examsInitialTab = 0;
+
+  void _navigateToKey(String key) {
+    if (key == 'qbank') {
+      setState(() {
+        _examsInitialTab = 1;
+        _activeTabKey = 'exams';
+      });
+    } else if (key == 'exams') {
+      setState(() {
+        _examsInitialTab = 0;
+        _activeTabKey = 'exams';
+      });
+    } else {
+      setState(() => _activeTabKey = key);
+    }
+  }
 
   Future<void> _handleSyncBadgeTap(AuthSession session) async {
     final s = SeasStrings.of(context);
@@ -152,7 +168,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
             builder: () => DashboardAndSyncTab(
               session: session,
               institution: inst,
-              onNavigateKey: (key) => setState(() => _activeTabKey = key),
+              onNavigateKey: _navigateToKey,
             ),
           ),
           if (p.manageAcademicStructure || p.manageInstitution)
@@ -260,26 +276,11 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 canViewSensitiveNotes: p.viewSensitiveNotes,
               ),
             ),
-          if (p.manageQuestionBank)
-            _NavItem(
-              keyId: 'qbank',
-              groupId: 'exams',
-              label: s.navQuestionBank,
-              icon: Icons.quiz_outlined,
-              selectedIcon: Icons.quiz,
-              builder: () => QuestionBankScreen(
-                institutionId: session.institutionId,
-                userId: session.userId,
-                canViewAllTeachers: p.manageInstitution ||
-                    session.hasRole('exam_manager') ||
-                    session.hasRole('academic_manager'),
-              ),
-            ),
-          if (p.manageExams)
+          if (p.manageExams || p.manageQuestionBank)
             _NavItem(
               keyId: 'exams',
               groupId: 'exams',
-              label: s.navExams,
+              label: s.t('الاختبارات وبنك الأسئلة', 'Exams & Question Bank'),
               icon: Icons.assignment_outlined,
               selectedIcon: Icons.assignment,
               builder: () => ExamsScreen(
@@ -288,6 +289,11 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionLogoBytes: logoBytes,
                 userId: session.userId,
                 canManageAllExams: p.manageInstitution || session.hasRole('exam_manager'),
+                includeQuestionBankTab: p.manageQuestionBank,
+                canViewAllQuestionBanks: p.manageInstitution ||
+                    session.hasRole('exam_manager') ||
+                    session.hasRole('academic_manager'),
+                initialTabIndex: p.manageExams ? _examsInitialTab : 1,
               ),
             ),
           if (p.omrScan || p.omrReview || p.essayGrade || p.resultsApprove || p.resultsPublish)

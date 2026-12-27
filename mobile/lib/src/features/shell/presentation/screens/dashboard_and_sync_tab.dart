@@ -133,15 +133,22 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         ),
         const SizedBox(height: 16),
 
-        // Live KPI Cards
+        // Live KPI Cards (Strictly scoped for Teachers!)
         StreamBuilder<List<StudentEntity>>(
           stream: studentRepo.watchStudents(widget.session.institutionId, includeArchived: false),
           builder: (context, studentsSnap) {
+            final canSeeAllBanks = p.manageInstitution ||
+                widget.session.hasRole('exam_manager') ||
+                widget.session.hasRole('academic_manager');
+            final canSeeAllExams = p.manageInstitution || widget.session.hasRole('exam_manager');
             return StreamBuilder<List<SubjectEntity>>(
               stream: instRepo.watchSubjects(widget.session.institutionId),
               builder: (context, subjSnap) {
                 return StreamBuilder<List<QuestionItemEntity>>(
-                  stream: qBankRepo.watchQuestions(widget.session.institutionId),
+                  stream: qBankRepo.watchQuestions(
+                    widget.session.institutionId,
+                    createdByIds: canSeeAllBanks ? null : <String>{widget.session.userId},
+                  ),
                   builder: (context, qSnap) {
                     return StreamBuilder<List<ExamEntity>>(
                       stream: examRepo.watchExams(widget.session.institutionId),
@@ -149,50 +156,129 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
                         final studentCount = studentsSnap.data?.length ?? 0;
                         final subjectCount = subjSnap.data?.length ?? 0;
                         final qCount = qSnap.data?.length ?? 0;
-                        final examCount = examsSnap.data?.length ?? 0;
+                        final rawExams = examsSnap.data ?? const <ExamEntity>[];
+                        final examCount = canSeeAllExams
+                            ? rawExams.length
+                            : rawExams.where((e) => e.createdBy == widget.session.userId).length;
+                        final showOnboarding = p.manageInstitution && (subjectCount == 0 || studentCount == 0);
 
-                        return Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _kpiCard(
-                              title: s.t('الطلاب النشطون', 'Active Students'),
-                              value: '$studentCount',
-                              icon: Icons.school_outlined,
-                              color: tokens.primaryNavy,
-                              onTap: p.manageStudents ? () => widget.onNavigateKey('students') : null,
+                            Wrap(
+                              spacing: 12,
+                              runSpacing: 12,
+                              children: [
+                                if (p.manageStudents || p.manageInstitution)
+                                  _kpiCard(
+                                    title: s.t('الطلاب النشطون', 'Active Students'),
+                                    value: '$studentCount',
+                                    icon: Icons.school_outlined,
+                                    color: tokens.primaryNavy,
+                                    onTap: p.manageStudents ? () => widget.onNavigateKey('students') : null,
+                                  ),
+                                if (p.manageAcademicStructure || p.manageInstitution)
+                                  _kpiCard(
+                                    title: s.t('المواد الدراسية', 'Subjects'),
+                                    value: '$subjectCount',
+                                    icon: Icons.menu_book_outlined,
+                                    color: tokens.secondaryBlue,
+                                    onTap: p.manageAcademicStructure
+                                        ? () => widget.onNavigateKey('structure')
+                                        : null,
+                                  ),
+                                if (p.manageQuestionBank)
+                                  _kpiCard(
+                                    title: canSeeAllBanks
+                                        ? s.t('أسئلة البنك', 'Bank Questions')
+                                        : s.t('أسئلة بنكي', 'My Bank Questions'),
+                                    value: '$qCount',
+                                    icon: Icons.quiz_outlined,
+                                    color: tokens.tealAccent,
+                                    onTap: () => widget.onNavigateKey('qbank'),
+                                  ),
+                                if (p.manageExams)
+                                  _kpiCard(
+                                    title: canSeeAllExams
+                                        ? s.t('الاختبارات', 'Examinations')
+                                        : s.t('اختباراتي', 'My Exams'),
+                                    value: '$examCount',
+                                    icon: Icons.assignment_outlined,
+                                    color: tokens.goldAccent,
+                                    onTap: () => widget.onNavigateKey('exams'),
+                                  ),
+                                _kpiCard(
+                                  title: s.t('عمليات بانتظار المزامنة', 'Pending Sync'),
+                                  value: '$pendingCount',
+                                  icon: Icons.sync_problem_outlined,
+                                  color: pendingCount > 0 ? tokens.warning : tokens.success,
+                                  onTap: widget.session.hasCloudToken ? () => unawaited(_runSync()) : null,
+                                ),
+                              ],
                             ),
-                            _kpiCard(
-                              title: s.t('المواد الدراسية', 'Subjects'),
-                              value: '$subjectCount',
-                              icon: Icons.menu_book_outlined,
-                              color: tokens.secondaryBlue,
-                              onTap: p.manageAcademicStructure
-                                  ? () => widget.onNavigateKey('structure')
-                                  : null,
-                            ),
-                            _kpiCard(
-                              title: s.t('أسئلة البنك', 'Bank Questions'),
-                              value: '$qCount',
-                              icon: Icons.quiz_outlined,
-                              color: tokens.tealAccent,
-                              onTap:
-                                  p.manageQuestionBank ? () => widget.onNavigateKey('qbank') : null,
-                            ),
-                            _kpiCard(
-                              title: s.t('الاختبارات', 'Examinations'),
-                              value: '$examCount',
-                              icon: Icons.assignment_outlined,
-                              color: tokens.goldAccent,
-                              onTap: p.manageExams ? () => widget.onNavigateKey('exams') : null,
-                            ),
-                            _kpiCard(
-                              title: s.t('عمليات بانتظار المزامنة', 'Pending Sync'),
-                              value: '$pendingCount',
-                              icon: Icons.sync_problem_outlined,
-                              color: pendingCount > 0 ? tokens.warning : tokens.success,
-                              onTap: widget.session.hasCloudToken ? () => unawaited(_runSync()) : null,
-                            ),
+                            if (showOnboarding) ...[
+                              const SizedBox(height: 14),
+                              Card(
+                                color: tokens.subtleSurface,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(Icons.rocket_launch_outlined, color: tokens.primaryNavy, size: 20),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            s.t('دليل تهيئة المدرسة السريع (4 خطوات مترابطة)', 'Quick School Setup Checklist'),
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          ActionChip(
+                                            avatar: Icon(
+                                              subjectCount > 0 ? Icons.check_circle : Icons.looks_one_outlined,
+                                              size: 16,
+                                              color: subjectCount > 0 ? tokens.success : tokens.primaryNavy,
+                                            ),
+                                            label: Text(s.t('1. تهيئة المراحل والصفوف والمواد', '1. Setup Structure & Subjects')),
+                                            onPressed: () => widget.onNavigateKey('structure'),
+                                          ),
+                                          ActionChip(
+                                            avatar: const Icon(Icons.looks_two_outlined, size: 16),
+                                            label: Text(s.t('2. إضافة المعلمين وتكليفهم', '2. Add & Assign Teachers')),
+                                            onPressed: () => widget.onNavigateKey('teachers'),
+                                          ),
+                                          ActionChip(
+                                            avatar: Icon(
+                                              studentCount > 0 ? Icons.check_circle : Icons.looks_3_outlined,
+                                              size: 16,
+                                              color: studentCount > 0 ? tokens.success : tokens.primaryNavy,
+                                            ),
+                                            label: Text(s.t('3. إضافة أو استيراد الطلاب', '3. Add / Import Students')),
+                                            onPressed: () => widget.onNavigateKey('students'),
+                                          ),
+                                          ActionChip(
+                                            avatar: Icon(
+                                              examCount > 0 ? Icons.check_circle : Icons.looks_4_outlined,
+                                              size: 16,
+                                              color: examCount > 0 ? tokens.success : tokens.primaryNavy,
+                                            ),
+                                            label: Text(s.t('4. إنشاء الاختبارات وبنك الأسئلة', '4. Create Exams & Bank')),
+                                            onPressed: () => widget.onNavigateKey('exams'),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         );
                       },

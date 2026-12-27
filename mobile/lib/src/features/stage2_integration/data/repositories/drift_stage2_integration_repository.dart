@@ -2377,122 +2377,311 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
                   syncStatus: const Value(SyncStateValues.pending),
                 ),
               );
+          await _db.enqueueOutboxChange(
+            entityType: 'terms',
+            entityId: tid,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': tid,
+              'institution_id': institutionId,
+              'academic_year_id': activeYearId,
+              'name': t.$2,
+              'term_order': t.$1,
+              'is_current': t.$3,
+              'updated_at': now.toIso8601String(),
+            },
+          );
         }
       }
 
-      // Create Grades & Sections based on chosen template
-      final stageLabel = switch (templateType) {
-        'primary_1_6' => 'المرحلة الابتدائية',
-        'secondary_10_12' => 'المرحلة الثانوية',
-        'institute_levels' => 'المستويات التدريبية',
-        _ => 'التعليم العام',
-      };
-      final grades = switch (templateType) {
-        'primary_1_6' => const ['الصف الأول', 'الصف الثاني', 'الصف الثالث', 'الصف الرابع', 'الصف الخامس', 'الصف السادس'],
-        'basic_1_9' => const ['الصف الأول', 'الصف الثاني', 'الصف الثالث', 'الصف الرابع', 'الصف الخامس', 'الصف السادس', 'الصف السابع', 'الصف الثامن', 'الصف التاسع'],
-        'secondary_10_12' => const ['الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'],
-        'institute_levels' => const ['المستوى الأول', 'المستوى الثاني', 'المستوى الثالث', 'المستوى الرابع'],
-        _ => const ['الصف السابع', 'الصف الثامن', 'الصف التاسع', 'الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'],
-      };
-
-      final stageId = _uuid.v4();
-      await _db.into(_db.academicUnits).insert(
-            AcademicUnitsCompanion.insert(
-              id: stageId,
-              institutionId: institutionId,
-              academicYearId: Value(activeYearId),
-              name: stageLabel,
-              unitLevel: const Value('stage'),
-              displayOrder: const Value(0),
-              createdAt: now,
-              updatedAt: now,
-              syncStatus: const Value(SyncStateValues.pending),
+      // Hierarchical multi-stage school blueprints:
+      // Stage -> Grades (class) -> Sections (أ، ب) + Stage-specific Subjects.
+      final stagePlans = switch (templateType) {
+        'primary_1_6' => const <(String, String, List<String>, List<(String, String, String)>)>[
+            (
+              'STG-PRI',
+              'المرحلة الابتدائية',
+              ['الصف الأول الابتدائي', 'الصف الثاني الابتدائي', 'الصف الثالث الابتدائي', 'الصف الرابع الابتدائي', 'الصف الخامس الابتدائي', 'الصف السادس الابتدائي'],
+              [
+                ('PRI-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('PRI-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('PRI-MTH', 'الرياضيات', 'Mathematics'),
+                ('PRI-SCI', 'العلوم', 'Science'),
+                ('PRI-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('PRI-SOC', 'الاجتماعيات', 'Social Studies'),
+              ],
             ),
-          );
-      unitsCreated++;
+          ],
+        'preparatory_7_9' => const <(String, String, List<String>, List<(String, String, String)>)>[
+            (
+              'STG-PREP',
+              'المرحلة الإعدادية',
+              ['الأول الإعدادي (السابع)', 'الثاني الإعدادي (الثامن)', 'الثالث الإعدادي (التاسع)'],
+              [
+                ('PRP-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('PRP-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('PRP-MTH', 'الرياضيات', 'Mathematics'),
+                ('PRP-SCI', 'العلوم', 'Science'),
+                ('PRP-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('PRP-SOC', 'الاجتماعيات', 'Social Studies'),
+                ('PRP-ICT', 'الحاسوب', 'Computer Science'),
+              ],
+            ),
+          ],
+        'secondary_10_12' => const <(String, String, List<String>, List<(String, String, String)>)>[
+            (
+              'STG-SEC',
+              'المرحلة الثانوية',
+              ['الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'],
+              [
+                ('SEC-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('SEC-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('SEC-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('SEC-MTH', 'الرياضيات', 'Mathematics'),
+                ('SEC-PHY', 'الفيزياء', 'Physics'),
+                ('SEC-CHM', 'الكيمياء', 'Chemistry'),
+                ('SEC-BIO', 'الأحياء', 'Biology'),
+              ],
+            ),
+          ],
+        'basic_1_9' => const <(String, String, List<String>, List<(String, String, String)>)>[
+            (
+              'STG-PRI',
+              'المرحلة الابتدائية',
+              ['الصف الأول الابتدائي', 'الصف الثاني الابتدائي', 'الصف الثالث الابتدائي', 'الصف الرابع الابتدائي', 'الصف الخامس الابتدائي', 'الصف السادس الابتدائي'],
+              [
+                ('PRI-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('PRI-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('PRI-MTH', 'الرياضيات', 'Mathematics'),
+                ('PRI-SCI', 'العلوم', 'Science'),
+                ('PRI-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('PRI-SOC', 'الاجتماعيات', 'Social Studies'),
+              ],
+            ),
+            (
+              'STG-PREP',
+              'المرحلة الإعدادية',
+              ['الأول الإعدادي (السابع)', 'الثاني الإعدادي (الثامن)', 'الثالث الإعدادي (التاسع)'],
+              [
+                ('PRP-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('PRP-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('PRP-MTH', 'الرياضيات', 'Mathematics'),
+                ('PRP-SCI', 'العلوم', 'Science'),
+                ('PRP-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('PRP-SOC', 'الاجتماعيات', 'Social Studies'),
+              ],
+            ),
+          ],
+        'institute_levels' => const <(String, String, List<String>, List<(String, String, String)>)>[
+            (
+              'STG-INST',
+              'المستويات التدريبية',
+              ['المستوى الأول', 'المستوى الثاني', 'المستوى الثالث', 'المستوى الرابع'],
+              [
+                ('INS-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('INS-ICT', 'مهارات الحاسوب', 'Computer Skills'),
+                ('INS-MGT', 'الإدارة والمحاسبة', 'Management & Accounting'),
+              ],
+            ),
+          ],
+        _ => const <(String, String, List<String>, List<(String, String, String)>)>[
+            // Full 3-Stage K-12 School (ابتدائي 1-6 + إعدادي 7-9 + ثانوي 10-12)
+            (
+              'STG-PRI',
+              'المرحلة الابتدائية',
+              ['الصف الأول الابتدائي', 'الصف الثاني الابتدائي', 'الصف الثالث الابتدائي', 'الصف الرابع الابتدائي', 'الصف الخامس الابتدائي', 'الصف السادس الابتدائي'],
+              [
+                ('PRI-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('PRI-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('PRI-MTH', 'الرياضيات', 'Mathematics'),
+                ('PRI-SCI', 'العلوم', 'Science'),
+                ('PRI-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('PRI-SOC', 'الاجتماعيات', 'Social Studies'),
+              ],
+            ),
+            (
+              'STG-PREP',
+              'المرحلة الإعدادية',
+              ['الأول الإعدادي (السابع)', 'الثاني الإعدادي (الثامن)', 'الثالث الإعدادي (التاسع)'],
+              [
+                ('PRP-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('PRP-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('PRP-MTH', 'الرياضيات', 'Mathematics'),
+                ('PRP-SCI', 'العلوم', 'Science'),
+                ('PRP-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('PRP-SOC', 'الاجتماعيات', 'Social Studies'),
+              ],
+            ),
+            (
+              'STG-SEC',
+              'المرحلة الثانوية',
+              ['الأول الثانوي', 'الثاني الثانوي', 'الثالث الثانوي'],
+              [
+                ('SEC-QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
+                ('SEC-ARB', 'اللغة العربية', 'Arabic Language'),
+                ('SEC-ENG', 'اللغة الإنجليزية', 'English Language'),
+                ('SEC-MTH', 'الرياضيات', 'Mathematics'),
+                ('SEC-PHY', 'الفيزياء', 'Physics'),
+                ('SEC-CHM', 'الكيمياء', 'Chemistry'),
+                ('SEC-BIO', 'الأحياء', 'Biology'),
+              ],
+            ),
+          ],
+      };
 
-      for (var gIdx = 0; gIdx < grades.length; gIdx++) {
-        final classId = _uuid.v4();
+      var globalGradeOrder = 0;
+      for (var stIdx = 0; stIdx < stagePlans.length; stIdx++) {
+        final plan = stagePlans[stIdx];
+        final stageId = _uuid.v4();
         await _db.into(_db.academicUnits).insert(
               AcademicUnitsCompanion.insert(
-                id: classId,
+                id: stageId,
                 institutionId: institutionId,
                 academicYearId: Value(activeYearId),
-                parentId: Value(stageId),
-                name: grades[gIdx],
-                unitLevel: const Value('class'),
-                displayOrder: Value(gIdx + 1),
-                createdAt: now,
-                updatedAt: now,
-                syncStatus: const Value(SyncStateValues.pending),
-              ),
-            );
-        unitsCreated++;
-        for (var sIdx = 0; sIdx < 2; sIdx++) {
-          final secLabel = sIdx == 0 ? 'أ' : 'ب';
-          final secId = _uuid.v4();
-          await _db.into(_db.academicUnits).insert(
-                AcademicUnitsCompanion.insert(
-                  id: secId,
-                  institutionId: institutionId,
-                  academicYearId: Value(activeYearId),
-                  parentId: Value(classId),
-                  name: '${grades[gIdx]} - شعبة $secLabel',
-                  unitLevel: const Value('section'),
-                  displayOrder: Value((gIdx + 1) * 10 + sIdx + 1),
-                  createdAt: now,
-                  updatedAt: now,
-                  syncStatus: const Value(SyncStateValues.pending),
-                ),
-              );
-          unitsCreated++;
-        }
-      }
-
-      // Seed core subjects idempotently
-      const coreSubjects = <(String, String, String)>[
-        ('QRN', 'القرآن الكريم والتربية الإسلامية', 'Islamic Studies'),
-        ('ARB', 'اللغة العربية', 'Arabic Language'),
-        ('MTH', 'الرياضيات', 'Mathematics'),
-        ('SCI', 'العلوم', 'Science'),
-        ('ENG', 'اللغة الإنجليزية', 'English Language'),
-        ('SOC', 'الاجتماعيات', 'Social Studies'),
-      ];
-      for (final sub in coreSubjects) {
-        final exists = await (_db.select(_db.subjects)
-              ..where((s) => s.institutionId.equals(institutionId) & s.code.equals(sub.$1)))
-            .getSingleOrNull();
-        if (exists != null) continue;
-        final subId = _uuid.v4();
-        await _db.into(_db.subjects).insert(
-              SubjectsCompanion.insert(
-                id: subId,
-                institutionId: institutionId,
-                code: sub.$1,
-                name: sub.$2,
-                nameEn: Value(sub.$3),
+                code: Value(plan.$1),
+                name: plan.$2,
+                unitLevel: const Value('stage'),
+                displayOrder: Value(stIdx + 1),
                 createdAt: now,
                 updatedAt: now,
                 syncStatus: const Value(SyncStateValues.pending),
               ),
             );
         await _db.enqueueOutboxChange(
-          entityType: 'subjects',
-          entityId: subId,
+          entityType: 'academic_units',
+          entityId: stageId,
           operation: 'UPSERT',
           institutionId: institutionId,
           timestampUtc: now,
           supabasePayload: <String, dynamic>{
-            'id': subId,
+            'id': stageId,
             'institution_id': institutionId,
-            'code': sub.$1,
-            'name': sub.$2,
-            'name_en': sub.$3,
-            'is_active': true,
+            'academic_year_id': activeYearId,
+            'code': plan.$1,
+            'name': plan.$2,
+            'unit_level': 'stage',
+            'display_order': stIdx + 1,
             'updated_at': now.toIso8601String(),
           },
         );
-        subjectsCreated++;
+        unitsCreated++;
+
+        for (final gradeName in plan.$3) {
+          globalGradeOrder++;
+          final classId = _uuid.v4();
+          await _db.into(_db.academicUnits).insert(
+                AcademicUnitsCompanion.insert(
+                  id: classId,
+                  institutionId: institutionId,
+                  academicYearId: Value(activeYearId),
+                  parentId: Value(stageId),
+                  name: gradeName,
+                  unitLevel: const Value('class'),
+                  displayOrder: Value(globalGradeOrder),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          await _db.enqueueOutboxChange(
+            entityType: 'academic_units',
+            entityId: classId,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': classId,
+              'institution_id': institutionId,
+              'academic_year_id': activeYearId,
+              'parent_id': stageId,
+              'name': gradeName,
+              'unit_level': 'class',
+              'display_order': globalGradeOrder,
+              'updated_at': now.toIso8601String(),
+            },
+          );
+          unitsCreated++;
+
+          for (var sIdx = 0; sIdx < 2; sIdx++) {
+            final secLabel = sIdx == 0 ? 'أ' : 'ب';
+            final secId = _uuid.v4();
+            final secName = '$gradeName - شعبة $secLabel';
+            await _db.into(_db.academicUnits).insert(
+                  AcademicUnitsCompanion.insert(
+                    id: secId,
+                    institutionId: institutionId,
+                    academicYearId: Value(activeYearId),
+                    parentId: Value(classId),
+                    name: secName,
+                    unitLevel: const Value('section'),
+                    displayOrder: Value(globalGradeOrder * 10 + sIdx + 1),
+                    createdAt: now,
+                    updatedAt: now,
+                    syncStatus: const Value(SyncStateValues.pending),
+                  ),
+                );
+            await _db.enqueueOutboxChange(
+              entityType: 'academic_units',
+              entityId: secId,
+              operation: 'UPSERT',
+              institutionId: institutionId,
+              timestampUtc: now,
+              supabasePayload: <String, dynamic>{
+                'id': secId,
+                'institution_id': institutionId,
+                'academic_year_id': activeYearId,
+                'parent_id': classId,
+                'name': secName,
+                'unit_level': 'section',
+                'display_order': globalGradeOrder * 10 + sIdx + 1,
+                'updated_at': now.toIso8601String(),
+              },
+            );
+            unitsCreated++;
+          }
+        }
+
+        // Seed stage-linked subjects idempotently
+        for (final sub in plan.$4) {
+          final exists = await (_db.select(_db.subjects)
+                ..where((s) => s.institutionId.equals(institutionId) & s.code.equals(sub.$1)))
+              .getSingleOrNull();
+          if (exists != null) continue;
+          final subId = _uuid.v4();
+          await _db.into(_db.subjects).insert(
+                SubjectsCompanion.insert(
+                  id: subId,
+                  institutionId: institutionId,
+                  stageUnitId: Value(stageId),
+                  code: sub.$1,
+                  name: sub.$2,
+                  nameEn: Value(sub.$3),
+                  createdAt: now,
+                  updatedAt: now,
+                  syncStatus: const Value(SyncStateValues.pending),
+                ),
+              );
+          await _db.enqueueOutboxChange(
+            entityType: 'subjects',
+            entityId: subId,
+            operation: 'UPSERT',
+            institutionId: institutionId,
+            timestampUtc: now,
+            supabasePayload: <String, dynamic>{
+              'id': subId,
+              'institution_id': institutionId,
+              'stage_unit_id': stageId,
+              'code': sub.$1,
+              'name': sub.$2,
+              'name_en': sub.$3,
+              'is_active': true,
+              'updated_at': now.toIso8601String(),
+            },
+          );
+          subjectsCreated++;
+        }
       }
 
       return activeYearId;

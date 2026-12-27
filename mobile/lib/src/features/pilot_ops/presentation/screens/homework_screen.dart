@@ -48,14 +48,16 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
   }) async {
     final s = SeasStrings.of(context);
     final allowedUnitIds = myAssignments.map((a) => a.academicUnitId).toSet();
-    final filteredUnits = allowedUnitIds.isNotEmpty
-        ? units.where((u) => allowedUnitIds.contains(u.id)).toList()
-        : units;
-    if (years.isEmpty || filteredUnits.isEmpty || subjects.isEmpty) {
+    final allowedSubjectIds = myAssignments.map((a) => a.subjectId).toSet();
+    final filteredUnits = units
+        .where((u) => u.unitLevel != 'stage' && allowedUnitIds.contains(u.id))
+        .toList();
+    final filteredSubjects = subjects.where((sb) => allowedSubjectIds.contains(sb.id)).toList();
+    if (years.isEmpty || filteredUnits.isEmpty || filteredSubjects.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(s.t(
-            'لا توجد فصول أو مواد مكلّف بتدريسها حالياً. تواصل مع الإدارة لتكليفك بالفصل والمادة.',
+            'لا توجد صفوف أو مواد مكلّف بتدريسها حالياً. تواصل مع إدارة المدرسة لتكليفك بالصف والمادة.',
             'No assigned classes/subjects found for your teacher profile.',
           )),
         ),
@@ -68,10 +70,9 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
     final maxScoreCtrl = TextEditingController(text: '10');
     var unitId = filteredUnits.first.id;
     List<SubjectEntity> subjectsForUnit(String uId) {
-      if (myAssignments.isEmpty) return subjects;
       final sIds = myAssignments.where((a) => a.academicUnitId == uId).map((a) => a.subjectId).toSet();
-      final matched = subjects.where((sb) => sIds.contains(sb.id)).toList();
-      return matched.isNotEmpty ? matched : subjects;
+      final matched = filteredSubjects.where((sb) => sIds.contains(sb.id)).toList();
+      return matched.isNotEmpty ? matched : filteredSubjects;
     }
     var availableSubjects = subjectsForUnit(unitId);
     var subjectId = availableSubjects.first.id;

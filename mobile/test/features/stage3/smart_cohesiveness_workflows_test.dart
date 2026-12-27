@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -141,7 +143,7 @@ void main() {
         academicYearName: '2026-2027',
       );
       expect(quick.unitsCreated, greaterThanOrEqualTo(10));
-      expect(quick.subjectsCreated, 6);
+      expect(quick.subjectsCreated, 7);
       expect(quick.bellsCreated, 8);
 
       final units = await instRepo.watchAcademicUnits('inst-ro').first;
@@ -731,6 +733,87 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await tester.runAsync(db.close);
+    });
+  });
+
+  group('Cohesive School Overhaul — Arabic Import Encodings & Full K-12 Hierarchy', () {
+    test('Decodes Windows-1256 (Arabic Excel ANSI CSV), UTF-16LE, .xlsx template, and rejects legacy .xls cleanly', () {
+      // 1. Windows-1256 Arabic CSV ("240918,أحمد محمد,السابع\r\n") — zero garbled symbols!
+      final cp1256Bytes = Uint8List.fromList(<int>[
+        // Header: "ID,Name,Class\r\n"
+        0x49, 0x44, 0x2C, 0x4E, 0x61, 0x6D, 0x65, 0x2C, 0x43, 0x6C, 0x61, 0x73, 0x73, 0x0D, 0x0A,
+        // Row: "240918.0," + "أحمد محمد" + "," + "السابع"
+        0x32, 0x34, 0x30, 0x39, 0x31, 0x38, 0x2E, 0x30, 0x2C,
+        0xC3, 0xCD, 0xE3, 0xCF, 0x20, 0xE3, 0xCD, 0xE3, 0xCF, 0x2C,
+        0xC7, 0xE1, 0xD3, 0xC7, 0xC8, 0xDA, 0x0D, 0x0A,
+      ]);
+      final parsedCp1256 = OfflineXlsxGradebookExporter.parseStudentsFile(cp1256Bytes);
+      expect(parsedCp1256.length, 1);
+      expect(parsedCp1256.first.academicNumber, '240918'); // .0 stripped automatically!
+      expect(parsedCp1256.first.fullName, 'أحمد محمد');
+      expect(parsedCp1256.first.classSection, 'السابع');
+
+      // 2. UTF-16LE BOM (Microsoft Excel "Unicode Text" tab-separated) with reversed header order
+      const utf16Text = 'اسم الطالب\tالرقم الأكاديمي\tالصف\r\nسالم المنصور\t240920\tالثامن - أ\r\n';
+      final utf16Bytes = <int>[0xFF, 0xFE];
+      for (final cu in utf16Text.codeUnits) {
+        utf16Bytes.add(cu & 0xFF);
+        utf16Bytes.add((cu >> 8) & 0xFF);
+      }
+      final parsedUtf16 = OfflineXlsxGradebookExporter.parseStudentsFile(Uint8List.fromList(utf16Bytes));
+      expect(parsedUtf16.length, 1);
+      expect(parsedUtf16.first.academicNumber, '240920');
+      expect(parsedUtf16.first.fullName, 'سالم المنصور');
+      expect(parsedUtf16.first.classSection, 'الثامن - أ');
+
+      // 3. Genuine .xlsx Student Template round-trip
+      final xlsxBytes = OfflineXlsxGradebookExporter.exportStudentsTemplateXlsx();
+      final parsedXlsx = OfflineXlsxGradebookExporter.parseStudentsFile(xlsxBytes);
+      expect(parsedXlsx.length, 2);
+      expect(parsedXlsx.first.academicNumber, '240918');
+      expect(parsedXlsx.first.fullName, 'أحمد محمد الصالح');
+
+      // 4. Legacy binary .xls (OLE2 magic D0 CF 11 E0) throws clean Arabic FormatException instead of garbled rows
+      final fakeLegacyXls = Uint8List.fromList(<int>[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00]);
+      expect(
+        () => OfflineXlsxGradebookExporter.parseStudentsFile(fakeLegacyXls),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('Full K-12 quick template builds 3 distinct stages (Primary 1-6, Prep 7-9, Secondary 10-12), linked subjects & outbox entries', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final stuRepo = DriftStudentRepository(db);
+      final instRepo = DriftInstitutionalRepository(db);
+      final s2Repo = DriftStage2IntegrationRepository(db);
+      await stuRepo.upsertInstitution(id: 'inst-k12', code: 'k12', name: 'مدرسة النخبة الشاملة', institutionType: 'SCHOOL');
+
+      final res = await s2Repo.seedQuickSchoolTemplate(
+        institutionId: 'inst-k12',
+        templateType: 'full_k12',
+        academicYearName: '2026-2027',
+      );
+
+      final units = await instRepo.watchAcademicUnits('inst-k12').first;
+      final subjects = await instRepo.watchSubjects('inst-k12').first;
+      final stages = units.where((u) => u.unitLevel == 'stage').toList();
+      final grades = units.where((u) => u.unitLevel == 'class').toList();
+      final sections = units.where((u) => u.unitLevel == 'section').toList();
+
+      expect(stages.length, 3);
+      expect(stages.map((e) => e.name), containsAll(<String>['المرحلة الابتدائية', 'المرحلة الإعدادية', 'المرحلة الثانوية']));
+      expect(grades.length, 12); // 6 primary + 3 prep + 3 secondary
+      expect(sections.length, 24); // 2 sections per grade
+      expect(res.unitsCreated, 39);
+      expect(subjects.length, 19); // 6 primary + 6 prep + 7 secondary stage-linked subjects
+      expect(subjects.every((sb) => sb.stageUnitId != null), isTrue);
+
+      // Verify outbox enqueueing for academic_units & terms
+      final outbox = await db.select(db.syncOutboxEntries).get();
+      expect(outbox.any((o) => o.entityType == 'academic_units'), isTrue);
+      expect(outbox.any((o) => o.entityType == 'terms'), isTrue);
+
+      await db.close();
     });
   });
 }

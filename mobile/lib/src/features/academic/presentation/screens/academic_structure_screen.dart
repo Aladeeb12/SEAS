@@ -24,6 +24,8 @@ class AcademicStructureScreen extends ConsumerStatefulWidget {
 class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  String? _selectedYearId;
+  String _subjectScopeFilter = 'ALL';
 
   @override
   void initState() {
@@ -40,7 +42,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
   Future<void> _openQuickTemplateDialog() async {
     final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
-    var templateType = 'basic_1_9';
+    var templateType = 'full_k12';
     final yearCtrl = TextEditingController(text: '2026-2027');
 
     await showDialog<void>(
@@ -49,7 +51,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
         builder: (ctx, setDlg) => AlertDialog(
           title: Text(s.t('تهيئة هيكل مدرسة جاهز بنقرة واحدة', 'One-Click Quick School Structure Setup')),
           content: SizedBox(
-            width: 460,
+            width: 480,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -60,13 +62,33 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   value: templateType,
-                  decoration: InputDecoration(labelText: s.t('قالب المؤسسة *', 'Institution Template *')),
+                  isExpanded: true,
+                  decoration: InputDecoration(labelText: s.t('قالب الهيكل التعليمي *', 'School Structure Template *')),
                   items: [
-                    DropdownMenuItem<String>(value: 'primary_1_6', child: Text(s.t('مدرسة ابتدائية (الصف 1–6 + شعبتان + المواد الأساسية + الجرس)', 'Primary School (Grades 1–6)'))),
-                    DropdownMenuItem<String>(value: 'basic_1_9', child: Text(s.t('مدرسة أساسية (الصف 1–9 + شعبتان + المواد الأساسية + الجرس)', 'Basic School (Grades 1–9)'))),
-                    DropdownMenuItem<String>(value: 'secondary_10_12', child: Text(s.t('مدرسة ثانوية (الأول–الثالث الثانوي + شعب + المواد + الجرس)', 'Secondary School (Grades 10–12)'))),
-                    DropdownMenuItem<String>(value: 'full_k12', child: Text(s.t('أساسي وثانوي (7–12 + شعب + المواد الأساسية + الجرس)', 'Middle & Secondary (Grades 7–12)'))),
-                    DropdownMenuItem<String>(value: 'institute_levels', child: Text(s.t('معهد تدريبي (المستويات 1–4 + شعب + الجرس)', 'Training Institute (Levels 1–4)'))),
+                    DropdownMenuItem<String>(
+                      value: 'full_k12',
+                      child: Text(s.t('مدرسة شاملة (ابتدائي 1–6 + إعدادي 7–9 + ثانوي 10–12 + المواد)', 'Full School (Primary 1–6 + Prep 7–9 + Secondary 10–12)')),
+                    ),
+                    DropdownMenuItem<String>(
+                      value: 'basic_1_9',
+                      child: Text(s.t('مدرسة أساسية (الابتدائية 1–6 + الإعدادية 7–9 + المواد)', 'Basic School (Primary 1–6 + Prep 7–9)')),
+                    ),
+                    DropdownMenuItem<String>(
+                      value: 'primary_1_6',
+                      child: Text(s.t('المرحلة الابتدائية فقط (6 صفوف 1–6 + شعبتان + المواد)', 'Primary Only (Grades 1–6)')),
+                    ),
+                    DropdownMenuItem<String>(
+                      value: 'preparatory_7_9',
+                      child: Text(s.t('المرحلة الإعدادية فقط (3 صفوف 7–9 + شعبتان + المواد)', 'Preparatory Only (Grades 7–9)')),
+                    ),
+                    DropdownMenuItem<String>(
+                      value: 'secondary_10_12',
+                      child: Text(s.t('المرحلة الثانوية فقط (3 صفوف 10–12 + المواد العلمية)', 'Secondary Only (Grades 10–12)')),
+                    ),
+                    DropdownMenuItem<String>(
+                      value: 'institute_levels',
+                      child: Text(s.t('معهد تدريبي (المستويات 1–4 + شعب + الجرس)', 'Training Institute (Levels 1–4)')),
+                    ),
                   ],
                   onChanged: (v) {
                     if (v != null) setDlg(() => templateType = v);
@@ -88,7 +110,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                 messenger.showSnackBar(
                   SnackBar(
                     content: Text(s.t(
-                      'تمت التهيئة تلقائياً: ${res.unitsCreated} وحدة صفية، ${res.subjectsCreated} مادة، ${res.bellsCreated} توقيت جرس ✓',
+                      'تمت التهيئة تلقائياً: ${res.unitsCreated} مرحلة/صف/شعبة، ${res.subjectsCreated} مادة، ${res.bellsCreated} توقيت جرس ✓',
                       'Quick setup complete: ${res.unitsCreated} units, ${res.subjectsCreated} subjects, ${res.bellsCreated} bells ✓',
                     )),
                   ),
@@ -455,80 +477,217 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
     required List<AcademicUnitEntity> allUnits,
     required List<AcademicYearEntity> years,
     AcademicUnitEntity? existing,
+    String? initialUnitLevel,
+    String? initialParentId,
+    String? initialYearId,
   }) async {
     final s = SeasStrings.of(context);
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final codeCtrl = TextEditingController(text: existing?.code ?? '');
-    var unitLevel = existing?.unitLevel ?? 'stage';
-    String? parentId = existing?.parentId;
-    String? yearId = existing?.academicYearId ?? (years.isNotEmpty ? years.first.id : null);
+    var unitLevel = existing?.unitLevel ?? initialUnitLevel ?? 'stage';
+    if (unitLevel == 'level') unitLevel = 'class';
+    String? parentId = existing?.parentId ?? initialParentId;
+    String? yearId = existing?.academicYearId ?? initialYearId ?? (years.isNotEmpty ? years.first.id : null);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final allowedParents = switch (unitLevel) {
+            'stage' => const <AcademicUnitEntity>[],
+            'class' => allUnits.where((u) => u.unitLevel == 'stage' && u.id != existing?.id).toList(),
+            'section' => allUnits
+                .where((u) => (u.unitLevel == 'class' || u.unitLevel == 'level') && u.id != existing?.id)
+                .toList(),
+            _ => allUnits.where((u) => u.id != existing?.id).toList(),
+          };
+          if (parentId != null && !allowedParents.any((u) => u.id == parentId)) {
+            parentId = allowedParents.isNotEmpty ? allowedParents.first.id : null;
+          }
+
+          return AlertDialog(
+            title: Text(existing == null
+                ? s.t('إضافة مرحلة / صف / شعبة', 'Add Stage / Grade / Section')
+                : s.t('تعديل الوحدة الدراسية', 'Edit Academic Unit')),
+            content: SizedBox(
+              width: 450,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DropdownButtonFormField<String>(
+                      value: unitLevel,
+                      decoration: InputDecoration(labelText: s.t('النوع الهيكلي', 'Hierarchy Type')),
+                      items: [
+                        DropdownMenuItem<String>(value: 'stage', child: Text(s.t('مرحلة دراسية (ابتدائية / إعدادية / ثانوية)', 'Stage (Primary / Prep / Secondary)'))),
+                        DropdownMenuItem<String>(value: 'class', child: Text(s.t('صف دراسي (الصف الأول، السابع، الأول الثانوي...)', 'Grade / Class'))),
+                        DropdownMenuItem<String>(value: 'section', child: Text(s.t('شعبة (شعبة أ، شعبة ب...)', 'Section (A, B...)'))),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setDialogState(() {
+                            unitLevel = v;
+                            parentId = null;
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: InputDecoration(
+                        labelText: switch (unitLevel) {
+                          'stage' => s.t('اسم المرحلة (مثال: المرحلة الابتدائية)', 'Stage Name'),
+                          'class' => s.t('اسم الصف (مثال: الصف الأول الابتدائي)', 'Grade Name'),
+                          _ => s.t('اسم الشعبة (مثال: الصف الأول - شعبة أ)', 'Section Name'),
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: codeCtrl,
+                      decoration: InputDecoration(labelText: s.t('الرمز المختصر (اختياري)', 'Code (optional)')),
+                    ),
+                    if (unitLevel != 'stage') ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String?>(
+                        value: allowedParents.any((u) => u.id == parentId) ? parentId : null,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: unitLevel == 'class'
+                              ? s.t('المرحلة التابع لها *', 'Parent Stage *')
+                              : s.t('الصف التابع له *', 'Parent Grade *'),
+                        ),
+                        items: [
+                          DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text(s.t('بدون ربط (غير محدد)', 'Unassigned')),
+                          ),
+                          for (final u in allowedParents)
+                            DropdownMenuItem<String?>(
+                              value: u.id,
+                              child: Text(u.name),
+                            ),
+                        ],
+                        onChanged: (v) => setDialogState(() => parentId = v),
+                      ),
+                    ],
+                    if (years.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String?>(
+                        value: years.any((y) => y.id == yearId) ? yearId : null,
+                        decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
+                        items: [
+                          DropdownMenuItem<String?>(value: null, child: Text(s.t('عام لكل الأعوام', 'All Years'))),
+                          for (final y in years)
+                            DropdownMenuItem<String?>(value: y.id, child: Text(y.name)),
+                        ],
+                        onChanged: (v) => setDialogState(() => yearId = v),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+              FilledButton(
+                onPressed: () async {
+                  if (nameCtrl.text.trim().isEmpty) return;
+                  await ref.read(institutionalRepositoryProvider).upsertAcademicUnit(
+                        id: existing?.id,
+                        institutionId: widget.institutionId,
+                        academicYearId: yearId,
+                        parentId: unitLevel == 'stage' ? null : parentId,
+                        code: codeCtrl.text.trim().isEmpty ? null : codeCtrl.text.trim(),
+                        name: nameCtrl.text.trim(),
+                        unitLevel: unitLevel,
+                        displayOrder: existing?.displayOrder ?? (allUnits.length + 1),
+                      );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                },
+                child: Text(s.save),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    nameCtrl.dispose();
+    codeCtrl.dispose();
+  }
+
+  Future<void> _openSubjectDialog({
+    required List<AcademicUnitEntity> stagesAndGrades,
+    SubjectEntity? existing,
+    String? initialTargetUnitId,
+  }) async {
+    final s = SeasStrings.of(context);
+    final codeCtrl = TextEditingController(
+      text: existing?.code ?? 'SUB-${DateTime.now().millisecondsSinceEpoch % 10000}',
+    );
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final nameEnCtrl = TextEditingController(text: existing?.nameEn ?? '');
+    String? targetUnitId = existing?.stageUnitId ?? initialTargetUnitId;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text(existing == null
-              ? s.t('إضافة وحدة تعليمية (مرحلة / صف / فصل)', 'Add Educational Unit')
-              : s.t('تعديل الوحدة التعليمية', 'Edit Educational Unit')),
+              ? s.t('إضافة مادة دراسية وربطها بالمرحلة أو الصف', 'Add Subject (Link to Stage or Grade)')
+              : s.t('تعديل المادة الدراسية', 'Edit Subject')),
           content: SizedBox(
-            width: 440,
+            width: 450,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<String>(
-                    value: unitLevel,
-                    decoration: InputDecoration(labelText: s.t('المستوى الهيكلي', 'Hierarchy Level')),
-                    items: [
-                      DropdownMenuItem<String>(value: 'stage', child: Text(s.t('مرحلة تعليمية', 'Stage'))),
-                      DropdownMenuItem<String>(value: 'level', child: Text(s.t('صف / مستوى', 'Level / Grade'))),
-                      DropdownMenuItem<String>(value: 'class', child: Text(s.t('فصل دراسي', 'Class'))),
-                      DropdownMenuItem<String>(value: 'section', child: Text(s.t('شعبة', 'Section'))),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => unitLevel = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
                   TextField(
                     controller: nameCtrl,
-                    decoration: InputDecoration(
-                      labelText: s.t('الاسم (مثال: المرحلة الثانوية / الصف الثالث / فصل 3-أ)', 'Unit Name'),
-                    ),
+                    decoration: InputDecoration(labelText: s.t('اسم المادة بالعربية *', 'Subject Name (AR) *')),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: codeCtrl,
-                    decoration: InputDecoration(labelText: s.t('الرمز المختصر (اختياري)', 'Code (optional)')),
+                    decoration: InputDecoration(
+                      labelText: s.t('رمز المادة الفريد * (مثال: MTH-G7)', 'Unique Subject Code *'),
+                    ),
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<String?>(
-                    value: allUnits.any((u) => u.id == parentId) ? parentId : null,
-                    decoration: InputDecoration(labelText: s.t('الوحدة الأب (اختياري)', 'Parent Unit')),
-                    items: [
-                      DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text(s.t('بدون وحدة أب (جذر)', 'None (Top Level)')),
-                      ),
-                      for (final u in allUnits.where((u) => u.id != existing?.id))
-                        DropdownMenuItem<String?>(
-                          value: u.id,
-                          child: Text('${u.name} (${u.levelLabelAr})'),
-                        ),
-                    ],
-                    onChanged: (v) => setDialogState(() => parentId = v),
+                  TextField(
+                    controller: nameEnCtrl,
+                    decoration: InputDecoration(labelText: s.t('اسم المادة بالإنجليزية (اختياري)', 'Subject Name (EN)')),
                   ),
-                  if (years.isNotEmpty) ...[
+                  if (stagesAndGrades.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
-                      value: years.any((y) => y.id == yearId) ? yearId : null,
-                      decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
+                      value: stagesAndGrades.any((u) => u.id == targetUnitId) ? targetUnitId : null,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: s.t('المرحلة أو الصف المقرّر فيه المادة', 'Assigned Stage or Grade'),
+                        helperText: s.t(
+                          'اختر مرحلة لتعميم المادة على كل صفوفها، أو اختر صفاً محدداً لتخصيصها له.',
+                          'Choose a Stage to apply to all its grades, or pick a specific Grade.',
+                        ),
+                      ),
                       items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('غير محدد', 'Unassigned'))),
-                        for (final y in years)
-                          DropdownMenuItem<String?>(value: y.id, child: Text(y.name)),
+                        DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(s.t('مادة عامة لجميع المراحل والصفوف', 'General (All Stages & Grades)')),
+                        ),
+                        for (final u in stagesAndGrades)
+                          DropdownMenuItem<String?>(
+                            value: u.id,
+                            child: Text(
+                              u.unitLevel == 'stage'
+                                  ? '🏛 ${u.name} (${s.t("كامل المرحلة", "Whole Stage")})'
+                                  : '  └─ ${u.name}',
+                            ),
+                          ),
                       ],
-                      onChanged: (v) => setDialogState(() => yearId = v),
+                      onChanged: (v) => setDialogState(() => targetUnitId = v),
                     ),
                   ],
                 ],
@@ -539,92 +698,11 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
             TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
             FilledButton(
               onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
-                await ref.read(institutionalRepositoryProvider).upsertAcademicUnit(
-                      id: existing?.id,
-                      institutionId: widget.institutionId,
-                      academicYearId: yearId,
-                      parentId: parentId,
-                      code: codeCtrl.text.trim().isEmpty ? null : codeCtrl.text.trim(),
-                      name: nameCtrl.text.trim(),
-                      unitLevel: unitLevel,
-                    );
-                if (ctx.mounted) Navigator.of(ctx).pop();
-              },
-              child: Text(s.save),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    nameCtrl.dispose();
-    codeCtrl.dispose();
-  }
-
-  Future<void> _openSubjectDialog({
-    required List<AcademicUnitEntity> stages,
-    SubjectEntity? existing,
-  }) async {
-    final s = SeasStrings.of(context);
-    final codeCtrl = TextEditingController(text: existing?.code ?? '');
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final nameEnCtrl = TextEditingController(text: existing?.nameEn ?? '');
-    String? stageId = existing?.stageUnitId;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(existing == null
-              ? s.t('إضافة مادة دراسية', 'Add Subject')
-              : s.t('تعديل المادة الدراسية', 'Edit Subject')),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: codeCtrl,
-                  decoration: InputDecoration(
-                    labelText: s.t('رمز المادة الفريد (مثال: MATH101)', 'Subject Code'),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: InputDecoration(labelText: s.t('اسم المادة بالعربية', 'Subject Name (AR)')),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: nameEnCtrl,
-                  decoration: InputDecoration(labelText: s.t('اسم المادة بالإنجليزية (اختياري)', 'Subject Name (EN)')),
-                ),
-                if (stages.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String?>(
-                    value: stages.any((u) => u.id == stageId) ? stageId : null,
-                    decoration: InputDecoration(labelText: s.t('المرحلة المرتبطة', 'Linked Stage')),
-                    items: [
-                      DropdownMenuItem<String?>(value: null, child: Text(s.t('عام لجميع المراحل', 'All Stages'))),
-                      for (final st in stages)
-                        DropdownMenuItem<String?>(value: st.id, child: Text(st.name)),
-                    ],
-                    onChanged: (v) => setDialogState(() => stageId = v),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
-            FilledButton(
-              onPressed: () async {
                 if (codeCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) return;
                 await ref.read(institutionalRepositoryProvider).upsertSubject(
                       id: existing?.id,
                       institutionId: widget.institutionId,
-                      stageUnitId: stageId,
+                      stageUnitId: targetUnitId,
                       code: codeCtrl.text.trim(),
                       name: nameCtrl.text.trim(),
                       nameEn: nameEnCtrl.text.trim().isEmpty ? null : nameEnCtrl.text.trim(),
@@ -653,6 +731,12 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
       stream: repo.watchAcademicYears(widget.institutionId),
       builder: (context, yearsSnap) {
         final years = yearsSnap.data ?? const <AcademicYearEntity>[];
+        final activeYear = years.isEmpty
+            ? null
+            : years.firstWhere(
+                (y) => y.id == _selectedYearId,
+                orElse: () => years.firstWhere((y) => y.isCurrent, orElse: () => years.first),
+              );
         return StreamBuilder<List<AcademicTermEntity>>(
           stream: repo.watchTerms(widget.institutionId),
           builder: (context, termsSnap) {
@@ -665,7 +749,16 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                   stream: repo.watchSubjects(widget.institutionId),
                   builder: (context, subjSnap) {
                     final subjects = subjSnap.data ?? const <SubjectEntity>[];
-                    final stages = units.where((u) => u.unitLevel == 'stage').toList();
+                    final stagesAndGrades = <AcademicUnitEntity>[];
+                    final stageNodes = units.where((u) => u.unitLevel == 'stage').toList();
+                    final gradeNodes = units.where((u) => u.unitLevel == 'class' || u.unitLevel == 'level').toList();
+                    for (final st in stageNodes) {
+                      stagesAndGrades.add(st);
+                      stagesAndGrades.addAll(gradeNodes.where((g) => g.parentId == st.id));
+                    }
+                    for (final g in gradeNodes.where((g) => g.parentId == null || !stageNodes.any((st) => st.id == g.parentId))) {
+                      stagesAndGrades.add(g);
+                    }
 
                     return Column(
                       children: [
@@ -675,16 +768,16 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                             controller: _tabController,
                             tabs: [
                               Tab(
-                                icon: const Icon(Icons.calendar_today_outlined),
-                                text: s.t('الأعوام والفصول (${years.length})', 'Years & Terms (${years.length})'),
-                              ),
-                              Tab(
                                 icon: const Icon(Icons.account_tree_outlined),
-                                text: s.t('المراحل والصفوف والفصول (${units.length})', 'Structure (${units.length})'),
+                                text: s.t('الهيكل الشجري والمواد', 'School Tree & Subjects'),
                               ),
                               Tab(
                                 icon: const Icon(Icons.menu_book_outlined),
-                                text: s.t('المواد الدراسية (${subjects.length})', 'Subjects (${subjects.length})'),
+                                text: s.t('دليل المواد (${subjects.length})', 'Subjects (${subjects.length})'),
+                              ),
+                              Tab(
+                                icon: const Icon(Icons.calendar_today_outlined),
+                                text: s.t('الأعوام والفترات (${years.length})', 'Years & Terms (${years.length})'),
                               ),
                             ],
                           ),
@@ -693,9 +786,18 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                           child: TabBarView(
                             controller: _tabController,
                             children: [
+                              _buildHierarchyTreeTab(
+                                s,
+                                tokens,
+                                years: years,
+                                activeYear: activeYear,
+                                terms: terms,
+                                allUnits: units,
+                                subjects: subjects,
+                                stagesAndGrades: stagesAndGrades,
+                              ),
+                              _buildSubjectsTab(s, tokens, subjects, stagesAndGrades, units),
                               _buildYearsAndTermsTab(s, tokens, years, terms),
-                              _buildUnitsTab(s, tokens, units, years),
-                              _buildSubjectsTab(s, tokens, subjects, stages),
                             ],
                           ),
                         ),
@@ -708,6 +810,457 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
           },
         );
       },
+    );
+  }
+
+  /// Cohesive Top-Down School Hierarchy:
+  /// Academic Year -> Terms -> Stages (Primary 1-6 / Prep 7-9 / Secondary 10-12) -> Grades -> Sections & Linked Subjects!
+  Widget _buildHierarchyTreeTab(
+    SeasStrings s,
+    SeasTokens tokens, {
+    required List<AcademicYearEntity> years,
+    required AcademicYearEntity? activeYear,
+    required List<AcademicTermEntity> terms,
+    required List<AcademicUnitEntity> allUnits,
+    required List<SubjectEntity> subjects,
+    required List<AcademicUnitEntity> stagesAndGrades,
+  }) {
+    final yearUnits = activeYear == null
+        ? allUnits
+        : allUnits.where((u) => u.academicYearId == null || u.academicYearId == activeYear.id).toList();
+    final yearTerms = activeYear == null
+        ? terms
+        : terms.where((t) => t.academicYearId == activeYear.id).toList();
+
+    final stages = yearUnits.where((u) => u.unitLevel == 'stage').toList();
+    final grades = yearUnits.where((u) => u.unitLevel == 'class' || u.unitLevel == 'level').toList();
+    final sections = yearUnits.where((u) => u.unitLevel == 'section').toList();
+
+    final stageIds = stages.map((st) => st.id).toSet();
+    final orphanGrades = grades.where((g) => g.parentId == null || !stageIds.contains(g.parentId)).toList();
+
+    List<SubjectEntity> subjectsForGrade(AcademicUnitEntity grade, String? stageId) {
+      return subjects.where((sb) {
+        if (sb.stageUnitId == grade.id) return true;
+        if (stageId != null && sb.stageUnitId == stageId) return true;
+        if (sb.stageUnitId == null) return true;
+        return false;
+      }).toList();
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // Step 1: Academic Year & Terms Header Card
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.account_tree, color: tokens.primaryNavy),
+                        const SizedBox(width: 8),
+                        Text(
+                          s.t('الهيكل التعليمي المترابط (عام ← فصل ← مرحلة ← صف ← شعبة ← مواد)',
+                              'Unified School Hierarchy'),
+                          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: () => unawaited(_openQuickTemplateDialog()),
+                          icon: const Icon(Icons.auto_fix_high, size: 17),
+                          label: Text(s.t('تهيئة مدرسة كاملة', 'Quick Full Setup')),
+                        ),
+                        FilledButton.icon(
+                          onPressed: () => unawaited(
+                            _openUnitDialog(
+                              allUnits: yearUnits,
+                              years: years,
+                              initialUnitLevel: 'stage',
+                              initialYearId: activeYear?.id,
+                            ),
+                          ),
+                          icon: const Icon(Icons.add, size: 17),
+                          label: Text(s.t('إضافة مرحلة', 'Add Stage')),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (years.isNotEmpty && activeYear != null)
+                      SizedBox(
+                        width: 240,
+                        child: DropdownButtonFormField<String>(
+                          value: activeYear.id,
+                          isDense: true,
+                          decoration: InputDecoration(
+                            labelText: s.t('العام الدراسي', 'Academic Year'),
+                            prefixIcon: const Icon(Icons.calendar_today, size: 16),
+                          ),
+                          items: [
+                            for (final y in years)
+                              DropdownMenuItem<String>(
+                                value: y.id,
+                                child: Text(y.isCurrent ? '${y.name} (${s.t("الحالي", "Current")})' : y.name),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => _selectedYearId = v);
+                          },
+                        ),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: () => unawaited(_openYearDialog()),
+                        icon: const Icon(Icons.add),
+                        label: Text(s.t('إنشاء العام الدراسي الأول', 'Create First Academic Year')),
+                      ),
+                    if (years.isNotEmpty) ...[
+                      for (final t in yearTerms)
+                        Chip(
+                          avatar: Icon(
+                            t.isCurrent ? Icons.check_circle : Icons.schedule,
+                            size: 16,
+                            color: t.isCurrent ? tokens.tealAccent : tokens.textSecondary,
+                          ),
+                          label: Text('${t.termOrder}. ${t.name}'),
+                        ),
+                      ActionChip(
+                        avatar: const Icon(Icons.add, size: 16),
+                        label: Text(s.t('إضافة فصل دراسي (ترم)', 'Add Term')),
+                        onPressed: () => unawaited(_openTermDialog(years)),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _miniStatPill(tokens, Icons.domain_outlined, '${stages.length} ${s.t("مراحل", "Stages")}'),
+                    _miniStatPill(tokens, Icons.layers_outlined, '${grades.length} ${s.t("صفوف", "Grades")}'),
+                    _miniStatPill(tokens, Icons.meeting_room_outlined, '${sections.length} ${s.t("شُعبة", "Sections")}'),
+                    _miniStatPill(tokens, Icons.menu_book_outlined, '${subjects.length} ${s.t("مادة دراسية", "Subjects")}'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Step 2: Interactive Stages -> Grades -> Sections + Subjects Tree
+        if (stages.isEmpty && orphanGrades.isEmpty)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(28),
+              child: Column(
+                children: [
+                  Icon(Icons.account_tree_outlined, size: 46, color: tokens.textSecondary),
+                  const SizedBox(height: 10),
+                  Text(
+                    s.t(
+                      'لم يتم بناء الهيكل التعليمي بعد.',
+                      'No school structure configured yet.',
+                    ),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    s.t(
+                      'اضغط «تهيئة مدرسة كاملة» لإنشاء المراحل الثلاث (الابتدائية 1–6، الإعدادية 7–9، الثانوية 10–12) وشُعبها وموادها تلقائياً.',
+                      'Click Quick Full Setup to generate Primary (1–6), Preparatory (7–9), Secondary (10–12), sections, and subjects.',
+                    ),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        for (final stage in stages) ...[
+          Builder(
+            builder: (context) {
+              final stageGrades = grades.where((g) => g.parentId == stage.id).toList();
+              final stageGradeIds = stageGrades.map((g) => g.id).toSet();
+              final stageSectionsCount = sections.where((sc) => stageGradeIds.contains(sc.parentId)).length;
+              final stageSubjects = subjects.where((sb) => sb.stageUnitId == stage.id).toList();
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: ExpansionTile(
+                  initiallyExpanded: true,
+                  leading: CircleAvatar(
+                    backgroundColor: tokens.primaryNavy,
+                    foregroundColor: Colors.white,
+                    child: const Icon(Icons.domain_outlined, size: 20),
+                  ),
+                  title: Text(stage.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  subtitle: Text(
+                    '${stageGrades.length} ${s.t("صفوف", "Grades")}  •  '
+                    '$stageSectionsCount ${s.t("شُعبة", "Sections")}  •  '
+                    '${stageSubjects.length} ${s.t("مادة مخصّصة للمرحلة", "Stage Subjects")}',
+                    style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                  ),
+                  trailing: Wrap(
+                    spacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      IconButton(
+                        tooltip: s.t('إضافة صف داخل ${stage.name}', 'Add Grade'),
+                        icon: const Icon(Icons.add_box_outlined, size: 20),
+                        onPressed: () => unawaited(
+                          _openUnitDialog(
+                            allUnits: yearUnits,
+                            years: years,
+                            initialUnitLevel: 'class',
+                            initialParentId: stage.id,
+                            initialYearId: activeYear?.id,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: s.t('إضافة مادة لهذه المرحلة', 'Add Subject to Stage'),
+                        icon: const Icon(Icons.library_add_outlined, size: 20),
+                        onPressed: () => unawaited(
+                          _openSubjectDialog(stagesAndGrades: stagesAndGrades, initialTargetUnitId: stage.id),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: s.t('تعديل المرحلة', 'Edit Stage'),
+                        icon: const Icon(Icons.edit_outlined, size: 19),
+                        onPressed: () => unawaited(
+                          _openUnitDialog(allUnits: yearUnits, years: years, existing: stage),
+                        ),
+                      ),
+                    ],
+                  ),
+                  children: [
+                    if (stageGrades.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Text(
+                          s.t('لا توجد صفوف مضافة لهذه المرحلة بعد — اضغط (+) لإضافة الصفوف.',
+                              'No grades added in this stage yet.'),
+                          style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
+                        ),
+                      )
+                    else
+                      for (final grade in stageGrades)
+                        _buildGradeTreeRow(
+                          s,
+                          tokens,
+                          grade: grade,
+                          stageId: stage.id,
+                          gradeSections: sections.where((sc) => sc.parentId == grade.id).toList(),
+                          gradeSubjects: subjectsForGrade(grade, stage.id),
+                          allUnits: yearUnits,
+                          years: years,
+                          activeYearId: activeYear?.id,
+                          stagesAndGrades: stagesAndGrades,
+                        ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+
+        if (orphanGrades.isNotEmpty)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: ExpansionTile(
+              initiallyExpanded: true,
+              leading: CircleAvatar(
+                backgroundColor: tokens.subtleSurface,
+                foregroundColor: tokens.primaryNavy,
+                child: const Icon(Icons.layers_outlined),
+              ),
+              title: Text(
+                s.t('صفوف غير مرتبطة بمرحلة (${orphanGrades.length})', 'Unassigned Grades (${orphanGrades.length})'),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              children: [
+                for (final grade in orphanGrades)
+                  _buildGradeTreeRow(
+                    s,
+                    tokens,
+                    grade: grade,
+                    stageId: null,
+                    gradeSections: sections.where((sc) => sc.parentId == grade.id).toList(),
+                    gradeSubjects: subjectsForGrade(grade, null),
+                    allUnits: yearUnits,
+                    years: years,
+                    activeYearId: activeYear?.id,
+                    stagesAndGrades: stagesAndGrades,
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildGradeTreeRow(
+    SeasStrings s,
+    SeasTokens tokens, {
+    required AcademicUnitEntity grade,
+    required String? stageId,
+    required List<AcademicUnitEntity> gradeSections,
+    required List<SubjectEntity> gradeSubjects,
+    required List<AcademicUnitEntity> allUnits,
+    required List<AcademicYearEntity> years,
+    required String? activeYearId,
+    required List<AcademicUnitEntity> stagesAndGrades,
+  }) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.subtleSurface.withAlpha(110),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.layers_outlined, size: 18, color: tokens.secondaryBlue),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  grade.name,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => unawaited(
+                  _openUnitDialog(
+                    allUnits: allUnits,
+                    years: years,
+                    initialUnitLevel: 'section',
+                    initialParentId: grade.id,
+                    initialYearId: activeYearId,
+                  ),
+                ),
+                icon: const Icon(Icons.add, size: 15),
+                label: Text(s.t('شعبة', 'Section'), style: const TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                onPressed: () => unawaited(
+                  _openSubjectDialog(stagesAndGrades: stagesAndGrades, initialTargetUnitId: grade.id),
+                ),
+                icon: const Icon(Icons.menu_book_outlined, size: 15),
+                label: Text(s.t('مادة للصف', 'Grade Subject'), style: const TextStyle(fontSize: 12)),
+              ),
+              IconButton(
+                tooltip: s.t('تعديل الصف', 'Edit Grade'),
+                icon: const Icon(Icons.edit_outlined, size: 17),
+                onPressed: () => unawaited(
+                  _openUnitDialog(allUnits: allUnits, years: years, existing: grade),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          // Sections Row
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${s.t("الشُعب", "Sections")} (${gradeSections.length}):',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: tokens.textSecondary),
+              ),
+              if (gradeSections.isEmpty)
+                Text(s.t('لا توجد شُعب بعد', 'None'), style: TextStyle(fontSize: 12, color: tokens.textSecondary))
+              else
+                for (final sec in gradeSections)
+                  InputChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.meeting_room_outlined, size: 14),
+                    label: Text(sec.name, style: const TextStyle(fontSize: 11.5)),
+                    onPressed: () => unawaited(
+                      _openUnitDialog(allUnits: allUnits, years: years, existing: sec),
+                    ),
+                  ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // Linked Subjects Row (Count + Exact Subject Names!)
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${s.t("المواد المقررة", "Subjects")} (${gradeSubjects.length}):',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: tokens.tealAccent),
+              ),
+              if (gradeSubjects.isEmpty)
+                Text(
+                  s.t('لا توجد مواد مرتبطة بهذا الصف بعد', 'No subjects assigned yet'),
+                  style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                )
+              else
+                for (final sb in gradeSubjects)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    backgroundColor: sb.stageUnitId == grade.id
+                        ? tokens.tealAccent.withAlpha(35)
+                        : tokens.cardSurface,
+                    label: Text(
+                      sb.name,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniStatPill(SeasTokens tokens, IconData icon, String label) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: tokens.subtleSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: tokens.primaryNavy),
+          const SizedBox(width: 5),
+          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ],
+      ),
     );
   }
 
@@ -752,7 +1305,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                 OutlinedButton.icon(
                   onPressed: () => unawaited(_openTermDialog(years)),
                   icon: const Icon(Icons.add_circle_outline),
-                  label: Text(s.t('إضافة فصل/فترة', 'Add Term')),
+                  label: Text(s.t('إضافة فصل دراسي (ترم)', 'Add Term')),
                 ),
               ],
             ),
@@ -828,82 +1381,25 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
     );
   }
 
-  Widget _buildUnitsTab(
-    SeasStrings s,
-    SeasTokens tokens,
-    List<AcademicUnitEntity> units,
-    List<AcademicYearEntity> years,
-  ) {
-    final byId = <String, AcademicUnitEntity>{for (final u in units) u.id: u};
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          alignment: WrapAlignment.spaceBetween,
-          children: [
-            Text(
-              s.t('الهيكل التعليمي (المراحل ← الصفوف ← الفصول والشعب)',
-                  'Educational Structure (Stages -> Levels -> Classes)'),
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-            ),
-            FilledButton.icon(
-              onPressed: () => unawaited(_openUnitDialog(allUnits: units, years: years)),
-              icon: const Icon(Icons.add),
-              label: Text(s.t('إضافة مرحلة / صف / فصل', 'Add Unit')),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (units.isEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Center(
-                child: Text(s.t(
-                  'أضف المراحل والصفوف والفصول لربط الطلاب والمعلمين بها.',
-                  'Add stages, levels, and classes to organize students and teachers.',
-                )),
-              ),
-            ),
-          )
-        else
-          for (final u in units)
-            Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: tokens.subtleSurface,
-                  foregroundColor: tokens.primaryNavy,
-                  child: Icon(
-                    u.unitLevel == 'stage'
-                        ? Icons.domain_outlined
-                        : (u.unitLevel == 'level' ? Icons.layers_outlined : Icons.meeting_room_outlined),
-                  ),
-                ),
-                title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(
-                  '${u.levelLabelAr}'
-                  '${u.parentId != null && byId[u.parentId!] != null ? " • ${s.t("تابع لـ", "Parent")}: ${byId[u.parentId!]!.name}" : ""}'
-                  '${u.code != null ? " • ${u.code}" : ""}',
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => unawaited(_openUnitDialog(allUnits: units, years: years, existing: u)),
-                ),
-              ),
-            ),
-      ],
-    );
-  }
-
   Widget _buildSubjectsTab(
     SeasStrings s,
     SeasTokens tokens,
     List<SubjectEntity> subjects,
-    List<AcademicUnitEntity> stages,
+    List<AcademicUnitEntity> stagesAndGrades,
+    List<AcademicUnitEntity> allUnits,
   ) {
+    final unitById = <String, AcademicUnitEntity>{for (final u in allUnits) u.id: u};
+    final stages = allUnits.where((u) => u.unitLevel == 'stage').toList();
+
+    final filtered = subjects.where((sb) {
+      if (_subjectScopeFilter == 'ALL') return true;
+      if (_subjectScopeFilter == 'GENERAL') return sb.stageUnitId == null;
+      if (sb.stageUnitId == _subjectScopeFilter) return true;
+      // Also match subjects bound directly to grades inside this stage!
+      final linkedUnit = sb.stageUnitId != null ? unitById[sb.stageUnitId!] : null;
+      return linkedUnit?.parentId == _subjectScopeFilter;
+    }).toList();
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -913,28 +1409,51 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
           alignment: WrapAlignment.spaceBetween,
           children: [
             Text(
-              s.t('المواد الدراسية المعتمدة', 'Subjects Directory'),
+              s.t('دليل المواد الدراسية (${filtered.length})', 'Subjects Directory (${filtered.length})'),
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
             ),
             FilledButton.icon(
-              onPressed: () => unawaited(_openSubjectDialog(stages: stages)),
+              onPressed: () => unawaited(_openSubjectDialog(stagesAndGrades: stagesAndGrades)),
               icon: const Icon(Icons.add),
               label: Text(s.t('إضافة مادة دراسية', 'Add Subject')),
             ),
           ],
         ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            ChoiceChip(
+              label: Text(s.t('الكل (${subjects.length})', 'All (${subjects.length})')),
+              selected: _subjectScopeFilter == 'ALL',
+              onSelected: (_) => setState(() => _subjectScopeFilter = 'ALL'),
+            ),
+            ChoiceChip(
+              label: Text(s.t('عام لجميع المراحل', 'General')),
+              selected: _subjectScopeFilter == 'GENERAL',
+              onSelected: (_) => setState(() => _subjectScopeFilter = 'GENERAL'),
+            ),
+            for (final st in stages)
+              ChoiceChip(
+                label: Text(st.name),
+                selected: _subjectScopeFilter == st.id,
+                onSelected: (_) => setState(() => _subjectScopeFilter = st.id),
+              ),
+          ],
+        ),
         const SizedBox(height: 12),
-        if (subjects.isEmpty)
+        if (filtered.isEmpty)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Center(
-                child: Text(s.t('لا توجد مواد دراسية بعد.', 'No subjects configured yet.')),
+                child: Text(s.t('لا توجد مواد دراسية مطابقة لهذا التصنيف.', 'No subjects found for this filter.')),
               ),
             ),
           )
         else
-          for (final subj in subjects)
+          for (final subj in filtered)
             Card(
               margin: const EdgeInsets.only(bottom: 8),
               child: ListTile(
@@ -944,10 +1463,16 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                   child: const Icon(Icons.menu_book_outlined),
                 ),
                 title: Text(subj.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text('${subj.code}${subj.nameEn != null ? " • ${subj.nameEn}" : ""}'),
+                subtitle: Text(
+                  '${subj.code}'
+                  '${subj.nameEn != null ? " • ${subj.nameEn}" : ""}'
+                  ' • ${subj.stageUnitId != null && unitById[subj.stageUnitId!] != null ? unitById[subj.stageUnitId!]!.name : s.t("عام لجميع المراحل", "All Stages")}',
+                ),
                 trailing: IconButton(
                   icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => unawaited(_openSubjectDialog(stages: stages, existing: subj)),
+                  onPressed: () => unawaited(
+                    _openSubjectDialog(stagesAndGrades: stagesAndGrades, existing: subj),
+                  ),
                 ),
               ),
             ),

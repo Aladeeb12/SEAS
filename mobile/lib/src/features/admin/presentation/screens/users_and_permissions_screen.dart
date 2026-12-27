@@ -31,11 +31,23 @@ class UsersAndPermissionsScreen extends ConsumerStatefulWidget {
 class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
+  String _roleCategory = 'all'; // all | admin | teachers | ops | portal | suspended
 
   @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  bool _matchesCategory(UserAccountEntity u, String cat) {
+    return switch (cat) {
+      'admin' => u.role.isAdmin,
+      'teachers' => u.role == AppRole.teacher,
+      'ops' => !u.role.isAdmin && u.role != AppRole.teacher && !u.role.isStudentOrGuardian,
+      'portal' => u.role.isStudentOrGuardian,
+      'suspended' => !u.isActive,
+      _ => true,
+    };
   }
 
   Future<void> _openUserDialog({
@@ -410,18 +422,23 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
           stream: userRepo.watchUsers(widget.institutionId),
           builder: (context, usersSnap) {
             final allUsers = usersSnap.data ?? const <UserAccountEntity>[];
+            final adminCount = allUsers.where((u) => _matchesCategory(u, 'admin')).length;
+            final teacherCount = allUsers.where((u) => _matchesCategory(u, 'teachers')).length;
+            final opsCount = allUsers.where((u) => _matchesCategory(u, 'ops')).length;
+            final portalCount = allUsers.where((u) => _matchesCategory(u, 'portal')).length;
+            final suspendedCount = allUsers.where((u) => _matchesCategory(u, 'suspended')).length;
+
             final q = _query.trim().toLowerCase();
-            final users = q.isEmpty
-                ? allUsers
-                : allUsers
-                    .where(
-                      (u) =>
-                          u.fullName.toLowerCase().contains(q) ||
-                          u.emailOrUsername.toLowerCase().contains(q) ||
-                          u.role.labelAr.toLowerCase().contains(q) ||
-                          u.role.labelEn.toLowerCase().contains(q),
-                    )
-                    .toList();
+            final users = allUsers.where((u) {
+              if (!_matchesCategory(u, _roleCategory)) return false;
+              if (q.isEmpty) return true;
+              return u.fullName.toLowerCase().contains(q) ||
+                  u.emailOrUsername.toLowerCase().contains(q) ||
+                  (u.phone ?? '').toLowerCase().contains(q) ||
+                  u.role.labelAr.toLowerCase().contains(q) ||
+                  u.role.labelEn.toLowerCase().contains(q);
+            }).toList();
+
             return Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -437,13 +454,14 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            s.t('المستخدمون والصلاحيات (${users.length})', 'Users & Permissions (${users.length})'),
+                            s.t('المستخدمون والصلاحيات (${users.length} / ${allUsers.length})',
+                                'Users & Permissions (${users.length} / ${allUsers.length})'),
                             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                           ),
                           Text(
                             s.t(
-                              'إدارة حسابات الكادر الإداري والمعلمين والمحاسبين مع تخصيص الصلاحيات لكل موظف.',
-                              'Manage staff, teachers, and accountants with tailored role permissions.',
+                              'تصنيف منظم لحسابات الإدارة والمعلمين والمالية والطلاب — اضغط على أيقونة الضبط لتخصيص صلاحيات أي مستخدم.',
+                              'Organized directory by role category — tap Configure to customize granular permissions.',
                             ),
                             style: TextStyle(fontSize: 12, color: tokens.textSecondary),
                           ),
@@ -457,12 +475,36 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     ],
                   ),
                   const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final cat in <(String, String)>[
+                          ('all', s.t('الكل (${allUsers.length})', 'All (${allUsers.length})')),
+                          ('admin', s.t('الإدارة ($adminCount)', 'Admins ($adminCount)')),
+                          ('teachers', s.t('المعلمون ($teacherCount)', 'Teachers ($teacherCount)')),
+                          ('ops', s.t('المالية والاختبارات ($opsCount)', 'Finance & Exams ($opsCount)')),
+                          ('portal', s.t('الطلاب وأولياء الأمور ($portalCount)', 'Students & Guardians ($portalCount)')),
+                          if (suspendedCount > 0)
+                            ('suspended', s.t('موقوفون ($suspendedCount)', 'Suspended ($suspendedCount)')),
+                        ]) ...[
+                          ChoiceChip(
+                            label: Text(cat.$2, style: const TextStyle(fontSize: 12.5)),
+                            selected: _roleCategory == cat.$1,
+                            onSelected: (_) => setState(() => _roleCategory = cat.$1),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: _searchCtrl,
                     decoration: InputDecoration(
                       isDense: true,
                       prefixIcon: const Icon(Icons.search),
-                      hintText: s.t('ابحث باسم المستخدم أو البريد أو الدور...', 'Search by name, email, or role...'),
+                      hintText: s.t('ابحث باسم المستخدم أو البريد أو الجوال...', 'Search by name, email, or phone...'),
                       suffixIcon: _query.isEmpty
                           ? null
                           : IconButton(
@@ -477,89 +519,124 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                   ),
                   const SizedBox(height: 12),
                   Expanded(
-                    child: ListView.separated(
-                      itemCount: users.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (context, idx) {
-                        final u = users[idx];
-                        final permLabels = _activePermissionBadges(s, u);
-                        return Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    CircleAvatar(
-                                      backgroundColor: u.isActive
-                                          ? (u.role.isAdmin
-                                              ? tokens.primaryNavy
-                                              : tokens.tealAccent)
-                                          : Colors.grey,
-                                      foregroundColor: Colors.white,
-                                      child: Icon(
-                                        u.role.isAdmin
-                                            ? Icons.admin_panel_settings
+                    child: users.isEmpty
+                        ? Center(
+                            child: Text(
+                              s.t('لا توجد حسابات مطابقة ضمن هذا التصنيف.', 'No accounts found in this category.'),
+                              style: TextStyle(color: tokens.textSecondary),
+                            ),
+                          )
+                        : ListView.separated(
+                            itemCount: users.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 6),
+                            itemBuilder: (context, idx) {
+                              final u = users[idx];
+                              final permLabels = _activePermissionBadges(s, u);
+                              final compactSummary = u.role.isAdmin
+                                  ? s.t('صلاحيات إدارية شاملة', 'Full Administrative Access')
+                                  : (u.role.isStudentOrGuardian
+                                      ? s.t('بوابة عرض فقط (نتائج، حضور، واجبات)', 'Read-Only Portal')
+                                      : '${permLabels.take(3).join(" • ")}'
+                                        '${permLabels.length > 3 ? " (+${permLabels.length - 3})" : ""}');
+
+                              return Card(
+                                child: ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                  leading: CircleAvatar(
+                                    backgroundColor: u.isActive
+                                        ? (u.role.isAdmin
+                                            ? tokens.primaryNavy
                                             : (u.role.isStudentOrGuardian
-                                                ? Icons.school
-                                                : Icons.person),
+                                                ? tokens.secondaryBlue
+                                                : tokens.tealAccent))
+                                        : Colors.grey,
+                                    foregroundColor: Colors.white,
+                                    child: Icon(
+                                      u.role.isAdmin
+                                          ? Icons.admin_panel_settings
+                                          : (u.role.isStudentOrGuardian
+                                              ? Icons.school
+                                              : (u.role == AppRole.teacher ? Icons.cast_for_education : Icons.person)),
+                                      size: 20,
+                                    ),
+                                  ),
+                                  title: Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          u.fullName,
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            u.fullName,
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                          ),
-                                          Text(
-                                            '${u.emailOrUsername} • ${s.isArabic ? u.role.labelAr : u.role.labelEn}'
-                                            '${u.isActive ? "" : " • (${s.t("موقوف", "Suspended")})"}',
-                                            style: TextStyle(fontSize: 12, color: tokens.textSecondary),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: s.t('تعديل الصلاحيات', 'Edit Permissions'),
-                                      icon: const Icon(Icons.tune),
-                                      onPressed: () =>
-                                          unawaited(_openUserDialog(existing: u, students: students)),
-                                    ),
-                                    if (u.id != widget.currentUserId)
-                                      Switch(
-                                        value: u.isActive,
-                                        onChanged: (v) => unawaited(
-                                          userRepo.setUserActive(
-                                            userId: u.id,
-                                            isActive: v,
-                                            actorUserId: widget.currentUserId,
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: tokens.subtleSurface,
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: tokens.borderSubtle),
+                                        ),
+                                        child: Text(
+                                          s.isArabic ? u.role.labelAr : u.role.labelEn,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: tokens.primaryNavy,
                                           ),
                                         ),
                                       ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final badge in permLabels)
-                                      Chip(
-                                        visualDensity: VisualDensity.compact,
-                                        label: Text(badge, style: const TextStyle(fontSize: 11)),
+                                      if (!u.isActive) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          s.t('(موقوف)', '(Suspended)'),
+                                          style: TextStyle(fontSize: 11, color: tokens.danger, fontWeight: FontWeight.bold),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  subtitle: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${u.emailOrUsername}${u.phone != null && u.phone!.isNotEmpty ? " • ${u.phone}" : ""}',
+                                        style: TextStyle(fontSize: 12, color: tokens.textSecondary),
                                       ),
-                                  ],
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        compactSummary,
+                                        style: TextStyle(fontSize: 11.5, color: tokens.tealAccent, fontWeight: FontWeight.w500),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: s.t('تعديل البيانات والصلاحيات', 'Edit User & Permissions'),
+                                        icon: const Icon(Icons.tune),
+                                        onPressed: () => unawaited(_openUserDialog(existing: u, students: students)),
+                                      ),
+                                      if (u.id != widget.currentUserId)
+                                        Switch(
+                                          value: u.isActive,
+                                          onChanged: (v) => unawaited(
+                                            userRepo.setUserActive(
+                                              userId: u.id,
+                                              isActive: v,
+                                              actorUserId: widget.currentUserId,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
-                              ],
-                            ),
+                              );
+                            },
                           ),
-                        );
-                      },
-                    ),
                   ),
                 ],
               ),

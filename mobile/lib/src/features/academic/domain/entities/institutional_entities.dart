@@ -104,9 +104,9 @@ class AcademicUnitEntity {
   });
 
   String get levelLabelAr => switch (unitLevel) {
-        'stage' => 'مرحلة تعليمية',
-        'level' => 'صف / مستوى',
-        'class' => 'فصل دراسي',
+        'stage' => 'مرحلة دراسية',
+        'level' => 'صف دراسي',
+        'class' => 'صف دراسي',
         'section' => 'شعبة',
         _ => unitLevel,
       };

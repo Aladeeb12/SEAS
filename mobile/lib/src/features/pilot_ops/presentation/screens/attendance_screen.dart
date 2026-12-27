@@ -118,8 +118,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         return StreamBuilder<List<AcademicUnitEntity>>(
           stream: instRepo.watchAcademicUnits(widget.institutionId),
           builder: (context, unitsSnap) {
-            final units = unitsSnap.data ?? const <AcademicUnitEntity>[];
-            final unitMap = {for (final u in units) u.id: u.name};
+            final allUnits = unitsSnap.data ?? const <AcademicUnitEntity>[];
+            final units = allUnits.where((u) => u.unitLevel != 'stage').toList();
+            final unitMap = {for (final u in allUnits) u.id: u.name};
             return StreamBuilder<List<SubjectEntity>>(
               stream: instRepo.watchSubjects(widget.institutionId),
               builder: (context, subjSnap) {
@@ -229,7 +230,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                     child: DropdownButtonFormField<String?>(
                                       value: units.any((u) => u.id == _selectedUnitId) ? _selectedUnitId : null,
                                       isDense: true,
-                                      decoration: InputDecoration(labelText: s.t('الفصل *', 'Class *')),
+                                      isExpanded: true,
+                                      decoration: InputDecoration(labelText: s.t('الصف / الشعبة *', 'Grade / Section *')),
                                       items: [
                                         for (final u in units)
                                           DropdownMenuItem<String?>(value: u.id, child: Text(u.name)),

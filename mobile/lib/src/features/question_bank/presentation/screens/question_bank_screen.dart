@@ -28,12 +28,19 @@ class QuestionBankScreen extends ConsumerStatefulWidget {
   final String institutionId;
   final String userId;
   final bool canViewAllTeachers;
+  final void Function({
+    required String title,
+    required String subjectName,
+    String? academicUnitId,
+    String? groupTopic,
+  })? onCreateExamFromBank;
 
   const QuestionBankScreen({
     super.key,
     required this.institutionId,
     required this.userId,
     this.canViewAllTeachers = false,
+    this.onCreateExamFromBank,
   });
 
   @override
@@ -44,6 +51,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   String _selectedSubject = 'الكل';
+  String _selectedGroupTitle = 'ALL';
   String _selectedTeacherFilter = 'ALL';
   bool _importing = false;
 
@@ -106,7 +114,26 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: periodCtrl,
-                    decoration: InputDecoration(labelText: s.t('الفترة / الشهر', 'Period / Month')),
+                    decoration: InputDecoration(labelText: s.t('الفترة / نوع الاختبار', 'Period / Exam Cycle')),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final preset in const [
+                        'الشهر الأول',
+                        'الشهر الثاني',
+                        'الاختبار النصفي',
+                        'نهاية الفصل الأول',
+                        'نهاية الفصل الثاني',
+                      ])
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(preset, style: const TextStyle(fontSize: 11)),
+                          onPressed: () => setDlg(() => periodCtrl.text = preset),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
@@ -190,6 +217,8 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
 
   Future<void> _openManualQuestionDialog({
     required List<SubjectEntity> allowedSubjects,
+    List<QuestionGroupEntity> groups = const <QuestionGroupEntity>[],
+    String? initialTopic,
     QuestionItemEntity? existing,
   }) async {
     final s = SeasStrings.of(context);
@@ -204,7 +233,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
     }
 
     final subjectCtrl = TextEditingController(text: selectedSubjectName ?? '');
-    final topicCtrl = TextEditingController(text: existing?.topic ?? '');
+    final topicCtrl = TextEditingController(text: existing?.topic ?? initialTopic ?? '');
     final textCtrl = TextEditingController(text: existing?.questionText ?? '');
     final marksCtrl = TextEditingController(
       text: (existing?.marks ?? 1.0).toString().replaceAll(RegExp(r'\.0$'), ''),
@@ -270,8 +299,26 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: topicCtrl,
-                    decoration: InputDecoration(labelText: s.t('الوحدة / الموضوع (اختياري)', 'Unit / Topic (optional)')),
+                    decoration: InputDecoration(
+                      labelText: s.t('بنك الاختبار / الفترة / الوحدة (مثال: الشهر الأول)', 'Exam Bank / Period / Topic'),
+                    ),
                   ),
+                  if (groups.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final g in groups.take(8))
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: const Icon(Icons.folder_outlined, size: 14),
+                            label: Text(g.title, style: const TextStyle(fontSize: 11)),
+                            onPressed: () => setDialogState(() => topicCtrl.text = g.title),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   SegmentedButton<OmrQuestionType>(
                     segments: [
@@ -565,291 +612,493 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                     final mySubjectIds = myAssigns.map((a) => a.subjectId).toSet();
                     final myUnitIds = myAssigns.map((a) => a.academicUnitId).toSet();
 
-                    final allowedSubjects = (!widget.canViewAllTeachers && mySubjectIds.isNotEmpty)
-                        ? allSubjects.where((sb) => mySubjectIds.contains(sb.id)).toList()
-                        : allSubjects;
-                    final allowedUnits = (!widget.canViewAllTeachers && myUnitIds.isNotEmpty)
-                        ? allUnits.where((u) => myUnitIds.contains(u.id)).toList()
-                        : allUnits.where((u) => u.unitLevel != 'stage').toList();
+                    // STRICT TEACHER ISOLATION:
+                    // Teachers ONLY see subjects and classes they are actively assigned to!
+                    // Never fall back to allSubjects when a teacher has zero assignments!
+                    final allowedSubjects = widget.canViewAllTeachers
+                        ? allSubjects
+                        : allSubjects.where((sb) => mySubjectIds.contains(sb.id)).toList();
+                    final allowedUnits = widget.canViewAllTeachers
+                        ? allUnits.where((u) => u.unitLevel != 'stage').toList()
+                        : allUnits.where((u) => myUnitIds.contains(u.id)).toList();
+                    final teacherUnassigned = !widget.canViewAllTeachers && allowedSubjects.isEmpty;
 
-                    final scopedSubjectNames = (!widget.canViewAllTeachers && mySubjectIds.isNotEmpty)
-                        ? allowedSubjects.map((sb) => sb.name).toSet()
-                        : null;
-
-                    return StreamBuilder<List<QuestionItemEntity>>(
-                      stream: repo.watchQuestions(
-                        widget.institutionId,
-                        createdByIds: widget.canViewAllTeachers ? null : myIds,
-                        allowedSubjectNames: scopedSubjectNames,
-                      ),
-                      builder: (context, snapshot) {
-                        final all = snapshot.data ?? const <QuestionItemEntity>[];
-                        final subjects = <String>{
-                          'الكل',
-                          ...allowedSubjects.map((sb) => sb.name),
-                          ...all.map((q) => q.subjectName),
-                        }.toList();
-                        final authorIds = all.map((q) => q.createdBy).whereType<String>().toSet().toList();
-
-                        final filtered = all.where((q) {
-                          final subjectMatch = _selectedSubject == 'الكل' || q.subjectName == _selectedSubject;
-                          if (!subjectMatch) return false;
-                          if (widget.canViewAllTeachers &&
-                              _selectedTeacherFilter != 'ALL' &&
-                              q.createdBy != _selectedTeacherFilter) {
-                            return false;
-                          }
-                          if (_query.isEmpty) return true;
-                          final low = _query.toLowerCase();
-                          return q.questionText.toLowerCase().contains(low) ||
-                              q.subjectName.toLowerCase().contains(low) ||
-                              (q.topic?.toLowerCase().contains(low) ?? false);
-                        }).toList();
-
-                        return Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                alignment: WrapAlignment.spaceBetween,
-                                crossAxisAlignment: WrapCrossAlignment.center,
+                    if (teacherUnassigned) {
+                      return Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 460),
+                          child: Card(
+                            margin: const EdgeInsets.all(24),
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        widget.canViewAllTeachers
-                                            ? s.t('بنك الأسئلة المؤسسي (${filtered.length})',
-                                                'Institutional Question Bank (${filtered.length})')
-                                            : s.t('بنك أسئلتي (${filtered.length})',
-                                                'My Question Bank (${filtered.length})'),
-                                        style: const TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.bold,
-                                          color: SeasTheme.navyPrimary,
-                                        ),
-                                      ),
-                                      Text(
-                                        widget.canViewAllTeachers
-                                            ? s.t('مرتبط بالمعلمين والمواد الدراسية — يمكنك التصفية حسب المعلم أو المادة.',
-                                                'Linked by teacher and subject — filter by instructor or subject.')
-                                            : s.t(
-                                                'خاص بك ومرتبط بموادك المكلّف بتدريسها (${allowedSubjects.map((e) => e.name).join("، ")}).',
-                                                'Private to you & scoped to your assigned subjects.',
-                                              ),
-                                        style: TextStyle(fontSize: 12, color: tokens.textSecondary),
-                                      ),
-                                    ],
+                                  Icon(Icons.lock_person_outlined, size: 48, color: tokens.primaryNavy),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    s.t('لم يتم تكليفك بمواد دراسية بعد', 'No Assigned Subjects Yet'),
+                                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                    textAlign: TextAlign.center,
                                   ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    s.t(
+                                      'حفاظاً على تنظيم بنوك الأسئلة، يظهر للمعلم فقط المواد والصفوف المكلّف بتدريسها. يرجى التواصل مع إدارة المدرسة لإسناد موادك وفصولك.',
+                                      'To keep question banks properly scoped, teachers only access subjects assigned to them. Please ask school administration to assign your subjects and classes.',
+                                    ),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: tokens.textSecondary, fontSize: 13),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+
+                    final scopedSubjectNames = widget.canViewAllTeachers
+                        ? null
+                        : allowedSubjects.map((sb) => sb.name).toSet();
+                    final subjectById = <String, SubjectEntity>{for (final sb in allSubjects) sb.id: sb};
+                    final unitById = <String, AcademicUnitEntity>{for (final u in allUnits) u.id: u};
+
+                    return StreamBuilder<List<QuestionGroupEntity>>(
+                      stream: s2Repo.watchQuestionGroups(widget.institutionId),
+                      builder: (context, groupSnap) {
+                        final allGroups = groupSnap.data ?? const <QuestionGroupEntity>[];
+                        final scopedGroups = widget.canViewAllTeachers
+                            ? allGroups
+                            : allGroups.where((g) => mySubjectIds.contains(g.subjectId)).toList();
+
+                        return StreamBuilder<List<QuestionItemEntity>>(
+                          stream: repo.watchQuestions(
+                            widget.institutionId,
+                            createdByIds: widget.canViewAllTeachers ? null : myIds,
+                            allowedSubjectNames: scopedSubjectNames,
+                          ),
+                          builder: (context, snapshot) {
+                            final all = snapshot.data ?? const <QuestionItemEntity>[];
+                            final subjects = <String>{
+                              'الكل',
+                              ...allowedSubjects.map((sb) => sb.name),
+                            }.toList();
+                            final activeSubject = subjects.contains(_selectedSubject) ? _selectedSubject : 'الكل';
+                            final authorIds = all.map((q) => q.createdBy).whereType<String>().toSet().toList();
+
+                            final filtered = all.where((q) {
+                              final subjectMatch = activeSubject == 'الكل' || q.subjectName == activeSubject;
+                              if (!subjectMatch) return false;
+                              if (_selectedGroupTitle != 'ALL' && (q.topic?.trim() ?? '') != _selectedGroupTitle) {
+                                return false;
+                              }
+                              if (widget.canViewAllTeachers &&
+                                  _selectedTeacherFilter != 'ALL' &&
+                                  q.createdBy != _selectedTeacherFilter) {
+                                return false;
+                              }
+                              if (_query.isEmpty) return true;
+                              final low = _query.toLowerCase();
+                              return q.questionText.toLowerCase().contains(low) ||
+                                  q.subjectName.toLowerCase().contains(low) ||
+                                  (q.topic?.toLowerCase().contains(low) ?? false);
+                            }).toList();
+
+                            return Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
                                   Wrap(
                                     spacing: 8,
                                     runSpacing: 8,
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
-                                      OutlinedButton.icon(
-                                        onPressed: () => unawaited(_openCreateQuestionGroupDialog(
-                                          allowedSubjects: allowedSubjects,
-                                          allowedUnits: allowedUnits,
-                                          teachers: profiles,
-                                          myTeacherProfile: myProfile,
-                                        )),
-                                        icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-                                        label: Text(s.t('مجموعة أسئلة', 'Question Group')),
-                                      ),
-                                      OutlinedButton.icon(
-                                        onPressed: () => unawaited(_downloadExcelTemplate()),
-                                        icon: const Icon(Icons.download, size: 18),
-                                        label: Text(s.t('قالب Excel', 'Excel Template')),
-                                      ),
-                                      OutlinedButton.icon(
-                                        onPressed: _importing
-                                            ? null
-                                            : () => unawaited(_importQuestionsFile(allowedSubjects: allowedSubjects)),
-                                        icon: const Icon(Icons.upload_file, size: 18),
-                                        label: Text(_importing
-                                            ? s.t('جاري الاستيراد...', 'Importing...')
-                                            : s.t('استيراد Excel / CSV', 'Import Excel / CSV')),
-                                      ),
-                                      FilledButton.icon(
-                                        onPressed: () => unawaited(
-                                          _openManualQuestionDialog(allowedSubjects: allowedSubjects),
-                                        ),
-                                        icon: const Icon(Icons.add, size: 18),
-                                        label: Text(s.t('إضافة سؤال', 'Add Question')),
-                                        style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _searchCtrl,
-                                      decoration: InputDecoration(
-                                        isDense: true,
-                                        hintText: s.t(
-                                          'ابحث في نص السؤال أو المادة الدراسية...',
-                                          'Search question text or subject...',
-                                        ),
-                                        prefixIcon: const Icon(Icons.search),
-                                      ),
-                                      onChanged: (v) => setState(() => _query = v.trim()),
-                                    ),
-                                  ),
-                                  if (widget.canViewAllTeachers && authorIds.isNotEmpty) ...[
-                                    const SizedBox(width: 10),
-                                    SizedBox(
-                                      width: 220,
-                                      child: DropdownButtonFormField<String>(
-                                        value: (_selectedTeacherFilter == 'ALL' ||
-                                                authorIds.contains(_selectedTeacherFilter))
-                                            ? _selectedTeacherFilter
-                                            : 'ALL',
-                                        decoration: InputDecoration(
-                                          isDense: true,
-                                          labelText: s.t('تصفية حسب المعلم', 'Filter by Teacher'),
-                                        ),
-                                        items: [
-                                          DropdownMenuItem<String>(
-                                            value: 'ALL',
-                                            child: Text(s.t('جميع المعلمين', 'All Teachers')),
-                                          ),
-                                          for (final aid in authorIds)
-                                            DropdownMenuItem<String>(
-                                              value: aid,
-                                              child: Text(teacherNameById[aid] ?? s.t('معلم', 'Instructor')),
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            widget.canViewAllTeachers
+                                                ? s.t('بنوك الأسئلة المؤسسية (${filtered.length} سؤالاً)',
+                                                    'Institutional Question Banks (${filtered.length})')
+                                                : s.t('بنوك أسئلتي (${filtered.length} سؤالاً)',
+                                                    'My Question Banks (${filtered.length})'),
+                                            style: const TextStyle(
+                                              fontSize: 17,
+                                              fontWeight: FontWeight.bold,
+                                              color: SeasTheme.navyPrimary,
                                             ),
+                                          ),
+                                          Text(
+                                            widget.canViewAllTeachers
+                                                ? s.t('منظمة حسب المادة والفترة (شهري / نصفي / نهائي) ومربوطة بتوليد الاختبارات.',
+                                                    'Organized by subject & exam cycle and directly linked to exam generation.')
+                                                : s.t(
+                                                    'موادك المكلّف بها فقط: ${allowedSubjects.map((e) => e.name).join("، ")}',
+                                                    'Your assigned subjects only: ${allowedSubjects.map((e) => e.name).join(", ")}',
+                                                  ),
+                                            style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                                          ),
                                         ],
-                                        onChanged: (v) {
-                                          if (v != null) setState(() => _selectedTeacherFilter = v);
-                                        },
                                       ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              if (subjects.length > 1) ...[
-                                const SizedBox(height: 8),
-                                SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    children: [
-                                      for (final subj in subjects)
-                                        Padding(
-                                          padding: const EdgeInsetsDirectional.only(end: 6),
-                                          child: ChoiceChip(
-                                            label: Text(subj),
-                                            selected: _selectedSubject == subj,
-                                            onSelected: (_) => setState(() => _selectedSubject = subj),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          FilledButton.tonalIcon(
+                                            onPressed: () => unawaited(_openCreateQuestionGroupDialog(
+                                              allowedSubjects: allowedSubjects,
+                                              allowedUnits: allowedUnits,
+                                              teachers: profiles,
+                                              myTeacherProfile: myProfile,
+                                            )),
+                                            icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                                            label: Text(s.t('بنك لاختبار/فترة', 'New Exam Bank')),
                                           ),
-                                        ),
+                                          OutlinedButton.icon(
+                                            onPressed: () => unawaited(_downloadExcelTemplate()),
+                                            icon: const Icon(Icons.download, size: 18),
+                                            label: Text(s.t('قالب Excel', 'Excel Template')),
+                                          ),
+                                          OutlinedButton.icon(
+                                            onPressed: _importing
+                                                ? null
+                                                : () => unawaited(_importQuestionsFile(allowedSubjects: allowedSubjects)),
+                                            icon: const Icon(Icons.upload_file, size: 18),
+                                            label: Text(_importing
+                                                ? s.t('جاري الاستيراد...', 'Importing...')
+                                                : s.t('استيراد Excel / CSV', 'Import Excel / CSV')),
+                                          ),
+                                          FilledButton.icon(
+                                            onPressed: () => unawaited(
+                                              _openManualQuestionDialog(
+                                                allowedSubjects: allowedSubjects,
+                                                groups: scopedGroups,
+                                                initialTopic: _selectedGroupTitle == 'ALL' ? null : _selectedGroupTitle,
+                                              ),
+                                            ),
+                                            icon: const Icon(Icons.add, size: 18),
+                                            label: Text(s.t('إضافة سؤال', 'Add Question')),
+                                            style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
+                                          ),
+                                        ],
+                                      ),
                                     ],
                                   ),
-                                ),
-                              ],
-                              const SizedBox(height: 10),
-                              Expanded(
-                                child: filtered.isEmpty
-                                    ? Center(
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const Icon(Icons.quiz_outlined, size: 56, color: SeasTheme.tealSecondary),
-                                            const SizedBox(height: 10),
-                                            Text(
-                                              s.t('لا توجد أسئلة مطابقة حالياً', 'No matching questions yet'),
-                                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                                            ),
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              s.t(
-                                                'أضف أسئلتك يدوياً أو استوردها من ملف Excel المرتبط بموادك لتوليد الاختبارات بضغطة زر.',
-                                                'Add questions manually or import from Excel for your subjects to generate exams in one click.',
-                                              ),
-                                              textAlign: TextAlign.center,
-                                              style: const TextStyle(color: Colors.black54),
-                                            ),
-                                          ],
-                                        ),
-                                      )
-                                    : ListView.separated(
-                                        itemCount: filtered.length,
-                                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                                  // Period-Scoped Question Bank Groups Shelf (e.g. Month 1, Midterm, Final)
+                                  if (scopedGroups.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    SizedBox(
+                                      height: 92,
+                                      child: ListView.separated(
+                                        scrollDirection: Axis.horizontal,
+                                        itemCount: scopedGroups.length + 1,
+                                        separatorBuilder: (_, __) => const SizedBox(width: 8),
                                         itemBuilder: (context, idx) {
-                                          final q = filtered[idx];
-                                          final authorLabel = q.createdBy != null ? teacherNameById[q.createdBy!] : null;
-                                          return Card(
-                                            child: ListTile(
-                                              title: Text(
-                                                q.questionText,
-                                                style: const TextStyle(fontWeight: FontWeight.bold),
-                                              ),
-                                              subtitle: Text(
-                                                '${q.subjectName}'
-                                                '${authorLabel != null ? " • $authorLabel" : ""}'
-                                                ' • ${q.questionType == OmrQuestionType.trueFalse ? s.t("صح/خطأ", "T/F") : s.t("اختيار متعدد", "MCQ")}'
-                                                ' • ${s.t("الإجابة", "Ans")}: (${q.correctOption})'
-                                                ' • ${s.t("الدرجة", "Marks")}: ${q.marks}'
-                                                ' • ${q.difficultyLabelAr}',
-                                              ),
-                                              trailing: Wrap(
-                                                spacing: 2,
-                                                children: [
-                                                  IconButton(
-                                                    icon: const Icon(Icons.edit_outlined),
-                                                    onPressed: () => unawaited(
-                                                      _openManualQuestionDialog(
-                                                        allowedSubjects: allowedSubjects,
-                                                        existing: q,
+                                          if (idx == 0) {
+                                            final isAll = _selectedGroupTitle == 'ALL';
+                                            return InkWell(
+                                              onTap: () => setState(() => _selectedGroupTitle = 'ALL'),
+                                              borderRadius: BorderRadius.circular(10),
+                                              child: Container(
+                                                width: 145,
+                                                padding: const EdgeInsets.all(10),
+                                                decoration: BoxDecoration(
+                                                  color: isAll ? tokens.primaryNavy : tokens.cardSurface,
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  border: Border.all(color: tokens.borderSubtle),
+                                                ),
+                                                child: Column(
+                                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                                  mainAxisAlignment: MainAxisAlignment.center,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.all_inbox_outlined,
+                                                      size: 20,
+                                                      color: isAll ? Colors.white : tokens.primaryNavy,
+                                                    ),
+                                                    const SizedBox(height: 4),
+                                                    Text(
+                                                      s.t('كل البنوك', 'All Banks'),
+                                                      style: TextStyle(
+                                                        fontWeight: FontWeight.bold,
+                                                        fontSize: 13,
+                                                        color: isAll ? Colors.white : tokens.primaryNavy,
                                                       ),
                                                     ),
-                                                  ),
-                                                  IconButton(
-                                                    icon: const Icon(Icons.delete_outline, color: SeasTheme.dangerRed),
-                                                    tooltip: s.t('حذف السؤال', 'Delete Question'),
-                                                    onPressed: () async {
-                                                      final confirmed = await showDialog<bool>(
-                                                        context: context,
-                                                        builder: (ctx) => AlertDialog(
-                                                          title: Text(s.t('تأكيد حذف السؤال', 'Confirm Delete Question')),
-                                                          content: Text(s.t(
-                                                            'هل تريد حذف هذا السؤال من بنك الأسئلة؟',
-                                                            'Are you sure you want to delete this question?',
-                                                          )),
-                                                          actions: [
-                                                            TextButton(
-                                                              onPressed: () => Navigator.of(ctx).pop(false),
-                                                              child: Text(s.cancel),
-                                                            ),
-                                                            FilledButton(
-                                                              style: FilledButton.styleFrom(
-                                                                backgroundColor: SeasTheme.dangerRed,
-                                                              ),
-                                                              onPressed: () => Navigator.of(ctx).pop(true),
-                                                              child: Text(s.t('حذف', 'Delete')),
-                                                            ),
-                                                          ],
+                                                    Text(
+                                                      '${all.length} ${s.t("سؤالاً", "Qs")}',
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        color: isAll ? Colors.white70 : tokens.textSecondary,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                          final g = scopedGroups[idx - 1];
+                                          final isSelected = _selectedGroupTitle == g.title;
+                                          final subName = subjectById[g.subjectId]?.name ?? '';
+                                          final unitName = g.academicUnitId != null ? unitById[g.academicUnitId!]?.name : null;
+                                          final qInGroup = all.where((q) => (q.topic?.trim() ?? '') == g.title).length;
+
+                                          return InkWell(
+                                            onTap: () => setState(() {
+                                              _selectedGroupTitle = isSelected ? 'ALL' : g.title;
+                                              if (!isSelected && subName.isNotEmpty) {
+                                                _selectedSubject = subName;
+                                              }
+                                            }),
+                                            borderRadius: BorderRadius.circular(10),
+                                            child: Container(
+                                              width: 240,
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              decoration: BoxDecoration(
+                                                color: isSelected
+                                                    ? tokens.tealAccent.withAlpha(30)
+                                                    : tokens.cardSurface,
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: isSelected ? tokens.tealAccent : tokens.borderSubtle,
+                                                  width: isSelected ? 1.5 : 1,
+                                                ),
+                                              ),
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          g.title,
+                                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
                                                         ),
-                                                      );
-                                                      if (confirmed == true) {
-                                                        await repo.softDeleteQuestion(q.id);
-                                                      }
-                                                    },
+                                                      ),
+                                                      if (g.periodLabel != null && g.periodLabel!.isNotEmpty)
+                                                        Container(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                                          decoration: BoxDecoration(
+                                                            color: tokens.subtleSurface,
+                                                            borderRadius: BorderRadius.circular(8),
+                                                          ),
+                                                          child: Text(
+                                                            g.periodLabel!,
+                                                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+                                                          ),
+                                                        ),
+                                                    ],
                                                   ),
+                                                  Text(
+                                                    '$subName${unitName != null ? " • $unitName" : ""} • $qInGroup ${s.t("سؤال", "Q")}',
+                                                    style: TextStyle(fontSize: 11, color: tokens.textSecondary),
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                  if (widget.onCreateExamFromBank != null)
+                                                    Align(
+                                                      alignment: AlignmentDirectional.centerEnd,
+                                                      child: InkWell(
+                                                        onTap: () => widget.onCreateExamFromBank!(
+                                                          title: g.title,
+                                                          subjectName: subName,
+                                                          academicUnitId: g.academicUnitId,
+                                                          groupTopic: g.title,
+                                                        ),
+                                                        child: Text(
+                                                          s.t('← توليد اختبار من هذا البنك', 'Create Exam from Bank →'),
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            fontWeight: FontWeight.bold,
+                                                            color: tokens.primaryNavy,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
                                                 ],
                                               ),
                                             ),
                                           );
                                         },
                                       ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          controller: _searchCtrl,
+                                          decoration: InputDecoration(
+                                            isDense: true,
+                                            hintText: s.t(
+                                              'ابحث في نص السؤال أو المادة أو الفترة...',
+                                              'Search question text, subject, or period...',
+                                            ),
+                                            prefixIcon: const Icon(Icons.search),
+                                          ),
+                                          onChanged: (v) => setState(() => _query = v.trim()),
+                                        ),
+                                      ),
+                                      if (widget.canViewAllTeachers && authorIds.isNotEmpty) ...[
+                                        const SizedBox(width: 10),
+                                        SizedBox(
+                                          width: 220,
+                                          child: DropdownButtonFormField<String>(
+                                            value: (_selectedTeacherFilter == 'ALL' ||
+                                                    authorIds.contains(_selectedTeacherFilter))
+                                                ? _selectedTeacherFilter
+                                                : 'ALL',
+                                            decoration: InputDecoration(
+                                              isDense: true,
+                                              labelText: s.t('تصفية حسب المعلم', 'Filter by Teacher'),
+                                            ),
+                                            items: [
+                                              DropdownMenuItem<String>(
+                                                value: 'ALL',
+                                                child: Text(s.t('جميع المعلمين', 'All Teachers')),
+                                              ),
+                                              for (final aid in authorIds)
+                                                DropdownMenuItem<String>(
+                                                  value: aid,
+                                                  child: Text(teacherNameById[aid] ?? s.t('معلم', 'Instructor')),
+                                                ),
+                                            ],
+                                            onChanged: (v) {
+                                              if (v != null) setState(() => _selectedTeacherFilter = v);
+                                            },
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  if (subjects.length > 1) ...[
+                                    const SizedBox(height: 8),
+                                    SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      child: Row(
+                                        children: [
+                                          for (final subj in subjects)
+                                            Padding(
+                                              padding: const EdgeInsetsDirectional.only(end: 6),
+                                              child: ChoiceChip(
+                                                label: Text(subj),
+                                                selected: activeSubject == subj,
+                                                onSelected: (_) => setState(() => _selectedSubject = subj),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 10),
+                                  Expanded(
+                                    child: filtered.isEmpty
+                                        ? Center(
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Icon(Icons.quiz_outlined, size: 56, color: SeasTheme.tealSecondary),
+                                                const SizedBox(height: 10),
+                                                Text(
+                                                  s.t('لا توجد أسئلة مطابقة حالياً', 'No matching questions yet'),
+                                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                                ),
+                                                const SizedBox(height: 6),
+                                                Text(
+                                                  s.t(
+                                                    'أنشئ بنكاً لاختبار محدد (مثلاً: الشهر الأول أو نهاية الفصل) وأضف أسئلتك يدوياً أو عبر Excel.',
+                                                    'Create a period bank (e.g. Month 1 or Final) and add or import questions.',
+                                                  ),
+                                                  textAlign: TextAlign.center,
+                                                  style: const TextStyle(color: Colors.black54),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        : ListView.separated(
+                                            itemCount: filtered.length,
+                                            separatorBuilder: (_, __) => const SizedBox(height: 8),
+                                            itemBuilder: (context, idx) {
+                                              final q = filtered[idx];
+                                              final authorLabel = q.createdBy != null ? teacherNameById[q.createdBy!] : null;
+                                              return Card(
+                                                child: ListTile(
+                                                  title: Text(
+                                                    q.questionText,
+                                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                                                  ),
+                                                  subtitle: Text(
+                                                    '${q.subjectName}'
+                                                    '${q.topic != null && q.topic!.isNotEmpty ? " • ${q.topic}" : ""}'
+                                                    '${authorLabel != null ? " • $authorLabel" : ""}'
+                                                    ' • ${q.questionType == OmrQuestionType.trueFalse ? s.t("صح/خطأ", "T/F") : s.t("اختيار متعدد", "MCQ")}'
+                                                    ' • ${s.t("الإجابة", "Ans")}: (${q.correctOption})'
+                                                    ' • ${s.t("الدرجة", "Marks")}: ${q.marks}'
+                                                    ' • ${q.difficultyLabelAr}',
+                                                  ),
+                                                  trailing: Wrap(
+                                                    spacing: 2,
+                                                    children: [
+                                                      IconButton(
+                                                        icon: const Icon(Icons.edit_outlined),
+                                                        onPressed: () => unawaited(
+                                                          _openManualQuestionDialog(
+                                                            allowedSubjects: allowedSubjects,
+                                                            groups: scopedGroups,
+                                                            existing: q,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      IconButton(
+                                                        icon: const Icon(Icons.delete_outline, color: SeasTheme.dangerRed),
+                                                        tooltip: s.t('حذف السؤال', 'Delete Question'),
+                                                        onPressed: () async {
+                                                          final confirmed = await showDialog<bool>(
+                                                            context: context,
+                                                            builder: (ctx) => AlertDialog(
+                                                              title: Text(s.t('تأكيد حذف السؤال', 'Confirm Delete Question')),
+                                                              content: Text(s.t(
+                                                                'هل تريد حذف هذا السؤال من بنك الأسئلة؟',
+                                                                'Are you sure you want to delete this question?',
+                                                              )),
+                                                              actions: [
+                                                                TextButton(
+                                                                  onPressed: () => Navigator.of(ctx).pop(false),
+                                                                  child: Text(s.cancel),
+                                                                ),
+                                                                FilledButton(
+                                                                  style: FilledButton.styleFrom(
+                                                                    backgroundColor: SeasTheme.dangerRed,
+                                                                  ),
+                                                                  onPressed: () => Navigator.of(ctx).pop(true),
+                                                                  child: Text(s.t('حذف', 'Delete')),
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          );
+                                                          if (confirmed == true) {
+                                                            await repo.softDeleteQuestion(q.id);
+                                                          }
+                                                        },
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            );
+                          },
                         );
                       },
                     );

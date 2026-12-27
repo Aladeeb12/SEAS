@@ -48,6 +48,8 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
   final TextEditingController _policyThresholdCtrl = TextEditingController(text: '0');
   final TextEditingController _accountSearchCtrl = TextEditingController();
   String _accountQuery = '';
+  String _feeStatusFilter = 'ALL'; // ALL | paid | due | exempted
+  String _feeClassFilter = 'ALL';
   String _policyMode = 'unrestricted';
   bool _policyIsActive = false;
   bool _policyHydrated = false;
@@ -582,16 +584,46 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
     Map<String, StudentEntity> stuMap,
     List<AcademicYearEntity> years,
   ) {
+    final classOptions = <String>{
+      'ALL',
+      for (final a in accounts)
+        if ((stuMap[a.studentId]?.classSection ?? '').trim().isNotEmpty)
+          stuMap[a.studentId]!.classSection!.trim(),
+    }.toList();
+    final activeClassFilter = classOptions.contains(_feeClassFilter) ? _feeClassFilter : 'ALL';
+
     final q = _accountQuery.trim().toLowerCase();
-    final filteredAccounts = q.isEmpty
-        ? accounts
-        : accounts.where((a) {
-            final st = stuMap[a.studentId];
-            final name = st?.fullName.toLowerCase() ?? '';
-            final num = st?.academicNumber.toLowerCase() ?? '';
-            final cls = st?.classSection?.toLowerCase() ?? '';
-            return name.contains(q) || num.contains(q) || cls.contains(q);
-          }).toList();
+    final filteredAccounts = accounts.where((a) {
+      final st = stuMap[a.studentId];
+      if (activeClassFilter != 'ALL' && (st?.classSection?.trim() ?? '') != activeClassFilter) {
+        return false;
+      }
+      if (_feeStatusFilter == 'paid' && !(a.accountStatus == 'clear' || a.accountStatus == 'paid')) {
+        return false;
+      }
+      if (_feeStatusFilter == 'due' && (a.isExempted || a.balanceDue <= 0)) {
+        return false;
+      }
+      if (_feeStatusFilter == 'exempted' && !a.isExempted) {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      final name = st?.fullName.toLowerCase() ?? '';
+      final num = st?.academicNumber.toLowerCase() ?? '';
+      final cls = st?.classSection?.toLowerCase() ?? '';
+      return name.contains(q) || num.contains(q) || cls.contains(q);
+    }).toList();
+
+    var totalCharged = 0.0;
+    var totalPaid = 0.0;
+    var totalDue = 0.0;
+    for (final a in filteredAccounts) {
+      totalCharged += a.totalCharged;
+      totalPaid += a.totalPaid;
+      totalDue += a.balanceDue;
+    }
+    final collectionPct = totalCharged > 0 ? ((totalPaid / totalCharged) * 100).clamp(0, 100) : 0.0;
+    final displayCurrency = filteredAccounts.isNotEmpty ? filteredAccounts.first.currencyCode : 'YER';
 
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -621,7 +653,12 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                             .watchAcademicUnits(widget.institutionId)
                             .first;
                         if (!mounted) return;
-                        unawaited(_openBatchGenerateDialog(years: years, units: units));
+                        unawaited(
+                          _openBatchGenerateDialog(
+                            years: years,
+                            units: units.where((u) => u.unitLevel != 'stage').toList(),
+                          ),
+                        );
                       },
                       icon: const Icon(Icons.layers_outlined),
                       label: Text(s.t('إصدار رسوم جماعية', 'Batch Generate')),
@@ -636,23 +673,95 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
             ],
           ),
           const SizedBox(height: 10),
-          TextField(
-            controller: _accountSearchCtrl,
-            decoration: InputDecoration(
-              isDense: true,
-              prefixIcon: const Icon(Icons.search),
-              hintText: s.t('ابحث باسم الطالب أو الرقم الأكاديمي أو الصف...', 'Search student name, ID, or class...'),
-              suffixIcon: _accountQuery.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.clear),
-                      onPressed: () {
-                        _accountSearchCtrl.clear();
-                        setState(() => _accountQuery = '');
-                      },
-                    ),
-            ),
-            onChanged: (v) => setState(() => _accountQuery = v),
+          // Financial Summary KPI Strip
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _feeKpiTile(
+                tokens,
+                label: s.t('إجمالي المستحق', 'Total Billed'),
+                value: '${totalCharged.toStringAsFixed(0)} $displayCurrency',
+                color: tokens.primaryNavy,
+              ),
+              _feeKpiTile(
+                tokens,
+                label: s.t('إجمالي المحصّل', 'Total Collected'),
+                value: '${totalPaid.toStringAsFixed(0)} $displayCurrency',
+                color: tokens.success,
+              ),
+              _feeKpiTile(
+                tokens,
+                label: s.t('المتبقي للتحصيل', 'Outstanding'),
+                value: '${totalDue.toStringAsFixed(0)} $displayCurrency',
+                color: totalDue > 0 ? tokens.warning : tokens.success,
+              ),
+              _feeKpiTile(
+                tokens,
+                label: s.t('نسبة التحصيل', 'Collection %'),
+                value: '${collectionPct.toStringAsFixed(1)}%',
+                color: tokens.tealAccent,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SizedBox(
+                width: 260,
+                child: TextField(
+                  controller: _accountSearchCtrl,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: s.t('ابحث باسم الطالب أو الرقم أو الصف...', 'Search student, ID, or class...'),
+                    suffixIcon: _accountQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _accountSearchCtrl.clear();
+                              setState(() => _accountQuery = '');
+                            },
+                          ),
+                  ),
+                  onChanged: (v) => setState(() => _accountQuery = v),
+                ),
+              ),
+              if (classOptions.length > 1)
+                SizedBox(
+                  width: 210,
+                  child: DropdownButtonFormField<String>(
+                    value: activeClassFilter,
+                    isDense: true,
+                    isExpanded: true,
+                    decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
+                    items: [
+                      DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('جميع الصفوف', 'All Classes'))),
+                      for (final c in classOptions.where((x) => x != 'ALL'))
+                        DropdownMenuItem<String>(value: c, child: Text(c)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _feeClassFilter = v);
+                    },
+                  ),
+                ),
+              for (final stOpt in <(String, String)>[
+                ('ALL', s.t('الكل', 'All')),
+                ('due', s.t('متبقي', 'Due')),
+                ('paid', s.t('مسدّد', 'Paid')),
+                ('exempted', s.t('معفى', 'Exempt')),
+              ])
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(stOpt.$2, style: const TextStyle(fontSize: 12)),
+                  selected: _feeStatusFilter == stOpt.$1,
+                  onSelected: (_) => setState(() => _feeStatusFilter = stOpt.$1),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           Expanded(
@@ -695,6 +804,34 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                       );
                     },
                   ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _feeKpiTile(
+    SeasTokens tokens, {
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: tokens.cardSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: TextStyle(fontSize: 11, color: tokens.textSecondary)),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color),
           ),
         ],
       ),

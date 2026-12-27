@@ -188,10 +188,9 @@ class DriftQuestionBankRepository implements QuestionBankRepository {
     return Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(csv)]);
   }
 
-  /// Parses an automated CSV/TXT question file (supports MCQ & TRUE_FALSE in Arabic or English).
+  /// Parses an automated CSV/TXT question file (UTF-8, UTF-16, or Windows-1256 Arabic ANSI).
   static List<ImportedQuestionDraft> parseQuestionsCsv(Uint8List bytes) {
-    var content = utf8.decode(bytes, allowMalformed: true);
-    if (content.startsWith('\uFEFF')) content = content.substring(1);
+    final content = OfflineXlsxGradebookExporter.decodeArabicTextBytes(bytes);
 
     final lines = const LineSplitter()
         .convert(content)
@@ -200,7 +199,10 @@ class DriftQuestionBankRepository implements QuestionBankRepository {
         .toList();
     if (lines.isEmpty) return const [];
 
-    final delimiter = lines.first.contains(';') && !lines.first.contains(',') ? ';' : ',';
+    final firstLine = lines.first;
+    final delimiter = firstLine.contains('\t')
+        ? '\t'
+        : (firstLine.contains(';') && !firstLine.contains(',') ? ';' : ',');
     final drafts = <ImportedQuestionDraft>[];
 
     for (var i = 0; i < lines.length; i++) {
