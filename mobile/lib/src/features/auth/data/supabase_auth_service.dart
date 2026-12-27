@@ -134,24 +134,15 @@ class SupabaseAuthService {
 
     final rawCode = institutionCode.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '');
     final baseCode = rawCode.isEmpty ? 'school' : rawCode;
-    final uniqueCode = '$baseCode-${_uuid.v4().substring(0, 4)}';
+    final uniqueCode = '$baseCode-${_uuid.v4().substring(0, 6)}';
 
     final inst = await studentRepo.upsertInstitution(
       id: _uuid.v4(),
-      code: rawCode.isEmpty ? uniqueCode : rawCode,
+      code: uniqueCode,
       name: institutionName.trim(),
       institutionType: institutionType,
       academicYear: '${DateTime.now().year}-${DateTime.now().year + 1}',
-    ).catchError((_) async {
-      // If the chosen code already exists locally, append a clean unique suffix instead of crashing!
-      return studentRepo.upsertInstitution(
-        id: _uuid.v4(),
-        code: uniqueCode,
-        name: institutionName.trim(),
-        institutionType: institutionType,
-        academicYear: '${DateTime.now().year}-${DateTime.now().year + 1}',
-      );
-    });
+    );
 
     final user = await userRepo.upsertUser(
       institutionId: inst.id,
