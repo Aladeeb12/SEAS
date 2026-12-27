@@ -821,7 +821,7 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
       decoration: BoxDecoration(
         color: tokens.cardSurface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: tokens.borderSubtle),
+        border: Border.all(color: tokens.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

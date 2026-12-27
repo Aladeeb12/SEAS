@@ -1141,7 +1141,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
       decoration: BoxDecoration(
         color: tokens.subtleSurface.withAlpha(110),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: tokens.borderSubtle),
+        border: Border.all(color: tokens.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1251,7 +1251,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
       decoration: BoxDecoration(
         color: tokens.subtleSurface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: tokens.borderSubtle),
+        border: Border.all(color: tokens.cardBorder),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

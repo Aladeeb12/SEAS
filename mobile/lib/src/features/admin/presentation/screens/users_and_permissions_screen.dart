@@ -575,7 +575,7 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                                         decoration: BoxDecoration(
                                           color: tokens.subtleSurface,
                                           borderRadius: BorderRadius.circular(12),
-                                          border: Border.all(color: tokens.borderSubtle),
+                                          border: Border.all(color: tokens.cardBorder),
                                         ),
                                         child: Text(
                                           s.isArabic ? u.role.labelAr : u.role.labelEn,

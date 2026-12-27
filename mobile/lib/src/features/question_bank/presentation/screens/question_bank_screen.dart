@@ -808,7 +808,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                                 decoration: BoxDecoration(
                                                   color: isAll ? tokens.primaryNavy : tokens.cardSurface,
                                                   borderRadius: BorderRadius.circular(10),
-                                                  border: Border.all(color: tokens.borderSubtle),
+                                                  border: Border.all(color: tokens.cardBorder),
                                                 ),
                                                 child: Column(
                                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -863,7 +863,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                                     : tokens.cardSurface,
                                                 borderRadius: BorderRadius.circular(10),
                                                 border: Border.all(
-                                                  color: isSelected ? tokens.tealAccent : tokens.borderSubtle,
+                                                  color: isSelected ? tokens.tealAccent : tokens.cardBorder,
                                                   width: isSelected ? 1.5 : 1,
                                                 ),
                                               ),
