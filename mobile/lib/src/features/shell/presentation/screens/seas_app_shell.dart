@@ -8,6 +8,7 @@ import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
@@ -21,6 +22,8 @@ import '../../../admin/presentation/screens/users_and_permissions_screen.dart';
 import '../../../auth/domain/entities/auth_session.dart';
 import '../../../auth/presentation/screens/unified_login_screen.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
+import '../../../mobile_app/presentation/screens/owner_mobile_executive_shell.dart';
+import '../../../mobile_app/presentation/screens/teacher_mobile_companion_shell.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
 import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
 import '../../../pilot_ops/presentation/screens/homework_screen.dart';
@@ -397,311 +400,496 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
 
         return LayoutBuilder(
           builder: (context, constraints) {
-            final isDesktopLayout = constraints.maxWidth >= 900;
-            final isExtendedRail = constraints.maxWidth >= 1120;
-            final drawerItems = navItems.length > 5 ? navItems : const <_NavItem>[];
-            final bottomSelectedIdx = bottomItems.indexWhere((i) => i.keyId == activeItem.keyId);
+            final isDesktopLayout = constraints.maxWidth >= 860;
+            final isExtendedRail = constraints.maxWidth >= 1100;
 
-            return Scaffold(
-              appBar: AppBar(
-                title: Row(
-                  children: [
-                    if (logoBytes != null) ...[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.memory(logoBytes, width: 28, height: 28, fit: BoxFit.contain),
-                      ),
-                      const SizedBox(width: 8),
-                    ] else ...[
-                      const SeasBrandMark(size: 28, variant: SeasLogoVariant.onDark),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: Text(
-                        '$instName — ${activeItem.label}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
+            // INDEPENDENT NATIVE ANDROID / MOBILE EXPERIENCES (NOT a miniaturized desktop app!):
+            if (!isDesktopLayout) {
+              if (p.manageInstitution ||
+                  session.hasRole('institution_owner') ||
+                  session.hasRole('institution_admin') ||
+                  session.hasRole('academic_manager')) {
+                return OwnerMobileExecutiveShell(
+                  session: session,
+                  institution: inst,
+                );
+              }
+              if (session.hasRole('teacher')) {
+                return TeacherMobileCompanionShell(
+                  session: session,
+                  institution: inst,
+                );
+              }
+
+              // Other specialized mobile roles (Accountant / Exam Officer / Grader):
+              // Modern clean mobile companion with floating curved dock.
+              final bottomSelectedIdx = bottomItems.indexWhere((i) => i.keyId == activeItem.keyId);
+              return Scaffold(
+                backgroundColor: tokens.pageBackground,
+                appBar: AppBar(
+                  title: Text(activeItem.label),
+                  actions: [
+                    IconButton(
+                      tooltip: s.switchLanguage,
+                      onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
+                      icon: const Icon(Icons.translate_rounded),
+                    ),
+                    IconButton(
+                      tooltip: s.toggleTheme,
+                      onPressed: () => unawaited(ref.read(appThemeModeProvider.notifier).toggleThemeMode()),
+                      icon: const Icon(Icons.brightness_6_outlined),
+                    ),
+                    IconButton(
+                      tooltip: s.signOut,
+                      onPressed: () => unawaited(ref.read(authSessionProvider.notifier).signOutCompletely()),
+                      icon: const Icon(Icons.logout_rounded),
                     ),
                   ],
                 ),
-                actions: [
-                  if (session.memberships.length > 1 && session.hasCloudToken)
-                    PopupMenuButton<String>(
-                      tooltip: s.t('تبديل المؤسسة النشطة لهذه الجلسة', 'Switch Active Institution (Session-Scoped)'),
-                      icon: const Icon(Icons.swap_horiz),
-                      onSelected: (targetInstId) async {
-                        if (targetInstId == session.institutionId) return;
-                        final messenger = ScaffoldMessenger.of(context);
-                        try {
-                          await ref
-                              .read(authSessionProvider.notifier)
-                              .switchActiveInstitution(targetInstId);
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(s.t(
-                                'تم تبديل المؤسسة النشطة لهذه الجلسة بنجاح ✓',
-                                'Switched active institution for this session ✓',
-                              )),
+                body: activeItem.builder(),
+                bottomNavigationBar: bottomItems.length < 2
+                    ? null
+                    : SeasFloatingMobileDock(
+                        selectedIndex: bottomSelectedIdx >= 0 ? bottomSelectedIdx : 0,
+                        onSelect: (i) => setState(() => _activeTabKey = bottomItems[i].keyId),
+                        items: [
+                          for (final d in bottomItems)
+                            SeasMobileDockItem(
+                              keyId: d.keyId,
+                              label: d.label,
+                              icon: d.icon,
+                              selectedIcon: d.selectedIcon,
                             ),
-                          );
-                        } catch (e) {
-                          messenger.showSnackBar(
-                            SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
-                          );
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        for (final m in session.memberships)
-                          PopupMenuItem<String>(
-                            value: m.institutionId,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  m.institutionId == session.institutionId
-                                      ? Icons.check_circle
-                                      : Icons.business_outlined,
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(m.institutionName),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  StreamBuilder<int>(
-                    stream: ref
-                        .watch(pilotOperationsRepositoryProvider)
-                        .watchUnreadNotificationsCount(session.institutionId, session.userId),
-                    builder: (context, notifSnap) {
-                      final unread = notifSnap.data ?? 0;
-                      return IconButton(
-                        tooltip: s.t('مركز الإشعارات', 'Notification Center'),
-                        onPressed: () => setState(() => _activeTabKey = 'notes_notifications'),
-                        icon: Badge(
-                          isLabelVisible: unread > 0,
-                          label: Text('$unread'),
-                          child: const Icon(Icons.notifications_outlined),
-                        ),
-                      );
-                    },
-                  ),
-                  IconButton(
-                    tooltip: s.switchLanguage,
-                    onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
-                    icon: const Icon(Icons.translate),
-                  ),
-                  IconButton(
-                    tooltip: s.toggleTheme,
-                    onPressed: () =>
-                        unawaited(ref.read(appThemeModeProvider.notifier).toggleThemeMode()),
-                    icon: const Icon(Icons.brightness_6_outlined),
-                  ),
-                  IconButton(
-                    tooltip: pendingCount > 0
-                        ? s.t('مزامنة التحديثات ($pendingCount معلقة)', 'Sync updates ($pendingCount pending)')
-                        : s.t('جميع البيانات محدثة', 'All up to date'),
-                    onPressed: () => unawaited(_handleSyncBadgeTap(session)),
-                    icon: Badge(
-                      isLabelVisible: pendingCount > 0,
-                      label: Text('$pendingCount'),
-                      child: Icon(session.hasCloudToken ? Icons.cloud_done_outlined : Icons.sync),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: s.signOut,
-                    onPressed: () =>
-                        unawaited(ref.read(authSessionProvider.notifier).signOutCompletely()),
-                    icon: const Icon(Icons.logout),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-              ),
-              drawer: (!isDesktopLayout && drawerItems.isNotEmpty)
-                  ? Drawer(
-                      child: ListView(
-                        padding: EdgeInsets.zero,
-                        children: [
-                          DrawerHeader(
-                            decoration: BoxDecoration(gradient: tokens.heroGradient),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                SeasBrandLockup(
-                                  variant: SeasLogoVariant.onDark,
-                                  compact: true,
-                                  isArabic: s.isArabic,
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  instName,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${session.fullName} • ${s.isArabic ? session.appRole.labelAr : session.appRole.labelEn}',
-                                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                                ),
-                              ],
-                            ),
-                          ),
-                          for (final grp in groupOrder) ...[
-                            if (drawerItems.any((i) => i.groupId == grp.$1)) ...[
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                                child: Text(
-                                  s.t(grp.$2, grp.$3),
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.bold,
-                                    color: tokens.tealAccent,
-                                  ),
-                                ),
-                              ),
-                              for (final item in drawerItems.where((i) => i.groupId == grp.$1))
-                                ListTile(
-                                  dense: true,
-                                  selected: item.keyId == activeItem.keyId,
-                                  selectedTileColor: tokens.tealAccent.withAlpha(24),
-                                  leading: Icon(
-                                    item.keyId == activeItem.keyId ? item.selectedIcon : item.icon,
-                                  ),
-                                  title: Text(item.label),
-                                  onTap: () {
-                                    setState(() => _activeTabKey = item.keyId);
-                                    Navigator.of(context).pop();
-                                  },
-                                ),
-                              const Divider(height: 8),
-                            ],
-                          ],
                         ],
                       ),
-                    )
-                  : null,
-              body: isDesktopLayout
-                  ? Row(
+              );
+            }
+
+            // ULTRA-MODERN WINDOWS DESKTOP EXECUTIVE WORKSTATION SHELL:
+            // Deep obsidian-navy command sidebar + crisp floating white/surface top header bar!
+            final isDark = Theme.of(context).brightness == Brightness.dark;
+            return Scaffold(
+              backgroundColor: tokens.pageBackground,
+              body: Row(
+                children: [
+                  // Executive Dark Navigation Rail / Sidebar
+                  Container(
+                    width: isExtendedRail ? 256 : 76,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: isDark
+                            ? const [Color(0xFF071320), Color(0xFF0A1B2E)]
+                            : const [Color(0xFF0B1F33), Color(0xFF102A44)],
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withAlpha(32),
+                          blurRadius: 18,
+                          offset: const Offset(2, 0),
+                        ),
+                      ],
+                    ),
+                    child: Column(
                       children: [
-                        Container(
-                          width: isExtendedRail ? 236 : 74,
-                          color: tokens.cardSurface,
+                        // Brand & School Identity Header
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            isExtendedRail ? 18 : 12,
+                            18,
+                            isExtendedRail ? 18 : 12,
+                            14,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: isExtendedRail
+                                ? MainAxisAlignment.start
+                                : MainAxisAlignment.center,
+                            children: [
+                              if (logoBytes != null)
+                                Container(
+                                  width: 38,
+                                  height: 38,
+                                  padding: const EdgeInsets.all(3),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                  child: Image.memory(logoBytes, fit: BoxFit.contain),
+                                )
+                              else
+                                const SeasBrandMark(size: 38, variant: SeasLogoVariant.onDark),
+                              if (isExtendedRail) ...[
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        instName,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 14.5,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        'SEAS OMR',
+                                        style: TextStyle(
+                                          color: tokens.tealAccent,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.6,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        Divider(color: Colors.white.withAlpha(22), height: 1),
+                        // Categorized Navigation Items
+                        Expanded(
                           child: ListView(
-                            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
                             children: [
                               for (final grp in groupOrder) ...[
                                 if (navItems.any((i) => i.groupId == grp.$1)) ...[
                                   if (isExtendedRail)
                                     Padding(
-                                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 5),
                                       child: Text(
                                         s.t(grp.$2, grp.$3),
                                         style: TextStyle(
-                                          fontSize: 11,
+                                          fontSize: 10.8,
                                           fontWeight: FontWeight.w700,
-                                          color: tokens.textSecondary,
+                                          color: Colors.white.withAlpha(115),
+                                          letterSpacing: 0.3,
                                         ),
                                       ),
                                     )
                                   else
-                                    const Divider(height: 12),
-                                  for (final item in navItems.where((i) => i.groupId == grp.$1))
+                                    Divider(color: Colors.white.withAlpha(20), height: 14),
+                                  for (final item in navItems.where((i) => i.groupId == grp.$1)) ...[
                                     Padding(
                                       padding: const EdgeInsets.symmetric(vertical: 2),
-                                      child: Material(
-                                        color: item.keyId == activeItem.keyId
-                                            ? tokens.tealAccent.withAlpha(30)
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(10),
-                                        child: InkWell(
-                                          borderRadius: BorderRadius.circular(10),
-                                          onTap: () => setState(() => _activeTabKey = item.keyId),
-                                          child: Tooltip(
-                                            message: isExtendedRail ? '' : item.label,
-                                            child: Padding(
-                                              padding: EdgeInsets.symmetric(
-                                                horizontal: isExtendedRail ? 12 : 0,
-                                                vertical: 10,
-                                              ),
-                                              child: isExtendedRail
-                                                  ? Row(
-                                                      children: [
-                                                        Icon(
-                                                          item.keyId == activeItem.keyId
-                                                              ? item.selectedIcon
-                                                              : item.icon,
-                                                          size: 20,
-                                                          color: item.keyId == activeItem.keyId
-                                                              ? tokens.tealAccent
-                                                              : tokens.textSecondary,
-                                                        ),
-                                                        const SizedBox(width: 10),
-                                                        Expanded(
-                                                          child: Text(
-                                                            item.label,
-                                                            overflow: TextOverflow.ellipsis,
-                                                            style: TextStyle(
-                                                              fontSize: 13,
-                                                              fontWeight: item.keyId == activeItem.keyId
-                                                                  ? FontWeight.bold
-                                                                  : FontWeight.w500,
-                                                              color: item.keyId == activeItem.keyId
-                                                                  ? tokens.textPrimary
-                                                                  : tokens.textSecondary,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    )
-                                                  : Center(
-                                                      child: Icon(
-                                                        item.keyId == activeItem.keyId
-                                                            ? item.selectedIcon
-                                                            : item.icon,
-                                                        size: 22,
-                                                        color: item.keyId == activeItem.keyId
-                                                            ? tokens.tealAccent
-                                                            : tokens.textSecondary,
-                                                      ),
-                                                    ),
-                                            ),
-                                          ),
-                                        ),
+                                      child: _DesktopSidebarItem(
+                                        label: item.label,
+                                        icon: item.icon,
+                                        selectedIcon: item.selectedIcon,
+                                        selected: item.keyId == activeItem.keyId,
+                                        extended: isExtendedRail,
+                                        accentColor: tokens.tealAccent,
+                                        onTap: () => setState(() => _activeTabKey = item.keyId),
                                       ),
                                     ),
+                                  ],
                                 ],
                               ],
                             ],
                           ),
                         ),
-                        const VerticalDivider(width: 1),
-                        Expanded(child: activeItem.builder()),
-                      ],
-                    )
-                  : activeItem.builder(),
-              bottomNavigationBar: isDesktopLayout || bottomItems.length < 2
-                  ? null
-                  : NavigationBar(
-                      selectedIndex: bottomSelectedIdx >= 0 ? bottomSelectedIdx : 0,
-                      onDestinationSelected: (i) =>
-                          setState(() => _activeTabKey = bottomItems[i].keyId),
-                      destinations: [
-                        for (final d in bottomItems)
-                          NavigationDestination(
-                            icon: Icon(d.icon),
-                            selectedIcon: Icon(d.selectedIcon),
-                            label: d.label,
+                        // User Profile Footer inside Dark Sidebar
+                        Container(
+                          margin: const EdgeInsets.all(10),
+                          padding: EdgeInsets.all(isExtendedRail ? 10 : 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withAlpha(14),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.white.withAlpha(22)),
                           ),
+                          child: Row(
+                            mainAxisAlignment: isExtendedRail
+                                ? MainAxisAlignment.start
+                                : MainAxisAlignment.center,
+                            children: [
+                              CircleAvatar(
+                                radius: 17,
+                                backgroundColor: tokens.tealAccent,
+                                foregroundColor: tokens.primaryNavy,
+                                child: Text(
+                                  session.fullName.isNotEmpty ? session.fullName.characters.first : 'م',
+                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                                ),
+                              ),
+                              if (isExtendedRail) ...[
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        session.fullName,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12.5,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        s.isArabic ? session.appRole.labelAr : session.appRole.labelEn,
+                                        style: TextStyle(
+                                          color: Colors.white.withAlpha(165),
+                                          fontSize: 11,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: s.signOut,
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.logout_rounded, color: Colors.white.withAlpha(200), size: 18),
+                                  onPressed: () => unawaited(
+                                    ref.read(authSessionProvider.notifier).signOutCompletely(),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ],
                     ),
+                  ),
+
+                  // Crisp Top Command Bar + Active Workspace Canvas
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Container(
+                          height: 62,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          decoration: BoxDecoration(
+                            color: tokens.cardSurface,
+                            border: Border(bottom: BorderSide(color: tokens.cardBorder)),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: tokens.tealAccent.withAlpha(28),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(activeItem.selectedIcon, color: tokens.tealAccent, size: 20),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      activeItem.label,
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w800,
+                                        color: tokens.textPrimary,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      instName,
+                                      style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (session.memberships.length > 1 && session.hasCloudToken)
+                                PopupMenuButton<String>(
+                                  tooltip: s.t('تبديل المؤسسة النشطة', 'Switch Active Institution'),
+                                  icon: Icon(Icons.swap_horiz_rounded, color: tokens.textPrimary),
+                                  onSelected: (targetInstId) async {
+                                    if (targetInstId == session.institutionId) return;
+                                    final messenger = ScaffoldMessenger.of(context);
+                                    try {
+                                      await ref
+                                          .read(authSessionProvider.notifier)
+                                          .switchActiveInstitution(targetInstId);
+                                      messenger.showSnackBar(
+                                        SnackBar(
+                                          content: Text(s.t(
+                                            'تم تبديل المؤسسة النشطة لهذه الجلسة بنجاح ✓',
+                                            'Switched active institution ✓',
+                                          )),
+                                        ),
+                                      );
+                                    } catch (e) {
+                                      messenger.showSnackBar(
+                                        SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
+                                      );
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    for (final m in session.memberships)
+                                      PopupMenuItem<String>(
+                                        value: m.institutionId,
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              m.institutionId == session.institutionId
+                                                  ? Icons.check_circle_rounded
+                                                  : Icons.business_outlined,
+                                              size: 18,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(m.institutionName),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              const SizedBox(width: 6),
+                              InkWell(
+                                onTap: () => unawaited(_handleSyncBadgeTap(session)),
+                                borderRadius: BorderRadius.circular(20),
+                                child: SeasStatusPill(
+                                  icon: session.hasCloudToken ? Icons.cloud_done_outlined : Icons.sync_rounded,
+                                  label: pendingCount > 0
+                                      ? s.t('$pendingCount للمزامنة', '$pendingCount pending')
+                                      : (session.hasCloudToken
+                                          ? s.t('متزامن', 'Synced')
+                                          : s.t('محلي', 'Local')),
+                                  color: pendingCount > 0
+                                      ? tokens.warning
+                                      : (session.hasCloudToken ? tokens.success : tokens.info),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              StreamBuilder<int>(
+                                stream: ref
+                                    .watch(pilotOperationsRepositoryProvider)
+                                    .watchUnreadNotificationsCount(session.institutionId, session.userId),
+                                builder: (context, notifSnap) {
+                                  final unread = notifSnap.data ?? 0;
+                                  return IconButton(
+                                    tooltip: s.t('مركز الإشعارات', 'Notification Center'),
+                                    onPressed: () => setState(() => _activeTabKey = 'notes_notifications'),
+                                    icon: Badge(
+                                      isLabelVisible: unread > 0,
+                                      label: Text('$unread'),
+                                      child: Icon(Icons.notifications_none_rounded, color: tokens.textPrimary),
+                                    ),
+                                  );
+                                },
+                              ),
+                              IconButton(
+                                tooltip: s.switchLanguage,
+                                onPressed: () => unawaited(ref.read(appLocaleProvider.notifier).toggleLocale()),
+                                icon: Icon(Icons.translate_rounded, color: tokens.textPrimary, size: 20),
+                              ),
+                              IconButton(
+                                tooltip: s.toggleTheme,
+                                onPressed: () =>
+                                    unawaited(ref.read(appThemeModeProvider.notifier).toggleThemeMode()),
+                                icon: Icon(
+                                  isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                                  color: tokens.textPrimary,
+                                  size: 20,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(child: activeItem.builder()),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             );
           },
         );
       },
+    );
+  }
+}
+
+class _DesktopSidebarItem extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final bool selected;
+  final bool extended;
+  final Color accentColor;
+  final VoidCallback onTap;
+
+  const _DesktopSidebarItem({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+    required this.selected,
+    required this.extended,
+    required this.accentColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? accentColor.withAlpha(38) : Colors.transparent,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        hoverColor: Colors.white.withAlpha(14),
+        onTap: onTap,
+        child: Tooltip(
+          message: extended ? '' : label,
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: extended ? 12 : 0,
+              vertical: 10,
+            ),
+            decoration: selected
+                ? BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: accentColor.withAlpha(90)),
+                  )
+                : null,
+            child: extended
+                ? Row(
+                    children: [
+                      Icon(
+                        selected ? selectedIcon : icon,
+                        size: 19,
+                        color: selected ? accentColor : Colors.white.withAlpha(175),
+                      ),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Text(
+                          label,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected ? Colors.white : Colors.white.withAlpha(195),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Center(
+                    child: Icon(
+                      selected ? selectedIcon : icon,
+                      size: 21,
+                      color: selected ? accentColor : Colors.white.withAlpha(185),
+                    ),
+                  ),
+          ),
+        ),
+      ),
     );
   }
 }

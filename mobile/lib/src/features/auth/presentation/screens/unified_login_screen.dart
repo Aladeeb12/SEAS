@@ -392,82 +392,160 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           final formColumn = _buildLoginFormSection(s, tokens, isDark, showBrandLockup: !isWide);
 
           if (!isWide) {
-            return SafeArea(
-              child: Column(
-                children: [
-                  _buildTopUtilityBar(s, tokens, isDark),
-                  Expanded(
-                    child: Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 420),
-                          child: formColumn,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return Row(
-            children: [
-              // Branded Showcase Panel (Desktop Split-Screen)
-              Expanded(
-                flex: 5,
-                child: Container(
-                  decoration: BoxDecoration(gradient: tokens.heroGradient),
-                  padding: const EdgeInsets.all(48),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      SeasBrandLockup(
-                        variant: SeasLogoVariant.onDark,
-                        showTagline: true,
-                        isArabic: s.isArabic,
-                      ),
-                      const SizedBox(height: 36),
-                      _heroBullet(
-                        Icons.auto_awesome_outlined,
-                        s.t('تصحيح آلي فوري للنماذج المتعددة (A–D)', 'Instant Multi-Form Grading (A–D)'),
-                      ),
-                      const SizedBox(height: 16),
-                      _heroBullet(
-                        Icons.school_outlined,
-                        s.t('إدارة مدرسية مترابطة: الطلاب، المعلمون، الجدول والرسوم',
-                            'Unified School Operations: Students, Teachers, Timetable & Fees'),
-                      ),
-                      const SizedBox(height: 16),
-                      _heroBullet(
-                        Icons.family_restroom_outlined,
-                        s.t('بوابة موثّقة للطالب وولي الأمر لمتابعة الحضور والنتائج',
-                            'Verified Student & Guardian Portal for Attendance & Results'),
-                      ),
-                    ],
-                  ),
+            return Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: isDark
+                      ? const [Color(0xFF06101B), Color(0xFF0C2137)]
+                      : const [Color(0xFFEEF4FB), Color(0xFFF8FAFD)],
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
                 ),
               ),
-              // Minimalist Clean Auth Column
-              Expanded(
-                flex: 6,
+              child: SafeArea(
                 child: Column(
                   children: [
                     _buildTopUtilityBar(s, tokens, isDark),
                     Expanded(
                       child: Center(
                         child: SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
+                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 420),
-                            child: formColumn,
+                            constraints: const BoxConstraints(maxWidth: 430),
+                            child: Container(
+                              padding: const EdgeInsets.all(24),
+                              decoration: BoxDecoration(
+                                color: tokens.cardSurface,
+                                borderRadius: BorderRadius.circular(24),
+                                border: Border.all(color: tokens.cardBorder),
+                                boxShadow: isDark
+                                    ? null
+                                    : [
+                                        BoxShadow(
+                                          color: tokens.primaryNavy.withAlpha(18),
+                                          blurRadius: 26,
+                                          offset: const Offset(0, 12),
+                                        ),
+                                      ],
+                              ),
+                              child: formColumn,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ],
+                ),
+              ),
+            );
+          }
+
+          return Row(
+            children: [
+              // Next-Gen Branded Showcase Panel (Desktop Split-Screen with Radial Light Orbs)
+              Expanded(
+                flex: 5,
+                child: Container(
+                  decoration: BoxDecoration(gradient: tokens.heroGradient),
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        top: -80,
+                        right: -60,
+                        child: Container(
+                          width: 260,
+                          height: 260,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: tokens.tealAccent.withAlpha(36),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: -100,
+                        left: -70,
+                        child: Container(
+                          width: 280,
+                          height: 280,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: tokens.goldAccent.withAlpha(24),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(48),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            SeasBrandLockup(
+                              variant: SeasLogoVariant.onDark,
+                              showTagline: true,
+                              isArabic: s.isArabic,
+                            ),
+                            const SizedBox(height: 36),
+                            _heroBullet(
+                              Icons.auto_awesome_outlined,
+                              s.t('تصحيح آلي فوري للنماذج المتعددة (A–D)', 'Instant Multi-Form Grading (A–D)'),
+                            ),
+                            const SizedBox(height: 16),
+                            _heroBullet(
+                              Icons.school_outlined,
+                              s.t('إدارة مدرسية مترابطة: الطلاب، المعلمون، الجدول والرسوم',
+                                  'Unified School Operations: Students, Teachers, Timetable & Fees'),
+                            ),
+                            const SizedBox(height: 16),
+                            _heroBullet(
+                              Icons.family_restroom_outlined,
+                              s.t('تطبيق جوال مستقل للإدارة التنفيذية والمعلم وولي الأمر',
+                                  'Dedicated Mobile Companion for Principals, Teachers & Parents'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              // Minimalist Elevated Auth Column
+              Expanded(
+                flex: 6,
+                child: Container(
+                  color: tokens.pageBackground,
+                  child: Column(
+                    children: [
+                      _buildTopUtilityBar(s, tokens, isDark),
+                      Expanded(
+                        child: Center(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 440),
+                              child: Container(
+                                padding: const EdgeInsets.all(28),
+                                decoration: BoxDecoration(
+                                  color: tokens.cardSurface,
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(color: tokens.cardBorder),
+                                  boxShadow: isDark
+                                      ? null
+                                      : [
+                                          BoxShadow(
+                                            color: tokens.primaryNavy.withAlpha(16),
+                                            blurRadius: 28,
+                                            offset: const Offset(0, 14),
+                                          ),
+                                        ],
+                                ),
+                                child: formColumn,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],

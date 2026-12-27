@@ -18,8 +18,12 @@ import 'package:seas_mobile/src/features/academic/data/repositories/drift_instit
 import 'package:seas_mobile/src/features/academic/data/repositories/drift_student_repository.dart';
 import 'package:seas_mobile/src/features/auth/data/repositories/drift_user_management_repository.dart';
 import 'package:seas_mobile/src/features/auth/data/supabase_auth_service.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/auth_session.dart';
+import 'package:seas_mobile/src/features/auth/domain/entities/rbac_permissions.dart';
 import 'package:seas_mobile/src/features/auth/presentation/screens/unified_login_screen.dart';
 import 'package:seas_mobile/src/features/exams/domain/entities/exam_section_builder.dart';
+import 'package:seas_mobile/src/features/mobile_app/presentation/screens/owner_mobile_executive_shell.dart';
+import 'package:seas_mobile/src/features/mobile_app/presentation/screens/teacher_mobile_companion_shell.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/engine/pure_dart_isolate_omr_engine.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/engine/synthetic_sheet_renderer.dart';
 import 'package:seas_mobile/src/features/omr_grading/data/repositories/drift_submission_repository.dart';
@@ -30,6 +34,7 @@ import 'package:seas_mobile/src/features/question_bank/data/repositories/drift_q
 import 'package:seas_mobile/src/features/reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import 'package:seas_mobile/src/features/reports/domain/entities/exam_analytics.dart';
 import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
+import 'package:seas_mobile/src/features/shell/presentation/screens/seas_app_shell.dart';
 import 'package:seas_mobile/src/features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -814,6 +819,136 @@ void main() {
       expect(outbox.any((o) => o.entityType == 'terms'), isTrue);
 
       await db.close();
+    });
+  });
+
+  group('SEAS Design System v2.0 — Independent Android Mobile vs Windows Desktop Shells', () {
+    Widget wrapShellTest(AppDatabase db, InMemorySecureTokenStore store, Widget home, {bool isDesktop = false}) {
+      return ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          secureTokenStoreProvider.overrideWithValue(store),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          supportedLocales: const <Locale>[Locale('ar'), Locale('en')],
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            SeasStrings.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          theme: SeasTheme.light(isDesktop: isDesktop, locale: const Locale('ar')),
+          home: home,
+        ),
+      );
+    }
+
+    testWidgets('Owner on Mobile renders independent Executive Monitoring Shell (OwnerMobileExecutiveShell)', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final db = _openWidgetTestMemoryDb();
+      final store = InMemorySecureTokenStore();
+      final ownerSession = AuthSession(
+        userId: 'owner-mob-1',
+        institutionId: 'inst-mob-1',
+        institutionCode: 'mob1',
+        institutionName: 'مدارس التميز الحديثة',
+        institutionType: 'SCHOOL',
+        fullName: 'صاحب المدرسة',
+        email: 'owner@school.edu',
+        role: AppRole.institutionOwner.wireValue,
+        permissions: UserPermissions.fullAdmin,
+        isOfflineMode: true,
+      );
+
+      await tester.pumpWidget(wrapShellTest(db, store, SeasAppShell(session: ownerSession)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byType(OwnerMobileExecutiveShell), findsOneWidget);
+      expect(find.text('لوحة المتابعة التنفيذية'), findsOneWidget);
+      expect(find.text('النبض'), findsOneWidget);
+      expect(find.text('التقارير'), findsOneWidget);
+      // Heavy desktop setup modules MUST NOT clutter the owner's mobile shell
+      expect(find.text('الهيكل التعليمي'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(db.close);
+    });
+
+    testWidgets('Teacher on Mobile renders independent Classroom Companion (TeacherMobileCompanionShell)', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final db = _openWidgetTestMemoryDb();
+      final store = InMemorySecureTokenStore();
+      final teacherSession = AuthSession(
+        userId: 'teach-mob-1',
+        institutionId: 'inst-mob-1',
+        institutionCode: 'mob1',
+        institutionName: 'مدارس التميز الحديثة',
+        institutionType: 'SCHOOL',
+        fullName: 'أ. خالد',
+        email: 'khaled@school.edu',
+        role: AppRole.teacher.wireValue,
+        permissions: UserPermissions.defaultsForRole(AppRole.teacher),
+        isOfflineMode: true,
+      );
+
+      await tester.pumpWidget(wrapShellTest(db, store, SeasAppShell(session: teacherSession)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byType(TeacherMobileCompanionShell), findsOneWidget);
+      expect(find.text('رفيق المعلم الذكي'), findsOneWidget);
+      expect(find.text('يومي'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(db.close);
+    });
+
+    testWidgets('Owner on Windows Desktop renders full Executive Dark-Sidebar Workstation', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final db = _openWidgetTestMemoryDb();
+      final store = InMemorySecureTokenStore();
+      final ownerSession = AuthSession(
+        userId: 'owner-desk-1',
+        institutionId: 'inst-desk-1',
+        institutionCode: 'desk1',
+        institutionName: 'مدارس التميز الحديثة',
+        institutionType: 'SCHOOL',
+        fullName: 'صاحب المدرسة',
+        email: 'owner@school.edu',
+        role: AppRole.institutionOwner.wireValue,
+        permissions: UserPermissions.fullAdmin,
+        isOfflineMode: true,
+      );
+
+      await tester.pumpWidget(
+        wrapShellTest(db, store, SeasAppShell(session: ownerSession), isDesktop: true),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byType(OwnerMobileExecutiveShell), findsNothing);
+      expect(find.text('SEAS OMR'), findsOneWidget);
+      expect(find.text('الاختبارات وبنك الأسئلة'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(db.close);
     });
   });
 }

@@ -42,41 +42,46 @@ class SeasTokens extends ThemeExtension<SeasTokens> {
   });
 
   static const SeasTokens light = SeasTokens(
-    primaryNavy: Color(0xFF10283F),
-    secondaryBlue: Color(0xFF1C4963),
-    tealAccent: Color(0xFF20B89A),
-    goldAccent: Color(0xFFF2B84B),
-    pageBackground: Color(0xFFF4F7FA),
+    primaryNavy: Color(0xFF0B1F33),
+    secondaryBlue: Color(0xFF163D5C),
+    tealAccent: Color(0xFF14B8A6),
+    goldAccent: Color(0xFFF59E0B),
+    pageBackground: Color(0xFFF3F6FB),
     cardSurface: Color(0xFFFFFFFF),
-    cardBorder: Color(0xFFDCE5EE),
-    subtleSurface: Color(0xFFEBF2F7),
-    textPrimary: Color(0xFF0F2233),
-    textSecondary: Color(0xFF4A6075),
-    success: Color(0xFF148F77),
-    warning: Color(0xFFD9820B),
-    danger: Color(0xFFC82828),
-    info: Color(0xFF1C4963),
+    cardBorder: Color(0xFFE2E8F0),
+    subtleSurface: Color(0xFFEDF2F8),
+    textPrimary: Color(0xFF0B192C),
+    textSecondary: Color(0xFF52657A),
+    success: Color(0xFF10B981),
+    warning: Color(0xFFF59E0B),
+    danger: Color(0xFFEF4444),
+    info: Color(0xFF0EA5E9),
   );
 
   static const SeasTokens dark = SeasTokens(
-    primaryNavy: Color(0xFF10283F),
-    secondaryBlue: Color(0xFF1C4963),
-    tealAccent: Color(0xFF20B89A),
-    goldAccent: Color(0xFFF2B84B),
-    pageBackground: Color(0xFF0A1926),
-    cardSurface: Color(0xFF12273B),
-    cardBorder: Color(0xFF23405B),
-    subtleSurface: Color(0xFF18344E),
-    textPrimary: Color(0xFFF1F5F9),
-    textSecondary: Color(0xFFA6BDD1),
-    success: Color(0xFF26C9A8),
-    warning: Color(0xFFF2B84B),
-    danger: Color(0xFFEF5350),
-    info: Color(0xFF56B4E9),
+    primaryNavy: Color(0xFF081624),
+    secondaryBlue: Color(0xFF13314A),
+    tealAccent: Color(0xFF2DD4BF),
+    goldAccent: Color(0xFFFBBF24),
+    pageBackground: Color(0xFF06101B),
+    cardSurface: Color(0xFF0E1E2F),
+    cardBorder: Color(0xFF1E364F),
+    subtleSurface: Color(0xFF15293E),
+    textPrimary: Color(0xFFF8FAFC),
+    textSecondary: Color(0xFF94A9BF),
+    success: Color(0xFF34D399),
+    warning: Color(0xFFFBBF24),
+    danger: Color(0xFFF87171),
+    info: Color(0xFF38BDF8),
   );
 
   LinearGradient get heroGradient => LinearGradient(
-        colors: [primaryNavy, secondaryBlue],
+        colors: [
+          primaryNavy,
+          secondaryBlue,
+          Color.lerp(secondaryBlue, tealAccent, 0.28) ?? secondaryBlue,
+        ],
+        stops: const [0.0, 0.58, 1.0],
         begin: AlignmentDirectional.topStart,
         end: AlignmentDirectional.bottomEnd,
       );
@@ -246,23 +251,83 @@ final class SeasTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        elevation: isDark ? 0 : 0.6,
+        elevation: isDark ? 0 : 0.4,
+        shadowColor: tokens.primaryNavy.withAlpha(18),
         color: tokens.cardSurface,
         surfaceTintColor: Colors.transparent,
+        margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: tokens.cardBorder),
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: tokens.cardBorder.withAlpha(isDark ? 180 : 210)),
         ),
+      ),
+      tabBarTheme: TabBarThemeData(
+        indicatorSize: TabBarIndicatorSize.tab,
+        dividerColor: Colors.transparent,
+        labelColor: isDark ? tokens.primaryNavy : Colors.white,
+        unselectedLabelColor: tokens.textSecondary,
+        labelStyle: TextStyle(
+          fontFamily: primaryFont,
+          fontFamilyFallback: fallbackFonts,
+          fontWeight: FontWeight.w700,
+          fontSize: 13,
+        ),
+        unselectedLabelStyle: TextStyle(
+          fontFamily: primaryFont,
+          fontFamilyFallback: fallbackFonts,
+          fontWeight: FontWeight.w600,
+          fontSize: 13,
+        ),
+        indicator: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: isDark ? tokens.tealAccent : tokens.primaryNavy,
+        ),
+        indicatorPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: tokens.cardSurface,
+        surfaceTintColor: Colors.transparent,
+        indicatorColor: tokens.tealAccent.withAlpha(isDark ? 45 : 35),
+        height: 68,
+        labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
+          final selected = states.contains(WidgetState.selected);
+          return TextStyle(
+            fontFamily: primaryFont,
+            fontFamilyFallback: fallbackFonts,
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected
+                ? (isDark ? tokens.tealAccent : tokens.primaryNavy)
+                : tokens.textSecondary,
+          );
+        }),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: isDark ? tokens.tealAccent : tokens.primaryNavy,
           foregroundColor: isDark ? tokens.primaryNavy : Colors.white,
+          elevation: 0,
+          padding: EdgeInsets.symmetric(
+            horizontal: isDesktop ? 20 : 18,
+            vertical: isDesktop ? 13 : 14,
+          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+          textStyle: TextStyle(
+            fontFamily: primaryFont,
+            fontFamilyFallback: fallbackFonts,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: isDark ? tokens.tealAccent : tokens.primaryNavy,
+          side: BorderSide(color: tokens.cardBorder, width: 1.2),
           padding: EdgeInsets.symmetric(
             horizontal: isDesktop ? 18 : 16,
             vertical: isDesktop ? 12 : 13,
           ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
           textStyle: TextStyle(
             fontFamily: primaryFont,
             fontFamilyFallback: fallbackFonts,
@@ -270,39 +335,39 @@ final class SeasTheme {
           ),
         ),
       ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: isDark ? tokens.tealAccent : tokens.primaryNavy,
-          side: BorderSide(color: tokens.cardBorder),
-          padding: EdgeInsets.symmetric(
-            horizontal: isDesktop ? 16 : 14,
-            vertical: isDesktop ? 11 : 12,
-          ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: isDark ? tokens.subtleSurface : Colors.white,
+        fillColor: isDark ? tokens.subtleSurface.withAlpha(180) : Colors.white,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: tokens.cardBorder),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: tokens.cardBorder),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: tokens.tealAccent, width: 1.8),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
       ),
       chipTheme: ChipThemeData(
         backgroundColor: tokens.subtleSurface,
-        selectedColor: tokens.tealAccent.withAlpha(50),
+        selectedColor: tokens.tealAccent.withAlpha(isDark ? 65 : 42),
         side: BorderSide(color: tokens.cardBorder),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        labelStyle: TextStyle(
+          fontFamily: primaryFont,
+          fontFamilyFallback: fallbackFonts,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: tokens.textPrimary,
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       dividerTheme: DividerThemeData(color: tokens.cardBorder, thickness: 1),
       dataTableTheme: DataTableThemeData(
@@ -318,7 +383,7 @@ final class SeasTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: tokens.cardSurface,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       ),
     );
   }

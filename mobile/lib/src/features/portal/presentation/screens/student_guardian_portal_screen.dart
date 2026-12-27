@@ -7,6 +7,7 @@ import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 import '../../../auth/domain/entities/auth_session.dart';
@@ -136,33 +137,38 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
                 ],
               ),
             ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: SeasFloatingMobileDock(
         selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.workspace_premium_outlined),
-            selectedIcon: const Icon(Icons.workspace_premium),
+        onSelect: (i) => setState(() => _tabIndex = i),
+        items: [
+          SeasMobileDockItem(
+            keyId: 'results',
+            icon: Icons.workspace_premium_outlined,
+            selectedIcon: Icons.workspace_premium_rounded,
             label: s.tabPublishedResults,
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.calendar_month_outlined),
-            selectedIcon: const Icon(Icons.calendar_month),
+          SeasMobileDockItem(
+            keyId: 'schedule',
+            icon: Icons.calendar_month_outlined,
+            selectedIcon: Icons.calendar_month_rounded,
             label: s.tabSchedules,
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.fact_check_outlined),
-            selectedIcon: const Icon(Icons.fact_check),
-            label: s.t('الحضور والواجبات', 'Follow-Up'),
+          SeasMobileDockItem(
+            keyId: 'followup',
+            icon: Icons.fact_check_outlined,
+            selectedIcon: Icons.fact_check_rounded,
+            label: s.t('المتابعة', 'Follow-Up'),
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.campaign_outlined),
-            selectedIcon: const Icon(Icons.campaign),
+          SeasMobileDockItem(
+            keyId: 'announcements',
+            icon: Icons.campaign_outlined,
+            selectedIcon: Icons.campaign_rounded,
             label: s.tabAnnouncements,
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.person_outline),
-            selectedIcon: const Icon(Icons.person),
+          SeasMobileDockItem(
+            keyId: 'profile',
+            icon: Icons.person_outline_rounded,
+            selectedIcon: Icons.person_rounded,
             label: s.tabProfile,
           ),
         ],
@@ -177,76 +183,40 @@ class _StudentGuardianPortalScreenState extends ConsumerState<StudentGuardianPor
     PortalStudentProfile? student,
   ) {
     final logoBytes = snap?.logoBytes;
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        gradient: tokens.heroGradient,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Row(
-        children: [
-          if (logoBytes != null) ...[
-            Container(
-              width: 56,
-              height: 56,
+    return SeasHeroBanner(
+      leading: logoBytes != null
+          ? Container(
+              width: 54,
+              height: 54,
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
               ),
               child: Image.memory(logoBytes, fit: BoxFit.contain),
-            ),
-            const SizedBox(width: 14),
-          ] else ...[
-            const SeasBrandMark(size: 50, variant: SeasLogoVariant.onDark),
-            const SizedBox(width: 14),
-          ],
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  snap?.institutionName ?? widget.session.institutionName,
-                  style: const TextStyle(color: Colors.white70, fontSize: 12.5),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  student?.fullName ?? widget.session.fullName,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  student != null
-                      ? '${s.t("الرقم الأكاديمي", "Academic ID")}: ${student.academicNumber}'
-                          '${student.seatingNumber != null ? " • ${s.t("رقم الجلوس", "Seat")}: ${student.seatingNumber}" : ""}'
-                          '${student.classSection != null ? " • ${student.classSection}" : ""}'
-                      : (s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn),
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-              ],
-            ),
+            )
+          : const SeasBrandMark(size: 50, variant: SeasLogoVariant.onDark),
+      title: student?.fullName ?? widget.session.fullName,
+      subtitle: snap?.institutionName ?? widget.session.institutionName,
+      accentNote: student != null
+          ? '${s.t("الرقم", "ID")}: ${student.academicNumber}'
+              '${student.classSection != null ? " • ${student.classSection}" : ""}'
+          : (s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn),
+      trailing: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: tokens.tealAccent.withAlpha(42),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: tokens.tealAccent),
+        ),
+        child: Text(
+          s.readOnlyBadge,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10.8,
+            fontWeight: FontWeight.w700,
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: SeasTheme.tealSecondary.withAlpha(45),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: SeasTheme.tealSecondary),
-            ),
-            child: Text(
-              s.readOnlyBadge,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

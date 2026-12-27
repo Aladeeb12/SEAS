@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/database_providers.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
@@ -13,6 +14,7 @@ import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../auth/domain/entities/auth_session.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
+import '../../../pilot_ops/domain/entities/pilot_entities.dart';
 import '../../../question_bank/domain/entities/question_item_entity.dart';
 
 /// Main Commercial Overview & Cloud SaaS Synchronization Dashboard for **SEAS OMR**.
@@ -48,6 +50,7 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
     final instRepo = ref.watch(institutionalRepositoryProvider);
     final examRepo = ref.watch(examRepositoryProvider);
     final qBankRepo = ref.watch(questionBankRepositoryProvider);
+    final pilotRepo = ref.watch(pilotOperationsRepositoryProvider);
     final pendingCount = ref
             .watch(pendingSyncCountForInstitutionProvider(widget.session.institutionId))
             .valueOrNull ??
@@ -59,79 +62,35 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
     final logoBytes = inst?.logoBytes;
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       children: [
-        // Brand Hero Banner
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            gradient: tokens.heroGradient,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              if (logoBytes != null) ...[
-                Container(
+        // Executive Hero Command Banner
+        SeasHeroBanner(
+          leading: logoBytes != null
+              ? Container(
                   width: 58,
                   height: 58,
-                  padding: const EdgeInsets.all(4),
+                  padding: const EdgeInsets.all(5),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Image.memory(logoBytes, fit: BoxFit.contain),
-                ),
-                const SizedBox(width: 14),
-              ] else ...[
-                const SeasBrandMark(size: 54, variant: SeasLogoVariant.onDark),
-                const SizedBox(width: 14),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      inst?.name ?? widget.session.institutionName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 19,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${widget.session.fullName} • ${s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn}',
-                      style: const TextStyle(color: Colors.white70, fontSize: 12.5),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      s.tagline,
-                      style: const TextStyle(
-                        color: SeasTheme.goldAccent,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Chip(
-                avatar: Icon(
-                  widget.session.hasCloudToken ? Icons.verified_outlined : Icons.offline_pin_outlined,
-                  size: 16,
-                  color: SeasTheme.navyPrimary,
-                ),
-                label: Text(
-                  widget.session.hasCloudToken
-                      ? s.t('متصل بالنظام', 'Online')
-                      : s.t('وضع العمل المحلي', 'Local Mode'),
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
+                )
+              : const SeasBrandMark(size: 56, variant: SeasLogoVariant.onDark),
+          title: inst?.name ?? widget.session.institutionName,
+          subtitle:
+              '${widget.session.fullName} • ${s.isArabic ? widget.session.appRole.labelAr : widget.session.appRole.labelEn}',
+          accentNote: s.tagline,
+          trailing: SeasStatusPill(
+            icon: widget.session.hasCloudToken ? Icons.verified_outlined : Icons.offline_pin_outlined,
+            label: widget.session.hasCloudToken
+                ? s.t('متصل بالنظام', 'Online')
+                : s.t('وضع العمل المحلي', 'Local Mode'),
+            color: widget.session.hasCloudToken ? tokens.tealAccent : tokens.goldAccent,
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
 
         // Live KPI Cards (Strictly scoped for Teachers!)
         StreamBuilder<List<StudentEntity>>(
@@ -291,18 +250,90 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
         ),
         const SizedBox(height: 16),
 
+        if (p.manageFees || p.manageInstitution) ...[
+          StreamBuilder<List<StudentFeeAccountEntity>>(
+            stream: pilotRepo.watchFeeAccounts(widget.session.institutionId),
+            builder: (context, acctSnap) {
+              final feeAccounts = acctSnap.data ?? const <StudentFeeAccountEntity>[];
+              if (feeAccounts.isEmpty) return const SizedBox.shrink();
+              var billed = 0.0;
+              var paid = 0.0;
+              var due = 0.0;
+              for (final a in feeAccounts) {
+                billed += a.totalCharged;
+                paid += a.totalPaid;
+                due += a.balanceDue;
+              }
+              final ratio = billed > 0 ? (paid / billed).clamp(0.0, 1.0) : 0.0;
+              final cur = feeAccounts.first.currencyCode;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Row(
+                      children: [
+                        SeasCircularGauge(
+                          progress: ratio,
+                          centerLabel: '${(ratio * 100).toStringAsFixed(0)}%',
+                          caption: s.t('تحصيل الرسوم', 'Fee Collection'),
+                          color: tokens.tealAccent,
+                          size: 82,
+                        ),
+                        const SizedBox(width: 20),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SeasSectionHeader(
+                                title: s.t('المؤشر المالي للمؤسسة', 'Institutional Tuition Overview'),
+                                trailing: TextButton(
+                                  onPressed: () => widget.onNavigateKey('fees'),
+                                  child: Text(s.t('إدارة الرسوم', 'Manage Fees')),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 18,
+                                runSpacing: 8,
+                                children: [
+                                  SeasStatusPill(
+                                    label: '${s.t("المستحق", "Billed")}: ${billed.toStringAsFixed(0)} $cur',
+                                    color: tokens.primaryNavy,
+                                  ),
+                                  SeasStatusPill(
+                                    label: '${s.t("المحصّل", "Collected")}: ${paid.toStringAsFixed(0)} $cur',
+                                    color: tokens.success,
+                                  ),
+                                  SeasStatusPill(
+                                    label: '${s.t("المتبقي", "Due")}: ${due.toStringAsFixed(0)} $cur',
+                                    color: due > 0 ? tokens.warning : tokens.success,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+
         // Quick Actions Card
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(18),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  s.t('الوصول السريع للوحدات المؤسسية', 'Quick Institutional Workflows'),
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                SeasSectionHeader(
+                  title: s.t('الوصول السريع للوحدات المؤسسية', 'Quick Institutional Workflows'),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -456,44 +487,13 @@ class _DashboardAndSyncTabState extends ConsumerState<DashboardAndSyncTab> {
     required Color color,
     VoidCallback? onTap,
   }) {
-    return SizedBox(
-      width: 210,
-      child: Card(
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: color.withAlpha(32),
-                  foregroundColor: color,
-                  child: Icon(icon),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        value,
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: color,
-                        ),
-                      ),
-                      Text(title, style: const TextStyle(fontSize: 12)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    return SeasMetricTile(
+      width: 215,
+      label: title,
+      value: value,
+      icon: icon,
+      accentColor: color,
+      onTap: onTap,
     );
   }
 }
