@@ -411,9 +411,9 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 430),
+                            constraints: const BoxConstraints(maxWidth: 460),
                             child: Container(
-                              padding: const EdgeInsets.all(24),
+                              padding: const EdgeInsets.all(20),
                               decoration: BoxDecoration(
                                 color: tokens.cardSurface,
                                 borderRadius: BorderRadius.circular(24),
@@ -681,8 +681,8 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           ],
         ),
         const SizedBox(height: 14),
-        SizedBox(
-          height: 48,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 50),
           child: FilledButton(
             onPressed: _submitting ? null : () => unawaited(_submitUnifiedSignIn()),
             child: _submitting

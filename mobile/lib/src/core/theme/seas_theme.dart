@@ -308,7 +308,7 @@ final class SeasTheme {
           elevation: 0,
           padding: EdgeInsets.symmetric(
             horizontal: isDesktop ? 20 : 18,
-            vertical: isDesktop ? 13 : 14,
+            vertical: isDesktop ? 12 : 12,
           ),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
           textStyle: TextStyle(
