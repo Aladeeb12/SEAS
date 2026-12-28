@@ -15,6 +15,7 @@ import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
+import '../../domain/entities/tenant_backup_models.dart';
 
 /// Institution Administrator Configuration, Branding Logo & Portal Settings Screen.
 class InstitutionSettingsScreen extends ConsumerStatefulWidget {
@@ -41,6 +42,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
   bool _clearLogo = false;
   bool _initialized = false;
   bool _saving = false;
+  bool _backupBusy = false;
 
   @override
   void dispose() {
@@ -175,11 +177,328 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
     }
   }
 
+  Future<String?> _promptBackupPassphrase({required bool requireConfirmation}) async {
+    final s = SeasStrings.of(context);
+    final passCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    String? errorText;
+    var obscure = true;
+
+    final result = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  requireConfirmation
+                      ? s.t('تشفير النسخة الاحتياطية', 'Encrypt Institution Backup')
+                      : s.t('كلمة مرور النسخة الاحتياطية', 'Backup Decryption Passphrase'),
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  requireConfirmation
+                      ? s.t(
+                          'اختر كلمة مرور قوية (8 أحرف على الأقل). يُشفّر الملف بالكامل ولا يمكن استعادته بدونها.',
+                          'Choose a strong passphrase (at least 8 characters). The backup cannot be restored without it.',
+                        )
+                      : s.t(
+                          'أدخل كلمة المرور التي استُخدمت عند إنشاء هذا الملف للتحقق من سلامته وفك تشفيره.',
+                          'Enter the passphrase used when creating this archive to verify and decrypt it.',
+                        ),
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: passCtrl,
+                  obscureText: obscure,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: s.t('كلمة المرور', 'Passphrase'),
+                    prefixIcon: const Icon(Icons.vpn_key_outlined),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                      onPressed: () => setDlg(() => obscure = !obscure),
+                    ),
+                  ),
+                ),
+                if (requireConfirmation) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: confirmCtrl,
+                    obscureText: obscure,
+                    decoration: InputDecoration(
+                      labelText: s.t('تأكيد كلمة المرور', 'Confirm Passphrase'),
+                      prefixIcon: const Icon(Icons.verified_user_outlined),
+                    ),
+                  ),
+                ],
+                if (errorText != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    errorText!,
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () {
+                final p = passCtrl.text.trim();
+                if (requireConfirmation && p.length < 8) {
+                  setDlg(
+                    () => errorText = s.t(
+                      'كلمة المرور يجب أن لا تقل عن 8 أحرف أو أرقام.',
+                      'Passphrase must be at least 8 characters.',
+                    ),
+                  );
+                  return;
+                }
+                if (p.isEmpty) {
+                  setDlg(() => errorText = s.t('يرجى إدخال كلمة المرور.', 'Passphrase is required.'));
+                  return;
+                }
+                if (requireConfirmation && p != confirmCtrl.text.trim()) {
+                  setDlg(
+                    () => errorText = s.t(
+                      'كلمتا المرور غير متطابقتين.',
+                      'Passphrases do not match.',
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(p);
+              },
+              child: Text(s.t('متابعة', 'Continue')),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    passCtrl.dispose();
+    confirmCtrl.dispose();
+    return result;
+  }
+
+  Future<void> _exportEncryptedBackup() async {
+    if (_backupBusy) return;
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final session = ref.read(authSessionProvider);
+
+    final passphrase = await _promptBackupPassphrase(requireConfirmation: true);
+    if (passphrase == null || !mounted) return;
+
+    setState(() => _backupBusy = true);
+    try {
+      final result = await ref.read(tenantBackupServiceProvider).exportEncryptedBackup(
+            institutionId: widget.institutionId,
+            passphrase: passphrase,
+            actorUserId: session?.userId,
+            actorRole: session?.role ?? 'institution_owner',
+          );
+
+      final outPath = await FilePicker.platform.saveFile(
+        dialogTitle: s.t('حفظ النسخة الاحتياطية المشفّرة', 'Save Encrypted Backup'),
+        fileName: result.suggestedFileName,
+        type: FileType.custom,
+        allowedExtensions: const <String>['seasbackup'],
+        bytes: result.encryptedBytes,
+      );
+      if (outPath == null || outPath.trim().isEmpty) return;
+
+      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        final finalPath = outPath.toLowerCase().endsWith('.seasbackup') ? outPath : '$outPath.seasbackup';
+        await File(finalPath).writeAsBytes(result.encryptedBytes, flush: true);
+      }
+
+      if (!mounted) return;
+      final kb = (result.encryptedBytes.length / 1024).toStringAsFixed(1);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            s.t(
+              'تم تصدير النسخة الاحتياطية المشفّرة بنجاح (${result.preview.totalRows} سجل • $kb KB) ✓',
+              'Encrypted backup exported (${result.preview.totalRows} records • $kb KB) ✓',
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              e is TenantBackupException
+                  ? (s.isArabic ? e.messageAr : e.messageEn)
+                  : UserFriendlyErrors.formatFor(e, s),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _restoreEncryptedBackup() async {
+    if (_backupBusy) return;
+    final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final session = ref.read(authSessionProvider);
+
+    final picked = await FilePicker.platform.pickFiles(
+      dialogTitle: s.t('اختر ملف النسخة الاحتياطية (.seasbackup)', 'Select Encrypted Backup (.seasbackup)'),
+      type: FileType.any,
+      allowMultiple: false,
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+
+    Uint8List? bytes = picked.files.single.bytes;
+    if (bytes == null && picked.files.single.path != null) {
+      bytes = await File(picked.files.single.path!).readAsBytes();
+    }
+    if (bytes == null || bytes.isEmpty || !mounted) return;
+
+    final passphrase = await _promptBackupPassphrase(requireConfirmation: false);
+    if (passphrase == null || !mounted) return;
+
+    setState(() => _backupBusy = true);
+    try {
+      final svc = ref.read(tenantBackupServiceProvider);
+      final preview = await svc.inspectEncryptedBackup(
+        archiveBytes: bytes,
+        passphrase: passphrase,
+      );
+      if (!mounted) return;
+
+      final exportedLocal = preview.exportedAtUtc.toLocal().toString().substring(0, 16);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.t('تأكيد استعادة النسخة الاحتياطية', 'Confirm Backup Restore')),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.t(
+                    'تم التحقق من سلامة الملف وتوقيعه بنجاح. تفاصيل النسخة:',
+                    'Archive integrity verified. Backup summary:',
+                  ),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                Text('${s.t("المؤسسة", "Institution")}: ${preview.institutionName} (${preview.institutionCode})'),
+                Text('${s.t("تاريخ التصدير", "Exported At")}: $exportedLocal'),
+                Text(
+                  '${s.t("إجمالي السجلات", "Total Records")}: ${preview.totalRows} '
+                  '(${s.t("طلاب", "Students")}: ${preview.countFor("students")} • '
+                  '${s.t("اختبارات", "Exams")}: ${preview.countFor("exams")} • '
+                  '${s.t("أوراق مصححة", "Graded")}: ${preview.countFor("submissions")})',
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  s.t(
+                    'تنبيه: سيتم استبدال البيانات المحلية للمؤسسة الحالية بهذه النسخة، مع حفظ لقطة أمان تلقائية للحالة الحالية قبل الاستعادة.',
+                    'Note: Current local records for this institution will be replaced. An automatic safety snapshot will be created first.',
+                  ),
+                  style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.error),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(s.cancel),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              icon: const Icon(Icons.restore_rounded, size: 18),
+              label: Text(s.t('استعادة الآن', 'Restore Now')),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed != true || !mounted) return;
+
+      final restored = await svc.restoreEncryptedBackup(
+        archiveBytes: bytes,
+        passphrase: passphrase,
+        expectedInstitutionId: widget.institutionId,
+        actorUserId: session?.userId,
+        actorRole: session?.role ?? 'institution_owner',
+      );
+
+      _initialized = false; // Re-hydrate InstitutionSettingsScreen fields from restored row
+      if (mounted) {
+        setState(() {});
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              s.t(
+                'تمت استعادة النسخة الاحتياطية بنجاح (${restored.restoredRowsCount} سجل عبر ${restored.restoredTablesCount} جدول) ✓',
+                'Backup restored (${restored.restoredRowsCount} records across ${restored.restoredTablesCount} tables) ✓',
+              ),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              e is TenantBackupException
+                  ? (s.isArabic ? e.messageAr : e.messageEn)
+                  : UserFriendlyErrors.formatFor(e, s),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = SeasStrings.of(context);
     final tokens = SeasTheme.tokensOf(context);
     final studentRepo = ref.watch(studentRepositoryProvider);
+    final activeSession = ref.watch(authSessionProvider);
+    final canManageBackups = activeSession != null &&
+        (activeSession.hasRole('institution_owner') || activeSession.hasRole('institution_admin'));
 
     return StreamBuilder<InstitutionEntity?>(
       stream: studentRepo.watchInstitution(widget.institutionId),
@@ -420,6 +739,69 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                 ),
               ),
             ),
+            if (canManageBackups) ...[
+              const SizedBox(height: 14),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.shield_outlined, color: tokens.tealAccent),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              s.t(
+                                'النسخ الاحتياطي المشفّر والاستعادة',
+                                'Encrypted Backup & Restore',
+                              ),
+                              style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          if (_backupBusy)
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        s.t(
+                          'تصدير واستعادة بيانات المؤسسة الحالية فقط في ملف مشفّر (.seasbackup) محمي بكلمة مرور وتوقيع سلامة SHA-256، مع أخذ لقطة أمان تلقائية قبل أي استعادة.',
+                          'Export and restore only this institution\'s records as a password-encrypted, tamper-evident .seasbackup archive with automatic pre-restore safety snapshots.',
+                        ),
+                        style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: _backupBusy ? null : () => unawaited(_exportEncryptedBackup()),
+                            icon: const Icon(Icons.download_for_offline_outlined),
+                            label: Text(
+                              s.t('تصدير نسخة احتياطية مشفّرة', 'Export Encrypted Backup'),
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _backupBusy ? null : () => unawaited(_restoreEncryptedBackup()),
+                            icon: const Icon(Icons.restore_page_outlined),
+                            label: Text(
+                              s.t('استيراد واستعادة نسخة احتياطية', 'Import & Restore Backup'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         );
       },

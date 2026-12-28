@@ -7,6 +7,7 @@ import '../features/academic/data/repositories/drift_institutional_repository.da
 import '../features/academic/data/repositories/drift_student_repository.dart';
 import '../features/academic/domain/repositories/institutional_repository.dart';
 import '../features/academic/domain/repositories/student_repository.dart';
+import '../features/admin/data/services/tenant_backup_service.dart';
 import '../features/auth/data/repositories/drift_user_management_repository.dart';
 import '../features/auth/domain/repositories/user_management_repository.dart';
 import '../features/exams/data/repositories/drift_exam_repository.dart';
@@ -76,4 +77,8 @@ final stage2IntegrationRepositoryProvider = Provider<Stage2IntegrationRepository
     gateway: ref.watch(backendGatewayProvider),
     sessionHolder: ref.watch(activeSessionHolderProvider),
   );
+});
+
+final tenantBackupServiceProvider = Provider<TenantBackupService>((ref) {
+  return TenantBackupService(ref.watch(appDatabaseProvider));
 });
