@@ -94,7 +94,10 @@ Deno.serve(async (req: Request) => {
 
         const authorizedIds = new Set<string>();
         for (const q of qRows ?? []) {
-          const bankVis = (q.question_banks as { visibility?: string } | null)?.visibility;
+          const qbField = q.question_banks as unknown;
+          const bankVis = Array.isArray(qbField)
+            ? (qbField[0] as { visibility?: string } | undefined)?.visibility
+            : (qbField as { visibility?: string } | null)?.visibility;
           if (
             String(q.author_teacher_id ?? "") === ctx.userId ||
             (q.approval_status === "approved" && bankVis === "shared")

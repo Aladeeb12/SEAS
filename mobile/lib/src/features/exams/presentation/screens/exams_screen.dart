@@ -749,7 +749,10 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                   // `exam-create-version` receives authentic source_question_ids!
                   final bankItems = await ref
                       .read(questionBankRepositoryProvider)
-                      .watchQuestions(widget.institutionId, subjectName: exam.subjectName)
+                      .watchQuestions(
+                        widget.institutionId,
+                        allowedSubjectNames: <String>{exam.subjectName},
+                      )
                       .first;
                   final sourceMaps = List<Map<String, dynamic>>.generate(baseKey.length, (i) {
                     final q = baseKey[i];

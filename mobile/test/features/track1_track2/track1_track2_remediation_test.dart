@@ -258,7 +258,7 @@ void main() {
       final db = _openTestDb();
       addTearDown(db.close);
       final holder = ActiveSessionHolder();
-      holder.current = const AuthSession(
+      holder.current = AuthSession(
         userId: 'offline-owner',
         institutionId: 'inst-off',
         institutionCode: 'off',
@@ -477,7 +477,7 @@ void main() {
       );
 
       final report = await coord.syncAll(
-        const AuthSession(
+        AuthSession(
           userId: 'u1',
           institutionId: 'inst-401',
           institutionCode: 'c401',
