@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
-import 'dart:typed_data' show ByteData, Endian;
+import 'dart:typed_data' show ByteData, BytesBuilder, Endian;
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
@@ -512,7 +512,7 @@ class TenantBackupService {
 }) {
   final plainUtf8 = utf8.encode(plainJson);
   final payloadSha256 = sha256.convert(plainUtf8).toString();
-  final compressed = Uint8List.fromList(const GZipCodec(level: 6).encode(plainUtf8));
+  final compressed = Uint8List.fromList(GZipCodec(level: 6).encode(plainUtf8));
 
   final rng = Random.secure();
   final salt = Uint8List.fromList(List<int>.generate(16, (_) => rng.nextInt(256)));
@@ -612,7 +612,7 @@ String _decryptArchiveSync({
   final compressed = _xorHmacCtrStream(input: ciphertext, encKey: encKey, nonce: nonce);
   final List<int> plainBytes;
   try {
-    plainBytes = const GZipCodec().decode(compressed);
+    plainBytes = GZipCodec().decode(compressed);
   } catch (_) {
     throw const TenantBackupException(
       code: 'DECOMPRESS_FAILED',

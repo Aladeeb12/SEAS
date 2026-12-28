@@ -308,7 +308,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
     if (_backupBusy) return;
     final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
-    final session = ref.read(authSessionProvider);
+    final session = ref.read(authSessionProvider).valueOrNull;
 
     final passphrase = await _promptBackupPassphrase(requireConfirmation: true);
     if (passphrase == null || !mounted) return;
@@ -369,7 +369,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
     if (_backupBusy) return;
     final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
-    final session = ref.read(authSessionProvider);
+    final session = ref.read(authSessionProvider).valueOrNull;
 
     final picked = await FilePicker.platform.pickFiles(
       dialogTitle: s.t('اختر ملف النسخة الاحتياطية (.seasbackup)', 'Select Encrypted Backup (.seasbackup)'),
@@ -496,7 +496,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
     final s = SeasStrings.of(context);
     final tokens = SeasTheme.tokensOf(context);
     final studentRepo = ref.watch(studentRepositoryProvider);
-    final activeSession = ref.watch(authSessionProvider);
+    final activeSession = ref.watch(authSessionProvider).valueOrNull;
     final canManageBackups = activeSession != null &&
         (activeSession.hasRole('institution_owner') || activeSession.hasRole('institution_admin'));
 
