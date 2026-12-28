@@ -282,13 +282,14 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<InstitutionCategory>(
+                    isExpanded: true,
                     value: category,
                     decoration: InputDecoration(labelText: s.t('النوع', 'Type')),
                     items: [
                       for (final cat in InstitutionCategory.values)
                         DropdownMenuItem<InstitutionCategory>(
                           value: cat,
-                          child: Text(s.isArabic ? cat.labelAr : cat.labelEn),
+                          child: Text(s.isArabic ? cat.labelAr : cat.labelEn, maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                     ],
                     onChanged: (v) {

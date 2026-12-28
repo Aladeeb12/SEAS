@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
+import '../../../../core/config/app_platform.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
@@ -14,6 +15,7 @@ import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../omr_grading/domain/entities/submission_entity.dart';
+import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/exam_analytics.dart';
 import '../providers/reports_providers.dart';
 
@@ -23,6 +25,7 @@ class ReportsScreen extends ConsumerStatefulWidget {
   final String institutionName;
   final Uint8List? institutionLogoBytes;
   final bool canExportReports;
+  final String? filterTeacherId;
 
   const ReportsScreen({
     super.key,
@@ -30,6 +33,7 @@ class ReportsScreen extends ConsumerStatefulWidget {
     required this.institutionName,
     this.institutionLogoBytes,
     this.canExportReports = true,
+    this.filterTeacherId,
   });
 
   @override
@@ -51,7 +55,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         bytes: bytes,
       );
       if (savePath != null && !Platform.isAndroid && !Platform.isIOS) {
-        await File(savePath).writeAsBytes(bytes);
+        final normalizedPath = savePath.toLowerCase().endsWith('.xlsx') ? savePath : '$savePath.xlsx';
+        await File(normalizedPath).writeAsBytes(bytes);
       }
       if (mounted && savePath != null) {
         final s = SeasStrings.of(context);
@@ -73,11 +78,48 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   Future<void> _exportPdf(ExamFullAnalyticsReport report) async {
     setState(() => _exporting = true);
     try {
+      final safeTitle = report.exam.title.replaceAll(RegExp(r'[^\w\u0600-\u06FF]+'), '_');
       final pdfBytes = await ref.read(pdfGradebookExporterProvider).exportGradebookPdf(report);
       await Printing.layoutPdf(
-        name: 'SEAS_Report_${report.exam.title}.pdf',
+        name: 'SEAS_Report_$safeTitle.pdf',
         onLayout: (_) async => pdfBytes,
       );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFriendlyErrors.formatFor(e, SeasStrings.of(context)))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _saveOrSharePdf(ExamFullAnalyticsReport report) async {
+    setState(() => _exporting = true);
+    try {
+      final safeTitle = report.exam.title.replaceAll(RegExp(r'[^\w\u0600-\u06FF]+'), '_');
+      final fileName = 'SEAS_Report_$safeTitle.pdf';
+      final pdfBytes = await ref.read(pdfGradebookExporterProvider).exportGradebookPdf(report);
+      if (AppPlatform.isMobile) {
+        await Printing.sharePdf(bytes: pdfBytes, filename: fileName);
+      } else {
+        final savePath = await FilePicker.platform.saveFile(
+          dialogTitle: 'حفظ التقرير الرسمي بصيغة PDF',
+          fileName: fileName,
+          bytes: pdfBytes,
+        );
+        if (savePath != null && !Platform.isAndroid && !Platform.isIOS) {
+          final normalizedPath = savePath.toLowerCase().endsWith('.pdf') ? savePath : '$savePath.pdf';
+          await File(normalizedPath).writeAsBytes(pdfBytes);
+        }
+        if (mounted && savePath != null) {
+          final s = SeasStrings.of(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(s.t('تم حفظ التقرير بصيغة PDF بنجاح ✓', 'PDF report saved ✓'))),
+          );
+        }
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -99,7 +141,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return StreamBuilder<List<ExamEntity>>(
       stream: examRepo.watchExams(widget.institutionId),
       builder: (context, examSnap) {
-        final exams = examSnap.data ?? const <ExamEntity>[];
+        final rawExams = examSnap.data ?? const <ExamEntity>[];
+        final exams = (widget.filterTeacherId != null && widget.filterTeacherId!.isNotEmpty)
+            ? rawExams.where((e) => e.createdBy == widget.filterTeacherId).toList()
+            : rawExams;
         if (exams.isEmpty) {
           return Center(
             child: Padding(
@@ -132,62 +177,84 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           stream: studentRepo.watchStudents(widget.institutionId),
           builder: (context, stSnap) {
             final students = stSnap.data ?? const <StudentEntity>[];
-            return StreamBuilder<List<SubmissionEntity>>(
-              stream: subRepo.watchExamSubmissions(selectedExam.id),
-              builder: (context, subSnap) {
-                final submissions = subSnap.data ?? const <SubmissionEntity>[];
-                final report = ExamAnalyticsCalculator.compute(
-                  institutionName: widget.institutionName,
-                  institutionLogoBytes: widget.institutionLogoBytes,
-                  exam: selectedExam,
-                  submissions: submissions,
-                  students: students,
-                );
-                final s = report.summary;
+            return StreamBuilder<List<ExamVersionSnapshotEntity>>(
+              stream: ref
+                  .watch(stage2IntegrationRepositoryProvider)
+                  .watchExamVersionSnapshots(widget.institutionId, examId: selectedExam.id),
+              builder: (context, verSnap) {
+                final versionMap = <String, Map<int, int>>{
+                  for (final v in (verSnap.data ?? const <ExamVersionSnapshotEntity>[]))
+                    v.versionCode.trim().toUpperCase(): v.canonicalQuestionNumberMap(),
+                };
+                return StreamBuilder<List<SubmissionEntity>>(
+                  stream: subRepo.watchExamSubmissions(selectedExam.id),
+                  builder: (context, subSnap) {
+                    final submissions = subSnap.data ?? const <SubmissionEntity>[];
+                    final report = ExamAnalyticsCalculator.compute(
+                      institutionName: widget.institutionName,
+                      institutionLogoBytes: widget.institutionLogoBytes,
+                      exam: selectedExam,
+                      submissions: submissions,
+                      students: students,
+                      versionToCanonicalQuestionMap: versionMap.isEmpty ? null : versionMap,
+                    );
+                    final s = report.summary;
 
-                return ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    return ListView(
+                      padding: const EdgeInsets.all(16),
                       children: [
-                        SizedBox(
-                          width: 290,
-                          child: DropdownButtonFormField<String>(
-                            value: selectedExam.id,
-                            decoration: InputDecoration(labelText: l10n.t('اختر الاختبار للتحليل', 'Select Exam')),
-                            items: [
-                              for (final ex in exams)
-                                DropdownMenuItem<String>(
-                                  value: ex.id,
-                                  child: Text('${ex.title} — ${ex.subjectName}'),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            SizedBox(
+                              width: 290,
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                value: selectedExam.id,
+                                decoration: InputDecoration(labelText: l10n.t('اختر الاختبار للتحليل', 'Select Exam')),
+                                items: [
+                                  for (final ex in exams)
+                                    DropdownMenuItem<String>(
+                                      value: ex.id,
+                                      child: Text('${ex.title} — ${ex.subjectName}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    ),
+                                ],
+                                onChanged: (v) => setState(() => _selectedExamId = v),
+                              ),
+                            ),
+                            if (widget.canExportReports) ...[
+                              FilledButton.icon(
+                                onPressed: _exporting || s.totalSubmissions == 0
+                                    ? null
+                                    : () => unawaited(_exportExcel(report)),
+                                icon: const Icon(Icons.table_view),
+                                label: Text(l10n.t('تصدير Excel', 'Export Excel')),
+                                style: FilledButton.styleFrom(backgroundColor: SeasTheme.successGreen),
+                              ),
+                              FilledButton.icon(
+                                onPressed: _exporting || s.totalSubmissions == 0
+                                    ? null
+                                    : () => unawaited(_saveOrSharePdf(report)),
+                                icon: Icon(AppPlatform.isMobile ? Icons.share_outlined : Icons.save_alt_rounded),
+                                label: Text(
+                                  AppPlatform.isMobile
+                                      ? l10n.t('مشاركة PDF', 'Share PDF')
+                                      : l10n.t('حفظ PDF', 'Save PDF'),
                                 ),
+                                style: FilledButton.styleFrom(backgroundColor: SeasTheme.tealSecondary),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _exporting || s.totalSubmissions == 0
+                                    ? null
+                                    : () => unawaited(_exportPdf(report)),
+                                icon: const Icon(Icons.print_outlined),
+                                label: Text(l10n.t('طباعة PDF', 'Print PDF')),
+                              ),
                             ],
-                            onChanged: (v) => setState(() => _selectedExamId = v),
-                          ),
+                          ],
                         ),
-                        if (widget.canExportReports) ...[
-                          FilledButton.icon(
-                            onPressed: _exporting || s.totalSubmissions == 0
-                                ? null
-                                : () => unawaited(_exportExcel(report)),
-                            icon: const Icon(Icons.table_view),
-                            label: Text(l10n.t('تصدير Excel', 'Export Excel')),
-                            style: FilledButton.styleFrom(backgroundColor: SeasTheme.successGreen),
-                          ),
-                          FilledButton.icon(
-                            onPressed: _exporting || s.totalSubmissions == 0
-                                ? null
-                                : () => unawaited(_exportPdf(report)),
-                            icon: const Icon(Icons.picture_as_pdf),
-                            label: Text(l10n.t('تصدير / طباعة PDF', 'Export / Print PDF')),
-                            style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
-                          ),
-                        ],
-                      ],
-                    ),
                     if (_exporting) ...[
                       const SizedBox(height: 10),
                       const LinearProgressIndicator(),
@@ -273,6 +340,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       ),
                     ],
                   ],
+                );
+                  },
                 );
               },
             );

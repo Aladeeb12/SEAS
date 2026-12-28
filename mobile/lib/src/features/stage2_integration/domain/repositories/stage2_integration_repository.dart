@@ -279,8 +279,11 @@ class ExamVersionSnapshotEntity {
         final m = Map<String, dynamic>.from(raw[i] as Map);
         final qNo = (m['question_number'] as num?)?.toInt() ?? (i + 1);
         final qType = OmrQuestionType.fromWire((m['question_type'] ?? 'MCQ').toString());
-        final correct = (m['correct_answer'] ?? (qType == OmrQuestionType.trueFalse ? 'T' : '1')).toString();
-        final marks = (m['max_marks'] as num?)?.toDouble() ?? 1.0;
+        final correct = (m['correct_answer'] ??
+                m['correct_option'] ??
+                (qType == OmrQuestionType.trueFalse ? 'T' : '1'))
+            .toString();
+        final marks = ((m['max_marks'] ?? m['marks']) as num?)?.toDouble() ?? 1.0;
         specs.add(
           SheetQuestionSpec(
             questionNumber: qNo,
@@ -295,6 +298,23 @@ class ExamVersionSnapshotEntity {
     } catch (_) {
       return const <SheetQuestionSpec>[];
     }
+  }
+
+  /// Maps each version-local `question_number` in this shuffled form back to its
+  /// canonical `question_number` in Form A (`canonical_question_number`), ensuring
+  /// multi-version (A/B/C/D) psychometric item analysis compares identical questions!
+  Map<int, int> canonicalQuestionNumberMap() {
+    final map = <int, int>{};
+    try {
+      final raw = jsonDecode(questionsSnapshotJson) as List<dynamic>;
+      for (var i = 0; i < raw.length; i++) {
+        final m = Map<String, dynamic>.from(raw[i] as Map);
+        final localNo = (m['question_number'] as num?)?.toInt() ?? (i + 1);
+        final canonicalNo = (m['canonical_question_number'] as num?)?.toInt() ?? localNo;
+        map[localNo] = canonicalNo;
+      }
+    } catch (_) {}
+    return map;
   }
 }
 

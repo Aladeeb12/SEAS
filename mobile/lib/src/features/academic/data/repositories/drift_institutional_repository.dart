@@ -471,6 +471,8 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
   Future<void> removeStudentGuardianLink(String linkId) async {
     final now = DateTime.now().toUtc();
     await _db.transaction<void>(() async {
+      final existing = await (_db.select(_db.studentGuardians)..where((t) => t.id.equals(linkId)))
+          .getSingleOrNull();
       await (_db.update(_db.studentGuardians)..where((t) => t.id.equals(linkId))).write(
         StudentGuardiansCompanion(
           deletedAt: Value(now),
@@ -478,6 +480,27 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
           syncStatus: const Value(SyncStateValues.pending),
         ),
       );
+      if (existing != null) {
+        await _db.enqueueOutboxChange(
+          entityType: 'student_guardians',
+          entityId: linkId,
+          operation: 'UPSERT',
+          institutionId: existing.institutionId,
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': existing.id,
+            'institution_id': existing.institutionId,
+            'student_id': existing.studentId,
+            'guardian_id': existing.guardianId,
+            'relationship_type': existing.relationshipType,
+            'is_primary': existing.isPrimary,
+            'can_view_results': existing.canViewResults,
+            'can_receive_announcements': existing.canReceiveAnnouncements,
+            'updated_at': now.toIso8601String(),
+            'deleted_at': now.toIso8601String(),
+          },
+        );
+      }
     });
   }
 
@@ -555,12 +578,22 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
         updatedAtUtc: now,
       );
 
+      final decoupledProfile = await (_db.select(_db.teacherProfiles)
+            ..where((t) => t.id.equals(teacherId) & t.userId.isNull()))
+          .getSingleOrNull();
+      final payload = entity.toSupabaseJson();
+      if (decoupledProfile != null) {
+        payload['teacher_id'] = null;
+        payload['teacher_profile_id'] = decoupledProfile.id;
+      }
+
       await _db.enqueueOutboxChange(
         entityType: 'teacher_assignments',
         entityId: assignId,
         operation: 'UPSERT',
+        institutionId: institutionId,
         timestampUtc: now,
-        supabasePayload: entity.toSupabaseJson(),
+        supabasePayload: payload,
       );
 
       await _db.appendAuditLog(
@@ -584,6 +617,8 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
   Future<void> removeTeacherAssignment(String assignmentId) async {
     final now = DateTime.now().toUtc();
     await _db.transaction<void>(() async {
+      final existing = await (_db.select(_db.teacherAssignments)..where((t) => t.id.equals(assignmentId)))
+          .getSingleOrNull();
       await (_db.update(_db.teacherAssignments)..where((t) => t.id.equals(assignmentId))).write(
         TeacherAssignmentsCompanion(
           deletedAt: Value(now),
@@ -592,6 +627,35 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
           syncStatus: const Value(SyncStateValues.pending),
         ),
       );
+      if (existing != null) {
+        final decoupledProfile = await (_db.select(_db.teacherProfiles)
+              ..where((t) => t.id.equals(existing.teacherId) & t.userId.isNull()))
+            .getSingleOrNull();
+        await _db.enqueueOutboxChange(
+          entityType: 'teacher_assignments',
+          entityId: assignmentId,
+          operation: 'UPSERT',
+          institutionId: existing.institutionId,
+          timestampUtc: now,
+          supabasePayload: <String, dynamic>{
+            'id': existing.id,
+            'institution_id': existing.institutionId,
+            if (decoupledProfile != null) ...<String, dynamic>{
+              'teacher_id': null,
+              'teacher_profile_id': decoupledProfile.id,
+            } else
+              'teacher_id': existing.teacherId,
+            'subject_id': existing.subjectId,
+            'academic_unit_id': existing.academicUnitId,
+            'academic_year_id': existing.academicYearId,
+            'term_id': existing.termId,
+            'is_active': false,
+            'assignment_status': 'ended',
+            'updated_at': now.toIso8601String(),
+            'deleted_at': now.toIso8601String(),
+          },
+        );
+      }
     });
   }
 

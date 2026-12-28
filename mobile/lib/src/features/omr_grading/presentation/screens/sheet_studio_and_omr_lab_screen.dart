@@ -17,22 +17,49 @@ import '../providers/omr_providers.dart';
 /// 1. Generating & printing standardized A4 OMR Bubble Sheets completely offline (QR & Student ID Grid).
 /// 2. Testing & running the Isolated OMR Vision Engine on scanned images or synthetic stress tests.
 class SheetStudioAndOmrLabScreen extends ConsumerStatefulWidget {
-  const SheetStudioAndOmrLabScreen({super.key});
+  final String? initialInstitutionName;
+  final String? initialExamTitle;
+  final String? initialSubjectName;
+  final int? initialQuestionCount;
+
+  const SheetStudioAndOmrLabScreen({
+    super.key,
+    this.initialInstitutionName,
+    this.initialExamTitle,
+    this.initialSubjectName,
+    this.initialQuestionCount,
+  });
 
   @override
   ConsumerState<SheetStudioAndOmrLabScreen> createState() => _SheetStudioAndOmrLabScreenState();
 }
 
 class _SheetStudioAndOmrLabScreenState extends ConsumerState<SheetStudioAndOmrLabScreen> {
-  final _institutionCtrl = TextEditingController(text: 'ثانوية الأمل النموذجية');
-  final _examTitleCtrl = TextEditingController(text: 'الاختبار النصفي لمادة الفيزياء');
-  final _subjectCtrl = TextEditingController(text: 'الفيزياء');
-  final _unitCtrl = TextEditingController(text: 'الثالث الثانوي - شعبة أ');
-  final _studentNameCtrl = TextEditingController(text: 'أحمد محمد العتيبي');
-  final _studentCodeCtrl = TextEditingController(text: '240918');
+  late final TextEditingController _institutionCtrl;
+  late final TextEditingController _examTitleCtrl;
+  late final TextEditingController _subjectCtrl;
+  final _unitCtrl = TextEditingController(text: 'عام');
+  final _studentNameCtrl = TextEditingController(text: '');
+  final _studentCodeCtrl = TextEditingController(text: '');
 
-  int _questionCount = 20;
+  late int _questionCount;
   int _trueFalseCount = 5;
+
+  @override
+  void initState() {
+    super.initState();
+    _institutionCtrl = TextEditingController(
+      text: widget.initialInstitutionName ?? 'SEAS OMR',
+    );
+    _examTitleCtrl = TextEditingController(
+      text: widget.initialExamTitle ?? 'اختبار تجريبي قياسي',
+    );
+    _subjectCtrl = TextEditingController(
+      text: widget.initialSubjectName ?? 'المادة الدراسية',
+    );
+    _questionCount = (widget.initialQuestionCount ?? 20).clamp(1, 50);
+    if (_trueFalseCount > _questionCount) _trueFalseCount = 0;
+  }
   String _versionCode = 'A';
   SheetIdentityMode _identityMode = SheetIdentityMode.studentIdBubbleGrid;
   bool _busyPdf = false;

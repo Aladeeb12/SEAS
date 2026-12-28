@@ -30,7 +30,12 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         _sessionHolder = sessionHolder;
 
   AuthSession? get _activeSession => _sessionHolder?.current;
-  bool get _hasCloudGateway => _gateway != null;
+  bool get _hasCloudGateway {
+    if (_gateway == null) return false;
+    final s = _activeSession;
+    if (s != null && !s.hasCloudToken && s.isOfflineMode) return false;
+    return true;
+  }
 
   bool _isTransientNetworkError(Object err) {
     if (err is SocketException || err is TimeoutException || err is HandshakeException) {
@@ -792,7 +797,8 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
         serverConfirmed = true;
         final resObj = resp['result'];
         if (resObj is Map<String, dynamic>) {
-          serverNotifiedCount = (resObj['notifications_sent'] as num?)?.toInt();
+          serverNotifiedCount =
+              ((resObj['notified_count'] ?? resObj['notifications_sent']) as num?)?.toInt();
         }
       } catch (e) {
         if (!_isTransientNetworkError(e)) rethrow;
@@ -1562,6 +1568,12 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String? exemptionReason,
     required String actorUserId,
   }) async {
+    if (!addChargeAmount.isFinite || addChargeAmount < 0) {
+      throw ArgumentError('مبلغ الرسوم المضافة يجب أن يكون صفراً أو موجباً.');
+    }
+    if (!addDiscountAmount.isFinite || addDiscountAmount < 0) {
+      throw ArgumentError('مبلغ الخصم يجب أن يكون صفراً أو موجباً.');
+    }
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
       final existing = await (_db.select(_db.studentFeeAccounts)
@@ -1626,21 +1638,50 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       );
 
       if (exempted || balance <= 0) {
-        await (_db.update(_db.studentResultHolds)
+        final activeHolds = await (_db.select(_db.studentResultHolds)
               ..where(
                 (t) =>
                     t.institutionId.equals(institutionId) &
                     t.studentId.equals(studentId) &
                     t.holdStatus.equals('active'),
               ))
-            .write(
-          StudentResultHoldsCompanion(
-            holdStatus: const Value('released'),
-            releasedBy: Value(actorUserId),
-            releasedAt: Value(now),
-            updatedAt: Value(now),
-          ),
-        );
+            .get();
+        if (activeHolds.isNotEmpty) {
+          await (_db.update(_db.studentResultHolds)
+                ..where(
+                  (t) =>
+                      t.institutionId.equals(institutionId) &
+                      t.studentId.equals(studentId) &
+                      t.holdStatus.equals('active'),
+                ))
+              .write(
+            StudentResultHoldsCompanion(
+              holdStatus: const Value('released'),
+              releasedBy: Value(actorUserId),
+              releasedAt: Value(now),
+              updatedAt: Value(now),
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+          for (final h in activeHolds) {
+            await _db.enqueueOutboxChange(
+              entityType: 'student_result_holds',
+              entityId: h.id,
+              operation: 'UPSERT',
+              institutionId: institutionId,
+              timestampUtc: now,
+              supabasePayload: <String, dynamic>{
+                'id': h.id,
+                'institution_id': institutionId,
+                'student_id': studentId,
+                'hold_status': 'released',
+                'released_by': actorUserId,
+                'released_at': now.toIso8601String(),
+                'updated_at': now.toIso8601String(),
+              },
+            );
+          }
+        }
       }
 
       return StudentFeeAccountEntity(
@@ -1673,10 +1714,21 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
     String? notes,
     required String recordedBy,
   }) async {
-    if (amount <= 0) throw ArgumentError('مبلغ الدفعة يجب أن يكون أكبر من صفر.');
+    if (!amount.isFinite || amount <= 0) throw ArgumentError('مبلغ الدفعة يجب أن يكون أكبر من صفر.');
     final now = DateTime.now().toUtc();
     final payId = _uuid.v4();
     await _db.transaction<void>(() async {
+      final acctCheck = await (_db.select(_db.studentFeeAccounts)
+            ..where(
+              (t) =>
+                  t.id.equals(accountId) &
+                  t.institutionId.equals(institutionId) &
+                  t.studentId.equals(studentId),
+            ))
+          .getSingleOrNull();
+      if (acctCheck == null) {
+        throw StateError('FEE_ACCOUNT_OWNERSHIP_MISMATCH: الحساب المالي لا يتطابق مع الطالب أو المؤسسة.');
+      }
       final idemKey = 'pay_$payId';
       await _db.into(_db.studentFeePayments).insert(
             StudentFeePaymentsCompanion.insert(

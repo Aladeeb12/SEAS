@@ -36,7 +36,15 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
 
   AuthSession? get _activeSession => _sessionHolder?.current;
 
-  bool get _hasCloudGateway => _gateway != null;
+  /// Pure local offline workspaces (`isOfflineMode == true && !hasCloudToken`) finalize
+  /// workflows locally without trapping in `pending_server_*`, while Cloud SaaS sessions
+  /// strictly enforce server-authoritative Edge Function confirmation!
+  bool get _hasCloudGateway {
+    if (_gateway == null) return false;
+    final s = _activeSession;
+    if (s != null && !s.hasCloudToken && s.isOfflineMode) return false;
+    return true;
+  }
 
   bool _isTransientNetworkError(Object err) {
     if (err is SocketException || err is TimeoutException || err is HandshakeException) {
@@ -317,10 +325,17 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         entityType: 'teacher_profiles',
         entityId: teacherProfileId,
         operation: 'upsert',
+        institutionId: institutionId,
         supabasePayload: <String, dynamic>{
           'id': teacherProfileId,
           'institution_id': institutionId,
           'user_id': userId,
+          'full_name': profile.fullName,
+          'employee_number': profile.employeeCode,
+          'specialization': profile.specialization,
+          'phone': profile.phone,
+          'email': profile.email,
+          'employment_status': profile.employmentStatus,
           'updated_at': now.toIso8601String(),
         },
         timestampUtc: now,
@@ -359,6 +374,9 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
   }) async {
     final now = DateTime.now().toUtc();
     await _db.transaction(() async {
+      final existingAssign = await (_db.select(_db.teacherAssignments)
+            ..where((t) => t.id.equals(assignmentId) & t.institutionId.equals(institutionId)))
+          .getSingleOrNull();
       await (_db.update(_db.teacherAssignments)
             ..where((t) => t.id.equals(assignmentId) & t.institutionId.equals(institutionId)))
           .write(
@@ -368,19 +386,34 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           syncStatus: const Value(SyncStateValues.pending),
         ),
       );
-      await _db.enqueueOutboxChange(
-        entityType: 'teacher_assignments',
-        entityId: assignmentId,
-        operation: 'upsert',
-        supabasePayload: <String, dynamic>{
-          'id': assignmentId,
-          'institution_id': institutionId,
-          'is_active': isActive,
-          'assignment_status': isActive ? 'active' : 'paused',
-          'updated_at': now.toIso8601String(),
-        },
-        timestampUtc: now,
-      );
+      if (existingAssign != null) {
+        final decoupledProfile = await (_db.select(_db.teacherProfiles)
+              ..where((t) => t.id.equals(existingAssign.teacherId) & t.userId.isNull()))
+            .getSingleOrNull();
+        await _db.enqueueOutboxChange(
+          entityType: 'teacher_assignments',
+          entityId: assignmentId,
+          operation: 'upsert',
+          institutionId: institutionId,
+          supabasePayload: <String, dynamic>{
+            'id': assignmentId,
+            'institution_id': institutionId,
+            if (decoupledProfile != null) ...<String, dynamic>{
+              'teacher_id': null,
+              'teacher_profile_id': decoupledProfile.id,
+            } else
+              'teacher_id': existingAssign.teacherId,
+            'subject_id': existingAssign.subjectId,
+            'academic_unit_id': existingAssign.academicUnitId,
+            'academic_year_id': existingAssign.academicYearId,
+            'term_id': existingAssign.termId,
+            'is_active': isActive,
+            'assignment_status': isActive ? 'active' : 'paused',
+            'updated_at': now.toIso8601String(),
+          },
+          timestampUtc: now,
+        );
+      }
       await _db.appendAuditLog(
         institutionId: institutionId,
         actorUserId: actorUserId,
@@ -790,12 +823,13 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         : (targetScope == 'academic_unit' ? 'class' : targetScope);
     final session = _activeSession;
     var serverConfirmed = false;
+    final serverChargesByStudent = <String, Map<String, String>>{};
 
     // Online-first server-authoritative batch charge generation via Edge Function
     if (_gateway != null && session != null && session.hasCloudToken) {
       _bindSessionContext(session);
       try {
-        await _gateway.workflows.invokeWorkflow(
+        final resp = await _gateway.workflows.invokeWorkflow(
           workflowName: 'fees-generate-batch-charges',
           payload: <String, dynamic>{
             'institution_id': institutionId,
@@ -812,6 +846,20 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           },
           accessToken: session.accessToken!,
         );
+        final rawCharges = resp['created_charges'];
+        if (rawCharges is List<dynamic>) {
+          for (final item in rawCharges.whereType<Map<String, dynamic>>()) {
+            final sId = item['student_id']?.toString();
+            final cId = item['charge_id']?.toString();
+            final aId = item['account_id']?.toString();
+            if (sId != null && cId != null && aId != null) {
+              serverChargesByStudent[sId] = <String, String>{
+                'charge_id': cId,
+                'account_id': aId,
+              };
+            }
+          }
+        }
         serverConfirmed = true;
       } catch (e) {
         if (!_isTransientNetworkError(e)) rethrow;
@@ -874,15 +922,16 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         final bool nextExempted;
         final String nextStatus;
 
+        final serverMatch = serverChargesByStudent[student.id];
         if (feeAccount == null) {
-          accountId = _uuid.v4();
+          accountId = serverMatch?['account_id'] ?? _uuid.v4();
           nextCharged = amount;
           nextDiscounts = 0.0;
           nextPaid = 0.0;
           nextBalance = amount;
           nextExempted = false;
           nextStatus = 'partial';
-          await _db.into(_db.studentFeeAccounts).insert(
+          await _db.into(_db.studentFeeAccounts).insertOnConflictUpdate(
                 StudentFeeAccountsCompanion.insert(
                   id: accountId,
                   institutionId: institutionId,
@@ -917,8 +966,8 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           );
         }
 
-        final chargeId = _uuid.v4();
-        await _db.into(_db.studentFeeCharges).insert(
+        final chargeId = serverMatch?['charge_id'] ?? _uuid.v4();
+        await _db.into(_db.studentFeeCharges).insertOnConflictUpdate(
               StudentFeeChargesCompanion.insert(
                 id: chargeId,
                 institutionId: institutionId,
@@ -1402,9 +1451,15 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     final results = <ExamVersionSnapshotEntity>[];
 
     for (var idx = 0; idx < clampedCount; idx++) {
-      final copy = List<Map<String, dynamic>>.from(
-        sourceQuestions.map((m) => Map<String, dynamic>.from(m)),
-      );
+      final copy = List<Map<String, dynamic>>.generate(sourceQuestions.length, (qIdx) {
+        final m = Map<String, dynamic>.from(sourceQuestions[qIdx]);
+        // Stamp canonical Form-A question number BEFORE shuffling so multi-version analytics stay aligned!
+        m['canonical_question_number'] =
+            (m['canonical_question_number'] as num?)?.toInt() ??
+            (m['question_number'] as num?)?.toInt() ??
+            (qIdx + 1);
+        return m;
+      });
       if (idx > 0 && copy.length > 1) {
         copy.shuffle(Random(examId.hashCode ^ (idx * 7919)));
       }
@@ -1648,8 +1703,8 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
   // 6. Smart Cohesiveness Workflows (Auto-Account, Bulk Import, Rollover, Quick Setup)
   // --------------------------------------------------------------------------
 
-  String _generateDefaultPin(String seed) {
-    final rng = Random(seed.hashCode ^ DateTime.now().microsecondsSinceEpoch);
+  String _generateDefaultPin(String _) {
+    final rng = Random.secure();
     final numVal = 100000 + rng.nextInt(900000);
     return '$numVal';
   }
@@ -1800,6 +1855,8 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
             ),
           );
 
+      // Note: Do NOT push a brand-new local-only `appUsers` UUID into cloud `teacher_profiles.user_id`
+      // until provisioned in Supabase `auth.users` (avoids PostgreSQL FK 23503 dead-letter!).
       await _db.enqueueOutboxChange(
         entityType: 'teacher_profiles',
         entityId: profileId,
@@ -1809,7 +1866,7 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         supabasePayload: <String, dynamic>{
           'id': profileId,
           'institution_id': institutionId,
-          if (linkedUserId != null) 'user_id': linkedUserId,
+          if (linkedUserId != null && !accountCreated) 'user_id': linkedUserId,
           'employee_number': cleanEmp == null || cleanEmp.isEmpty ? null : cleanEmp,
           'full_name': cleanName,
           'specialization':

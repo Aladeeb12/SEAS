@@ -1,12 +1,13 @@
 // SEAS OMR — Stage 3 Edge Function: results-approve-and-publish
 // Strictly Separates:
-//   - action = "resolve_review" (requires `omr.review`)
+//   - action = "resolve_review" (requires `omr.review`, blocks modifying approved sheets)
 //   - action = "approve_sheet"  (requires `results.approve`; blocks unresolved `requires_review`)
 //   - action = "publish_exam"   (requires `results.publish`; blocks if unresolved review sheets remain)
-//   - action = "post_approval_correction" (requires `results.approve` + mandatory audited `reason`)
+//   - action = "post_approval_correction" (requires `results.approve` + mandatory audited `reason` + recompute)
+// Invokes PostgREST-exposed `public.seas_svc_*` wrappers (service_role ONLY) supporting BOTH
+// `public.answer_sheets` AND Flutter-synced `public.submissions`.
 
 import {
-  appendAuditLog,
   authenticateRequest,
   CORS_HEADERS,
   getAdminClient,
@@ -39,34 +40,74 @@ Deno.serve(async (req: Request) => {
       const updatedScore = body.final_score !== undefined ? Number(body.final_score) : null;
       if (!sheetId) return jsonResponse({ error: "INVALID_INPUT: sheet_id is required." }, 400);
 
-      const updateFields: Record<string, unknown> = {
-        approval_status: "reviewed",
-        reviewed_by: ctx.userId,
-        reviewed_at: new Date().toISOString(),
-        review_reason: reason,
-      };
-      if (updatedScore !== null && updatedScore >= 0) updateFields.final_score = updatedScore;
+      // Scope teacher-only reviewers strictly to exams they own or classes they teach
+      const isSchoolWideReviewer =
+        ctx.effectivePermissions.has("results.approve") ||
+        ctx.effectivePermissions.has("exams.unified.manage") ||
+        ctx.effectivePermissions.has("institution.settings.manage") ||
+        ctx.activeRoles.includes("answer_reviewer");
+      if (!isSchoolWideReviewer) {
+        const [{ data: asRow }, { data: subRow }] = await Promise.all([
+          adminClient
+            .from("answer_sheets")
+            .select("exam_id")
+            .eq("id", sheetId)
+            .eq("institution_id", instId)
+            .maybeSingle(),
+          adminClient
+            .from("submissions")
+            .select("exam_id")
+            .eq("id", sheetId)
+            .eq("institution_id", instId)
+            .maybeSingle(),
+        ]);
+        const targetExamId = String(asRow?.exam_id ?? subRow?.exam_id ?? "");
+        if (!targetExamId) {
+          return jsonResponse({ error: "ANSWER_SHEET_NOT_FOUND" }, 404);
+        }
+        const { data: ex } = await adminClient
+          .from("exams")
+          .select("id, created_by, academic_unit_id")
+          .eq("id", targetExamId)
+          .eq("institution_id", instId)
+          .maybeSingle();
+        let allowedScope = Boolean(ex && String(ex.created_by ?? "") === ctx.userId);
+        if (!allowedScope && ex?.academic_unit_id) {
+          const { data: ta } = await adminClient
+            .from("teacher_assignments")
+            .select("id")
+            .eq("institution_id", instId)
+            .eq("teacher_id", ctx.userId)
+            .eq("academic_unit_id", ex.academic_unit_id)
+            .eq("is_active", true)
+            .is("deleted_at", null)
+            .limit(1)
+            .maybeSingle();
+          allowedScope = Boolean(ta);
+        }
+        if (!allowedScope) {
+          return jsonResponse(
+            { error: "FORBIDDEN: Teachers may only review sheets for their own exams or assigned classes." },
+            403,
+          );
+        }
+      }
 
-      const { error: updErr } = await adminClient
-        .from("answer_sheets")
-        .update(updateFields)
-        .eq("id", sheetId)
-        .eq("institution_id", instId)
-        .is("deleted_at", null);
-
-      if (updErr) return jsonResponse({ error: `REVIEW_UPDATE_FAILED: ${updErr.message}` }, 400);
-
-      await appendAuditLog(adminClient, {
-        institutionId: instId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.primaryRole ?? "answer_reviewer",
-        action: "OMR_SHEET_REVIEW_RESOLVED",
-        entityType: "answer_sheets",
-        entityId: sheetId,
-        reason,
-        metadata: { final_score: updatedScore },
-      });
-      return jsonResponse({ status: "reviewed", sheet_id: sheetId }, 200);
+      const { data: revData, error: revErr } = await adminClient.rpc(
+        "seas_svc_resolve_sheet_review",
+        {
+          p_institution_id: instId,
+          p_sheet_id: sheetId,
+          p_actor_id: ctx.userId,
+          p_final_score: updatedScore,
+          p_reason: reason,
+        },
+      );
+      if (revErr) {
+        const m = revErr.message ?? "REVIEW_UPDATE_FAILED";
+        return jsonResponse({ error: m }, m.includes("ANSWER_SHEET_NOT_FOUND") ? 404 : 400);
+      }
+      return jsonResponse({ status: "reviewed", sheet_id: sheetId, result: revData }, 200);
     }
 
     if (action === "approve_sheet") {
@@ -76,9 +117,8 @@ Deno.serve(async (req: Request) => {
       const sheetId = String(body.sheet_id ?? "").trim();
       if (!sheetId) return jsonResponse({ error: "INVALID_INPUT: sheet_id is required." }, 400);
 
-      // Atomic server transaction: review guard + approval + official result recompute + audit log.
-      const { data: appData, error: appErr } = await adminClient.schema("private").rpc(
-        "approve_answer_sheet_atomic",
+      const { data: appData, error: appErr } = await adminClient.rpc(
+        "seas_svc_approve_answer_sheet",
         {
           p_institution_id: instId,
           p_sheet_id: sheetId,
@@ -100,9 +140,8 @@ Deno.serve(async (req: Request) => {
       const examId = String(body.exam_id ?? "").trim();
       if (!examId) return jsonResponse({ error: "INVALID_INPUT: exam_id is required." }, 400);
 
-      // Atomic server transaction: unresolved-review guard + publish stamp + audit log.
-      const { data: pubData, error: pubErr } = await adminClient.schema("private").rpc(
-        "publish_exam_results_atomic",
+      const { data: pubData, error: pubErr } = await adminClient.rpc(
+        "seas_svc_publish_exam_results",
         {
           p_institution_id: instId,
           p_exam_id: examId,
@@ -130,37 +169,21 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      const { data: existing } = await adminClient
-        .from("answer_sheets")
-        .select("id, final_score, total_marks")
-        .eq("id", sheetId)
-        .eq("institution_id", instId)
-        .maybeSingle();
-
-      if (!existing) return jsonResponse({ error: "ANSWER_SHEET_NOT_FOUND" }, 404);
-      if (newScore > Number(existing.total_marks)) {
-        return jsonResponse({ error: "SCORE_EXCEEDS_TOTAL_MARKS" }, 400);
+      const { data: corrData, error: corrErr } = await adminClient.rpc(
+        "seas_svc_correct_approved_score",
+        {
+          p_institution_id: instId,
+          p_sheet_id: sheetId,
+          p_actor_id: ctx.userId,
+          p_new_score: newScore,
+          p_reason: reason,
+        },
+      );
+      if (corrErr) {
+        const m = corrErr.message ?? "CORRECTION_FAILED";
+        return jsonResponse({ error: m }, m.includes("ANSWER_SHEET_NOT_FOUND") ? 404 : 400);
       }
-
-      const { error: corrErr } = await adminClient
-        .from("answer_sheets")
-        .update({ final_score: newScore })
-        .eq("id", sheetId)
-        .eq("institution_id", instId);
-
-      if (corrErr) return jsonResponse({ error: `CORRECTION_FAILED: ${corrErr.message}` }, 400);
-
-      await appendAuditLog(adminClient, {
-        institutionId: instId,
-        actorUserId: ctx.userId,
-        actorRole: ctx.primaryRole ?? "results_approver",
-        action: "POST_APPROVAL_SCORE_CORRECTED",
-        entityType: "answer_sheets",
-        entityId: sheetId,
-        reason,
-        metadata: { previous_score: existing.final_score, new_score: newScore },
-      });
-      return jsonResponse({ status: "corrected", sheet_id: sheetId, final_score: newScore }, 200);
+      return jsonResponse({ status: "corrected", sheet_id: sheetId, final_score: newScore, result: corrData }, 200);
     }
 
     return jsonResponse({ error: "INVALID_ACTION" }, 400);

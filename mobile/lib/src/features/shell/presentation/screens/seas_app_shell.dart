@@ -277,6 +277,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 currentUserId: session.userId,
                 canManageNotes: p.manageNotes,
                 canViewSensitiveNotes: p.viewSensitiveNotes,
+                canViewFinancialSummary: p.manageFees || p.recordFeePayments || p.approveFeePayments,
               ),
             ),
           if (p.manageExams || p.manageQuestionBank)
@@ -308,7 +309,16 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               selectedIcon: Icons.document_scanner,
               builder: () => GradingHubScreen(
                 institutionId: session.institutionId,
+                institutionName: instName,
                 userId: session.userId,
+                filterTeacherId: (!p.manageInstitution &&
+                        !session.hasRole('exam_manager') &&
+                        !session.hasRole('omr_operator') &&
+                        !session.hasRole('answer_reviewer') &&
+                        !session.hasRole('results_approver') &&
+                        session.hasRole('teacher'))
+                    ? session.userId
+                    : null,
                 canManualOverride: p.omrReview,
                 canApproveResults: p.resultsApprove,
                 canPublishResults: p.resultsPublish,
@@ -326,6 +336,14 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                 institutionName: instName,
                 institutionLogoBytes: logoBytes,
                 canExportReports: p.exportReports,
+                filterTeacherId: (!p.manageInstitution &&
+                        !session.hasRole('academic_manager') &&
+                        !session.hasRole('exam_manager') &&
+                        !session.hasRole('results_approver') &&
+                        !session.hasRole('accountant') &&
+                        session.hasRole('teacher'))
+                    ? session.userId
+                    : null,
               ),
             ),
           if (p.manageInstitution)

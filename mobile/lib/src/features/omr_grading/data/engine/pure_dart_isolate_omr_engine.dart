@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
+import 'package:zxing2/qrcode.dart' as zxing;
 
 import '../../../../core/utils/qr_payload_signer.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
@@ -80,10 +81,13 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     );
   }
 
+  // Bake EXIF orientation metadata so Android/iOS portrait camera photos are never processed sideways!
+  final oriented = img.bakeOrientation(decoded);
+
   final cfg = input.config;
-  final work = decoded.width > cfg.maxWorkingWidthPx
-      ? img.copyResize(decoded, width: cfg.maxWorkingWidthPx)
-      : decoded.clone();
+  final work = oriented.width > cfg.maxWorkingWidthPx
+      ? img.copyResize(oriented, width: cfg.maxWorkingWidthPx)
+      : oriented.clone();
   final w = work.width;
   final h = work.height;
 
@@ -100,7 +104,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
   final integral = _buildIntegralImage(gray, w, h);
 
   // 2. Detect 4 Corner Anchor Fiducials (TL, TR, BL, BR)
-  final fids = _detectCornerFiducials(gray, integral, w, h);
+  var fids = _detectCornerFiducials(gray, integral, w, h);
   if (fids == null && cfg.requireAllFourFiducials) {
     throw const OmrGradingException(
       'FIDUCIALS_NOT_FOUND',
@@ -110,7 +114,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
 
   // 3. Solve 8x8 Projective Homography: Canonical A4 (mm) -> Source Image (px)
   final spec = input.layoutSpec;
-  final homography = fids != null
+  var homography = fids != null
       ? _computeHomography(
           spec.fiducialCentersMm.map((p) => p.toList()).toList(),
           fids,
@@ -126,16 +130,91 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
 
   final localWinHalf = math.max(16, (w * 0.032).round());
 
+  // 3b. Detect 180-degree upside-down scans (flip fiducials [BR, BL, TR, TL] seamlessly!)
+  String? effectiveQrPayload = input.qrPayload?.trim().isEmpty ?? true ? null : input.qrPayload!.trim();
+  if (fids != null && homography != null) {
+    if (effectiveQrPayload == null && spec.identityMode == SheetIdentityMode.qrCode) {
+      effectiveQrPayload = _tryDecodeQrFromRoi(
+        gray: gray,
+        w: w,
+        h: h,
+        qrRectMm: OmrSheetLayoutSpec.qrBoxTopLeftMm,
+        homography: homography,
+      );
+      if (effectiveQrPayload == null) {
+        // Try 180-degree rotated sheet homography in case paper was scanned upside-down!
+        final flippedFids = <List<double>>[fids[3], fids[2], fids[1], fids[0]];
+        final flippedH = _computeHomography(
+          spec.fiducialCentersMm.map((p) => p.toList()).toList(),
+          flippedFids,
+        );
+        if (flippedH != null) {
+          final flippedQr = _tryDecodeQrFromRoi(
+            gray: gray,
+            w: w,
+            h: h,
+            qrRectMm: OmrSheetLayoutSpec.qrBoxTopLeftMm,
+            homography: flippedH,
+          );
+          if (flippedQr != null && flippedQr.isNotEmpty) {
+            effectiveQrPayload = flippedQr;
+            fids = flippedFids;
+            homography = flippedH;
+          }
+        }
+      }
+    } else if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid) {
+      // Compare header band (24..72mm) vs bottom margin (265..276mm) ink density to catch 180° inverted sheets
+      final topDark = _measureRectInkDensity(
+        gray: gray,
+        w: w,
+        h: h,
+        x1Mm: 26,
+        y1Mm: 24,
+        x2Mm: 184,
+        y2Mm: 68,
+        homography: homography,
+      );
+      final bottomDark = _measureRectInkDensity(
+        gray: gray,
+        w: w,
+        h: h,
+        x1Mm: 26,
+        y1Mm: 229,
+        x2Mm: 184,
+        y2Mm: 273,
+        homography: homography,
+      );
+      if (topDark < 0.008 && bottomDark > 0.045) {
+        final flippedFids = <List<double>>[fids[3], fids[2], fids[1], fids[0]];
+        final flippedH = _computeHomography(
+          spec.fiducialCentersMm.map((p) => p.toList()).toList(),
+          flippedFids,
+        );
+        if (flippedH != null) {
+          fids = flippedFids;
+          homography = flippedH;
+        }
+      }
+    }
+  }
+
   // 4. Hybrid Identity Resolution (QR Payload OR Generic Student ID Bubble Grid)
   String? resolvedStudentCode = input.studentCodeHint;
   String? resolvedVersionCode = input.versionCodeHint;
   StudentIdReadResult? studentIdRead;
 
-  if (input.qrPayload != null && input.qrPayload!.trim().isNotEmpty) {
-    final parsed = QrPayloadSigner.parse(input.qrPayload!);
+  var qrSignatureInvalid = false;
+  if (effectiveQrPayload != null && effectiveQrPayload.isNotEmpty) {
+    final parsed = QrPayloadSigner.parse(effectiveQrPayload);
     if (parsed != null) {
-      resolvedStudentCode ??= parsed.studentCode;
-      resolvedVersionCode ??= parsed.versionCode;
+      if (parsed.signatureVerified) {
+        resolvedStudentCode ??= parsed.studentCode;
+        resolvedVersionCode ??= parsed.versionCode;
+      } else {
+        // Forged or tampered QR signature -> reject identity binding & flag for manual review!
+        qrSignatureInvalid = true;
+      }
     }
   }
 
@@ -275,11 +354,12 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
   final requiresReview = blankCnt > 0 ||
       doubleMarkCnt > 0 ||
       versionMismatchRequiresReview ||
+      qrSignatureInvalid ||
       (studentIdRead?.requiresIdentityReview ?? false);
 
   return OmrSheetGradingResult(
     engineName: engineName,
-    qrPayload: input.qrPayload,
+    qrPayload: effectiveQrPayload,
     resolvedStudentCode: resolvedStudentCode,
     resolvedVersionCode: resolvedVersionCode,
     studentIdRead: studentIdRead,
@@ -560,13 +640,17 @@ List<List<double>>? _detectCornerFiducials(Uint8List gray, Int32List integ, int 
     }
     if (bestX < 0) return null;
 
-    // Refine centroid using dark pixels relative to local neighborhood
+    // Refine centroid using dark pixels relative to local neighborhood (tightened radius avoids border bleed)
     final localBg = _localMean(integ, w, h, bestX.round(), bestY.round(), bgHalf);
     final darkCutoff = math.min(125.0, localBg * 0.65);
     double sumX = 0;
     double sumY = 0;
     var cnt = 0;
-    final r = estHalf * 2;
+    var minX = w;
+    var maxX = 0;
+    var minY = h;
+    var maxY = 0;
+    final r = math.max(6, (estHalf * 1.45).round());
     final yStart = math.max(0, bestY.round() - r);
     final yEnd = math.min(h - 1, bestY.round() + r);
     final xStart = math.max(0, bestX.round() - r);
@@ -579,18 +663,29 @@ List<List<double>>? _detectCornerFiducials(Uint8List gray, Int32List integ, int 
           sumX += x;
           sumY += y;
           cnt++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
         }
       }
     }
-    return cnt > 10 ? [sumX / cnt, sumY / cnt] : [bestX, bestY];
+    if (cnt <= 10) return [bestX, bestY];
+    // Validate square-like aspect ratio so long thin desk edges don't pass as solid 8x8mm markers
+    final bw = math.max(1, maxX - minX + 1);
+    final bh = math.max(1, maxY - minY + 1);
+    final aspect = bw / bh;
+    if (aspect < 0.45 || aspect > 2.2) return [bestX, bestY];
+    return [sumX / cnt, sumY / cnt];
   }
 
-  final tl = findInBox(estHalf, estHalf, (w * 0.28).round(), (h * 0.24).round(), 0, 0);
-  final tr = findInBox((w * 0.72).round(), estHalf, w - estHalf, (h * 0.24).round(), w.toDouble(), 0);
-  final bl = findInBox(estHalf, (h * 0.76).round(), (w * 0.28).round(), h - estHalf, 0, h.toDouble());
+  // Widened search quadrants (34% W x 30% H) tolerate real smartphone desk margins around A4 sheet
+  final tl = findInBox(estHalf, estHalf, (w * 0.34).round(), (h * 0.30).round(), 0, 0);
+  final tr = findInBox((w * 0.66).round(), estHalf, w - estHalf, (h * 0.30).round(), w.toDouble(), 0);
+  final bl = findInBox(estHalf, (h * 0.70).round(), (w * 0.34).round(), h - estHalf, 0, h.toDouble());
   final br = findInBox(
-    (w * 0.72).round(),
-    (h * 0.76).round(),
+    (w * 0.66).round(),
+    (h * 0.70).round(),
     w - estHalf,
     h - estHalf,
     w.toDouble(),
@@ -605,11 +700,107 @@ List<List<double>>? _detectCornerFiducials(Uint8List gray, Int32List integ, int 
   final leftH = math.sqrt(math.pow(bl[0] - tl[0], 2) + math.pow(bl[1] - tl[1], 2));
   final rightH = math.sqrt(math.pow(br[0] - tr[0], 2) + math.pow(br[1] - tr[1], 2));
 
-  if (topW < w * 0.35 || botW < w * 0.35 || leftH < h * 0.35 || rightH < h * 0.35) {
+  if (topW < w * 0.32 || botW < w * 0.32 || leftH < h * 0.32 || rightH < h * 0.32) {
     return null;
   }
 
   return [tl, tr, bl, br];
+}
+
+/// Offline pure-Dart QR decoder operating on the homography-mapped QR box inside `Isolate.run`.
+/// Enables 100% offline QR decoding on Windows scanned PDFs/images AND Android gallery photos!
+String? _tryDecodeQrFromRoi({
+  required Uint8List gray,
+  required int w,
+  required int h,
+  required RectMm qrRectMm,
+  required List<double> homography,
+}) {
+  const padMm = 6.0;
+  final corners = <List<double>>[
+    _mapMmToPx(qrRectMm.x - padMm, qrRectMm.y - padMm, w, h, homography),
+    _mapMmToPx(qrRectMm.x + qrRectMm.width + padMm, qrRectMm.y - padMm, w, h, homography),
+    _mapMmToPx(qrRectMm.x - padMm, qrRectMm.y + qrRectMm.height + padMm, w, h, homography),
+    _mapMmToPx(
+      qrRectMm.x + qrRectMm.width + padMm,
+      qrRectMm.y + qrRectMm.height + padMm,
+      w,
+      h,
+      homography,
+    ),
+  ];
+
+  var minX = w - 1;
+  var minY = h - 1;
+  var maxX = 0;
+  var maxY = 0;
+  for (final c in corners) {
+    final cx = c[0].round().clamp(0, w - 1);
+    final cy = c[1].round().clamp(0, h - 1);
+    if (cx < minX) minX = cx;
+    if (cx > maxX) maxX = cx;
+    if (cy < minY) minY = cy;
+    if (cy > maxY) maxY = cy;
+  }
+
+  final cw = maxX - minX + 1;
+  final ch = maxY - minY + 1;
+  if (cw < 24 || ch < 24) return null;
+
+  final pixels = Int32List(cw * ch);
+  for (var y = 0; y < ch; y++) {
+    final srcRow = (minY + y) * w;
+    final dstRow = y * cw;
+    for (var x = 0; x < cw; x++) {
+      final g = gray[srcRow + minX + x];
+      pixels[dstRow + x] = (0xFF << 24) | (g << 16) | (g << 8) | g;
+    }
+  }
+
+  final reader = zxing.QRCodeReader();
+  try {
+    final source = zxing.RGBLuminanceSource(cw, ch, pixels);
+    final result = reader.decode(zxing.BinaryBitmap(zxing.HybridBinarizer(source)));
+    final txt = result.text.trim();
+    if (txt.isNotEmpty) return txt;
+  } catch (_) {
+    try {
+      final source = zxing.RGBLuminanceSource(cw, ch, pixels);
+      final result = reader.decode(zxing.BinaryBitmap(zxing.GlobalHistogramBinarizer(source)));
+      final txt = result.text.trim();
+      if (txt.isNotEmpty) return txt;
+    } catch (_) {}
+  }
+  return null;
+}
+
+double _measureRectInkDensity({
+  required Uint8List gray,
+  required int w,
+  required int h,
+  required double x1Mm,
+  required double y1Mm,
+  required double x2Mm,
+  required double y2Mm,
+  required List<double> homography,
+}) {
+  var dark = 0;
+  var total = 0;
+  const cols = 16;
+  const rows = 8;
+  for (var r = 0; r < rows; r++) {
+    final ym = y1Mm + ((r + 0.5) / rows) * (y2Mm - y1Mm);
+    for (var c = 0; c < cols; c++) {
+      final xm = x1Mm + ((c + 0.5) / cols) * (x2Mm - x1Mm);
+      final pt = _mapMmToPx(xm, ym, w, h, homography);
+      final px = pt[0].round();
+      final py = pt[1].round();
+      if (px < 0 || py < 0 || px >= w || py >= h) continue;
+      if (gray[py * w + px] < 120) dark++;
+      total++;
+    }
+  }
+  return total > 0 ? dark / total : 0.0;
 }
 
 /// Solve 8x8 projective Homography H mapping src[i] -> dst[i] via Gaussian elimination with partial pivoting.

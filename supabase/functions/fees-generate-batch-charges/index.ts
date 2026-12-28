@@ -57,6 +57,20 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const targetStudentId = body.student_id ? String(body.student_id).trim() : null;
+    if (["section", "class", "level"].includes(targetScope) && !targetAcademicUnitId) {
+      return jsonResponse(
+        { error: "INVALID_INPUT: target_academic_unit_id is required for section/class/level scope." },
+        400,
+      );
+    }
+    if (targetScope === "student" && !targetStudentId) {
+      return jsonResponse(
+        { error: "INVALID_INPUT: student_id is required for student scope." },
+        400,
+      );
+    }
+
     const { data: catRow } = await adminClient
       .from("fee_categories")
       .select("id, currency_code")
@@ -75,10 +89,10 @@ Deno.serve(async (req: Request) => {
       .eq("enrollment_status", "active")
       .is("deleted_at", null);
 
-    if (targetScope !== "all" && targetAcademicUnitId) {
+    if (["section", "class", "level"].includes(targetScope) && targetAcademicUnitId) {
       stuQuery = stuQuery.eq("academic_unit_id", targetAcademicUnitId);
-    } else if (targetScope === "student" && body.student_id) {
-      stuQuery = stuQuery.eq("id", String(body.student_id));
+    } else if (targetScope === "student" && targetStudentId) {
+      stuQuery = stuQuery.eq("id", targetStudentId);
     }
 
     const { data: students, error: stuErr } = await stuQuery;
@@ -88,6 +102,12 @@ Deno.serve(async (req: Request) => {
 
     let createdCount = 0;
     let skippedCount = 0;
+    const createdCharges: Array<{
+      charge_id: string;
+      account_id: string;
+      student_id: string;
+      idempotency_key: string;
+    }> = [];
 
     for (const stu of students ?? []) {
       const idempotencyKey = `${instId}:${academicYearId}:${categoryId}:${batchKey}:${stu.id}`;
@@ -132,25 +152,35 @@ Deno.serve(async (req: Request) => {
         continue;
       }
 
-      const { error: insErr } = await adminClient.from("student_fee_charges").insert({
-        institution_id: instId,
-        account_id: acct.id,
-        student_id: stu.id,
-        fee_category_id: categoryId,
-        description,
-        gross_amount: grossAmount,
-        discount_amount: discountAmount,
-        due_date: dueDate,
-        installment_number: installmentNumber,
-        idempotency_key: idempotencyKey,
-        target_scope: targetScope,
-        target_academic_unit_id: targetAcademicUnitId,
-        created_by: ctx.userId,
-      });
+      const { data: insertedCharge, error: insErr } = await adminClient
+        .from("student_fee_charges")
+        .insert({
+          institution_id: instId,
+          account_id: acct.id,
+          student_id: stu.id,
+          fee_category_id: categoryId,
+          description,
+          gross_amount: grossAmount,
+          discount_amount: discountAmount,
+          due_date: dueDate,
+          installment_number: installmentNumber,
+          idempotency_key: idempotencyKey,
+          target_scope: targetScope,
+          target_academic_unit_id: targetAcademicUnitId,
+          created_by: ctx.userId,
+        })
+        .select("id")
+        .single();
 
-      if (!insErr) {
-        await adminClient.schema("private").rpc("recalculate_student_fee_account", {
+      if (!insErr && insertedCharge?.id) {
+        await adminClient.rpc("seas_svc_recalculate_student_fee_account", {
           p_account_id: acct.id,
+        });
+        createdCharges.push({
+          charge_id: String(insertedCharge.id),
+          account_id: String(acct.id),
+          student_id: String(stu.id),
+          idempotency_key: idempotencyKey,
         });
         createdCount += 1;
       } else {
@@ -180,6 +210,7 @@ Deno.serve(async (req: Request) => {
         batch_key: batchKey,
         created_count: createdCount,
         skipped_count: skippedCount,
+        created_charges: createdCharges,
       },
       200,
     );

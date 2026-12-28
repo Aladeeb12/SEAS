@@ -63,6 +63,12 @@ REMEDIATION_MIGRATIONS = [
 REMEDIATION_ROLLBACK = (
     SUPABASE_DIR / 'migrations_rollback' / 'rollback_stage3_remediation_to_stage3.sql'
 )
+TRACK1_MIGRATIONS = [
+    SUPABASE_DIR / 'migrations' / '20261228000001_stage3_p0_cloud_unblock.sql',
+]
+TRACK1_ROLLBACK = (
+    SUPABASE_DIR / 'migrations_rollback' / 'rollback_p0_cloud_unblock.sql'
+)
 
 REV5_TEST = SUPABASE_DIR / 'tests' / 'verify_rev5_direct_api_invariants.sql'
 STAGE_A_TEST = SUPABASE_DIR / 'tests' / 'verify_stage_a_rbac_and_isolation.sql'
@@ -70,6 +76,7 @@ PILOT_TEST = SUPABASE_DIR / 'tests' / 'verify_pilot_scenarios_1_to_9.sql'
 STAGE2_TEST = SUPABASE_DIR / 'tests' / 'verify_stage2_identity_and_integration.sql'
 STAGE3_TEST = SUPABASE_DIR / 'tests' / 'verify_stage3_functional_workflows.sql'
 REMEDIATION_TEST = SUPABASE_DIR / 'tests' / 'verify_stage3_remediation.sql'
+TRACK1_TEST = SUPABASE_DIR / 'tests' / 'verify_track1_p0_cloud_unblock.sql'
 
 
 class PgError(RuntimeError):
@@ -907,6 +914,36 @@ def main():
     print('  [PASS] Reapply remediation migration: 0 schema diffs', flush=True)
     exf(REMEDIATION_TEST)
     print('  [PASS] Post-reapply remediation suite (R_01..R_03)', flush=True)
+
+    # 5b. Apply Track 1 P0 Cloud Unblock Migration -> Run Suite -> Rollback (0 diffs) -> Reapply (0 diffs)
+    for m in TRACK1_MIGRATIONS:
+        exf(m)
+    t1_first = snap()
+    print(f"  Applied Track 1 migration (19 total): tables={len(t1_first['tables'])}, functions={len(t1_first['functions'])}, policies={len(t1_first['policies'])}", flush=True)
+
+    exf(STAGE_A_TEST)
+    print('  [PASS] Stage A regression after Track 1 (12/12)', flush=True)
+    exf(PILOT_TEST)
+    print('  [PASS] Pilot regression after Track 1', flush=True)
+    exf(TRACK1_TEST)
+    print('  [PASS] Track 1 P0 Cloud Unblock suite (T1_01..T1_04)', flush=True)
+
+    exf(TRACK1_ROLLBACK)
+    after_t1_rb = snap()
+    t1_rb_diffs = diff_snapshots(rem_second, after_t1_rb)
+    if t1_rb_diffs:
+        raise RuntimeError(f'Track 1 Rollback schema mismatch vs Remediation baseline: {json.dumps(t1_rb_diffs)}')
+    print('  [PASS] Rollback Track 1 -> Remediation baseline: 0 schema diffs', flush=True)
+
+    for m in TRACK1_MIGRATIONS:
+        exf(m)
+    t1_second = snap()
+    t1_reapply_diffs = diff_snapshots(t1_first, t1_second)
+    if t1_reapply_diffs:
+        raise RuntimeError(f'Track 1 Reapply schema mismatch: {json.dumps(t1_reapply_diffs)}')
+    print('  [PASS] Reapply Track 1 migration: 0 schema diffs', flush=True)
+    exf(TRACK1_TEST)
+    print('  [PASS] Post-reapply Track 1 suite (T1_01..T1_04)', flush=True)
 
     # 6. Real Local HTTP-to-PostgreSQL RLS & Workflow Tests
     run_http_pg_integration(host, port, user, db)

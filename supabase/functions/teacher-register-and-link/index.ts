@@ -96,9 +96,22 @@ Deno.serve(async (req: Request) => {
     const email = body.email ? String(body.email).trim().toLowerCase() : null;
     const accountAction = String(body.account_action ?? "none").trim().toLowerCase(); // none | link_existing | send_invitation
 
-    // Pre-validate `link_existing` target BEFORE creating profile so failures leave zero orphan rows
+    // Pre-validate `link_existing` & `send_invitation` BEFORE creating profile so failures leave zero orphan rows
+    if (accountAction === "send_invitation" && !email && !phone) {
+      return jsonResponse(
+        { error: "INVALID_INPUT: email or phone is required when issuing a teacher invitation." },
+        400,
+      );
+    }
+
     let validatedLinkUserId: string | null = null;
     if (accountAction === "link_existing") {
+      if (!ctx.effectivePermissions.has("users.manage")) {
+        return jsonResponse(
+          { error: "FORBIDDEN: Linking an existing user account and granting the teacher role requires users.manage." },
+          403,
+        );
+      }
       const requestedUserId = body.link_user_id ? String(body.link_user_id).trim() : null;
       let userQuery = adminClient
         .from("users")
@@ -119,16 +132,24 @@ Deno.serve(async (req: Request) => {
       if (!targetUser) {
         return jsonResponse({ error: "TARGET_USER_NOT_FOUND: No eligible institution account found." }, 404);
       }
+      if (String(targetUser.id) === ctx.userId) {
+        return jsonResponse({ error: "SELF_ESCALATION_BLOCKED: Cannot self-link and self-grant teacher role." }, 403);
+      }
 
-      // Cross-tenant safety: user must already belong to this institution (use invitation flow for cross-institution join!)
+      // Cross-tenant & active-membership safety: reject suspended/disabled memberships too!
       const { data: targetMembership } = await adminClient
         .from("institution_memberships")
-        .select("id, membership_status")
+        .select("id, membership_status, deleted_at")
         .eq("user_id", targetUser.id)
         .eq("institution_id", instId)
-        .is("deleted_at", null)
         .maybeSingle();
 
+      if (targetMembership && (targetMembership.membership_status !== "active" || targetMembership.deleted_at !== null)) {
+        return jsonResponse(
+          { error: "MEMBERSHIP_NOT_ACTIVE: Cannot link a suspended or disabled institution membership." },
+          403,
+        );
+      }
       if (!targetMembership && String(targetUser.institution_id ?? "") !== instId) {
         return jsonResponse(
           { error: "CROSS_TENANT_LINK_FORBIDDEN: Use send_invitation to invite a user from outside this institution." },

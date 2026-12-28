@@ -122,15 +122,19 @@ class DriftSubmissionRepository implements SubmissionRepository {
             ),
           );
 
-      // Enqueue numeric grade sync immediately
-      await _db.enqueueOutboxChange(
-        entityType: 'submissions',
-        entityId: entity.id,
-        operation: 'UPSERT',
-        timestampUtc: now,
-        institutionId: institutionId,
-        supabasePayload: entity.toSupabaseJson(),
-      );
+      // Enqueue numeric grade sync ONLY when linked to a real student UUID
+      // (Unmatched sheets stay local until human review links them via `reassignStudent`,
+      // avoiding PostgreSQL `22P02 invalid input syntax for type uuid` dead-letters!)
+      if (!entity.studentId.startsWith('UNMATCHED:')) {
+        await _db.enqueueOutboxChange(
+          entityType: 'submissions',
+          entityId: entity.id,
+          operation: 'UPSERT',
+          timestampUtc: now,
+          institutionId: institutionId,
+          supabasePayload: entity.toSupabaseJson(),
+        );
+      }
 
       // Enqueue compressed audit JPEG upload in the separate media queue (non-blocking for grades)
       if (localSheetImagePath != null && remoteStoragePath != null) {
@@ -167,6 +171,11 @@ class DriftSubmissionRepository implements SubmissionRepository {
       }
 
       final current = _mapRow(row);
+      if (current.approvalStatus == 'approved' || current.approvalStatus == 'published') {
+        throw StateError(
+          'APPROVED_SUBMISSION_IMMUTABLE: لا يمكن تعديل درجة ورقة معتمدة أو منشورة مباشرة؛ استخدم مسار التصحيح الموثّق بعد الاعتماد.',
+        );
+      }
       final updatedGrades = current.questionGrades.map((g) {
         return g.questionNumber == questionNumber ? g.copyWithManualOverride(newOption) : g;
       }).toList();
@@ -241,6 +250,21 @@ class DriftSubmissionRepository implements SubmissionRepository {
         supabasePayload: updated.toSupabaseJson(),
       );
 
+      await _db.appendAuditLog(
+        institutionId: updated.institutionId,
+        actorUserId: updated.gradedBy,
+        actorRole: 'answer_reviewer',
+        action: 'OMR_MANUAL_OVERRIDE',
+        entityType: 'submissions',
+        entityId: updated.id,
+        metadata: <String, dynamic>{
+          'question_number': questionNumber,
+          'new_option': newOption,
+          'previous_score': current.finalScore,
+          'new_score': updated.finalScore,
+        },
+      );
+
       return updated;
     });
   }
@@ -258,7 +282,36 @@ class DriftSubmissionRepository implements SubmissionRepository {
         throw StateError('تعذر العثور على ورقة الإجابة المطلوبة.');
       }
       final current = _mapRow(row);
-      final stillNeedsReview = current.blankCount > 0 || current.doubleMarkCount > 0;
+      if (current.approvalStatus == 'approved' || current.approvalStatus == 'published') {
+        throw StateError(
+          'APPROVED_SUBMISSION_IMMUTABLE: لا يمكن تعديل درجة ورقة معتمدة أو منشورة مباشرة؛ استخدم مسار التصحيح الموثّق بعد الاعتماد.',
+        );
+      }
+      if (newStudentId != current.studentId) {
+        final targetStudentRow = await (_db.select(_db.students)..where((t) => t.id.equals(newStudentId)))
+            .getSingleOrNull();
+        if (targetStudentRow != null && targetStudentRow.institutionId != current.institutionId) {
+          throw StateError('CROSS_TENANT_STUDENT_FORBIDDEN: لا يمكن ربط ورقة إجابة بطالب من مؤسسة أخرى.');
+        }
+        final duplicate = await (_db.select(_db.submissions)
+              ..where(
+                (t) =>
+                    t.examId.equals(current.examId) &
+                    t.studentId.equals(newStudentId) &
+                    t.id.isNotValue(submissionId) &
+                    t.deletedAt.isNull(),
+              ))
+            .getSingleOrNull();
+        if (duplicate != null) {
+          throw StateError(
+            'DUPLICATE_STUDENT_SUBMISSION: توجد ورقة إجابة مصحّحة مسبقاً لهذا الطالب في نفس الاختبار.',
+          );
+        }
+      }
+      final hadUnmatchedOnly = current.studentId.startsWith('UNMATCHED:');
+      final stillNeedsReview = current.blankCount > 0 ||
+          current.doubleMarkCount > 0 ||
+          (!hadUnmatchedOnly && current.requiresReview);
       final updated = SubmissionEntity(
         id: current.id,
         institutionId: current.institutionId,
@@ -303,6 +356,19 @@ class DriftSubmissionRepository implements SubmissionRepository {
         timestampUtc: now,
         institutionId: updated.institutionId,
         supabasePayload: updated.toSupabaseJson(),
+      );
+
+      await _db.appendAuditLog(
+        institutionId: updated.institutionId,
+        actorUserId: updated.gradedBy,
+        actorRole: 'answer_reviewer',
+        action: 'OMR_SUBMISSION_STUDENT_REASSIGNED',
+        entityType: 'submissions',
+        entityId: updated.id,
+        metadata: <String, dynamic>{
+          'previous_student_id': current.studentId,
+          'new_student_id': newStudentId,
+        },
       );
 
       return updated;

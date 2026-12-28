@@ -346,6 +346,7 @@ drop function if exists private.generate_batch_fee_charges(uuid, uuid, uuid, uui
 -- 3. Remove Stage 2 columns, constraints, and indexes from existing tables
 drop index if exists public.idx_questions_group;
 alter table public.questions
+    drop constraint if exists fk_questions_group_tenant,
     drop constraint if exists fk_questions_group,
     drop column if exists question_group_id;
 
@@ -365,6 +366,7 @@ alter table public.student_fee_charges
     drop column if exists target_scope,
     drop column if exists idempotency_key;
 
+drop index if exists public.idx_students_academic_year;
 drop index if exists public.idx_students_inst_academic_year;
 alter table public.students
     drop constraint if exists fk_students_academic_year_tenant,
@@ -375,6 +377,7 @@ drop index if exists public.uq_timetable_teacher_profile_slot;
 drop index if exists public.idx_timetable_slots_teacher_profile;
 drop index if exists public.idx_timetable_slots_teacher_assignment;
 alter table public.timetable_slots
+    drop constraint if exists timetable_slots_teacher_actor_check,
     drop constraint if exists fk_timetable_slots_teacher_assignment,
     drop constraint if exists fk_timetable_slots_teacher_profile,
     drop column if exists teacher_assignment_id,
@@ -385,6 +388,8 @@ alter table public.timetable_slots
 drop index if exists public.idx_teacher_assignments_profile;
 drop index if exists public.uq_teacher_assignments_profile_scope;
 alter table public.teacher_assignments
+    drop constraint if exists teacher_assignments_actor_required_check,
+    drop constraint if exists fk_teacher_assignments_profile_tenant,
     drop constraint if exists fk_teacher_assignments_profile,
     drop constraint if exists teacher_assignments_assignment_status_check,
     drop column if exists ended_at,

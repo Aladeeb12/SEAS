@@ -47,7 +47,7 @@ class SupabaseBackendAdapter
   Map<String, String> _headers({String? bearerToken, Map<String, String>? extra}) => {
         'apikey': _publishableKey,
         'Content-Type': 'application/json',
-        if (bearerToken != null) 'Authorization': 'Bearer $bearerToken',
+        if (bearerToken != null && bearerToken.trim().isNotEmpty) 'Authorization': 'Bearer $bearerToken',
         if (_sessionKey != null) 'x-seas-session-id': _sessionKey!,
         if (_activeInstitutionId != null) 'x-seas-institution-id': _activeInstitutionId!,
         ...?extra,
@@ -339,6 +339,22 @@ class SupabaseBackendAdapter
   // StorageGateway
   // --------------------------------------------------------------------------
 
+  static String _sanitizeStoragePath(String remotePath) {
+    final normalized = remotePath.trim().replaceFirst(RegExp(r'^/+'), '');
+    if (normalized.isEmpty ||
+        normalized.contains('\\') ||
+        RegExp(r'[\x00-\x1F\x7F]').hasMatch(normalized)) {
+      throw ArgumentError('INVALID_STORAGE_PATH: مسار التخزين غير صالح.');
+    }
+    final segments = normalized.split('/');
+    for (final seg in segments) {
+      if (seg.isEmpty || seg == '.' || seg == '..') {
+        throw ArgumentError('PATH_TRAVERSAL_BLOCKED: مسار التخزين يحتوي على مقاطع غير مسموح بها.');
+      }
+    }
+    return segments.map(Uri.encodeComponent).join('/');
+  }
+
   @override
   Future<void> uploadPrivateObject({
     required String bucket,
@@ -347,7 +363,7 @@ class SupabaseBackendAdapter
     required String contentType,
     required String accessToken,
   }) async {
-    final cleanPath = remotePath.replaceFirst(RegExp(r'^/+'), '');
+    final cleanPath = _sanitizeStoragePath(remotePath);
     final uri = Uri.parse('$_baseUrl/storage/v1/object/$bucket/$cleanPath');
     final res = await _httpClient
         .post(
@@ -357,6 +373,8 @@ class SupabaseBackendAdapter
             'Authorization': 'Bearer $accessToken',
             'Content-Type': contentType,
             'x-upsert': 'true',
+            if (_sessionKey != null) 'x-seas-session-id': _sessionKey!,
+            if (_activeInstitutionId != null) 'x-seas-institution-id': _activeInstitutionId!,
           },
           body: bytes,
         )
@@ -374,7 +392,7 @@ class SupabaseBackendAdapter
     required String accessToken,
     int expiresInSeconds = 300,
   }) async {
-    final cleanPath = remotePath.replaceFirst(RegExp(r'^/+'), '');
+    final cleanPath = _sanitizeStoragePath(remotePath);
     final uri = Uri.parse('$_baseUrl/storage/v1/object/sign/$bucket/$cleanPath');
     final res = await _httpClient
         .post(

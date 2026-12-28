@@ -118,37 +118,49 @@ class StudentGuardianPortalService {
         }
       }
 
-      // 3. Load published, approved, non-excluded official results (Zero-Leak RLS enforced on server!)
+      // 3. Load published, approved, non-excluded official results (respecting active result holds!)
       if (activeStudent.canViewResults) {
-        final resRows = await _backend.data.selectRows(
-          table: 'student_exam_results',
+        final activeHolds = await _backend.data.selectRows(
+          table: 'student_result_holds',
           accessToken: token,
-          filters: <String, String>{'student_id': 'eq.${activeStudent.studentId}'},
-          select:
-              'id,exam_id,scoring_policy_used,approved_attempts_count,official_score,official_total_marks,official_percentage,used_percentage_normalization,exams(title,subject_name,exam_date)',
+          filters: <String, String>{
+            'student_id': 'eq.${activeStudent.studentId}',
+            'hold_status': 'eq.active',
+          },
+          select: 'id,reason',
+          limit: 1,
         );
-        for (final row in resRows) {
-          final ex = row['exams'] as Map<String, dynamic>?;
-          final score = (row['official_score'] as num?)?.toDouble();
-          final total = (row['official_total_marks'] as num?)?.toDouble();
-          final pct = (row['official_percentage'] as num?)?.toDouble();
-          if (score == null || total == null || pct == null) continue;
-          results.add(
-            PortalPublishedResult(
-              resultId: row['id'] as String,
-              examId: row['exam_id'] as String,
-              examTitle: (ex?['title'] as String?) ?? '',
-              subjectName: (ex?['subject_name'] as String?) ?? '',
-              examDateIso: (ex?['exam_date'] as String?) ?? '',
-              scoringPolicyUsed: (row['scoring_policy_used'] as String?) ?? 'HIGHEST_APPROVED',
-              approvedAttemptsCount: (row['approved_attempts_count'] as num?)?.toInt() ?? 1,
-              officialScore: score,
-              officialTotalMarks: total,
-              officialPercentage: pct,
-              usedPercentageNormalization:
-                  (row['used_percentage_normalization'] as bool?) ?? false,
-            ),
+        if (activeHolds.isEmpty) {
+          final resRows = await _backend.data.selectRows(
+            table: 'student_exam_results',
+            accessToken: token,
+            filters: <String, String>{'student_id': 'eq.${activeStudent.studentId}'},
+            select:
+                'id,exam_id,scoring_policy_used,approved_attempts_count,official_score,official_total_marks,official_percentage,used_percentage_normalization,exams(title,subject_name,exam_date)',
           );
+          for (final row in resRows) {
+            final ex = row['exams'] as Map<String, dynamic>?;
+            final score = (row['official_score'] as num?)?.toDouble();
+            final total = (row['official_total_marks'] as num?)?.toDouble();
+            final pct = (row['official_percentage'] as num?)?.toDouble();
+            if (score == null || total == null || pct == null) continue;
+            results.add(
+              PortalPublishedResult(
+                resultId: row['id'] as String,
+                examId: row['exam_id'] as String,
+                examTitle: (ex?['title'] as String?) ?? '',
+                subjectName: (ex?['subject_name'] as String?) ?? '',
+                examDateIso: (ex?['exam_date'] as String?) ?? '',
+                scoringPolicyUsed: (row['scoring_policy_used'] as String?) ?? 'HIGHEST_APPROVED',
+                approvedAttemptsCount: (row['approved_attempts_count'] as num?)?.toInt() ?? 1,
+                officialScore: score,
+                officialTotalMarks: total,
+                officialPercentage: pct,
+                usedPercentageNormalization:
+                    (row['used_percentage_normalization'] as bool?) ?? false,
+              ),
+            );
+          }
         }
       }
     }
@@ -217,7 +229,12 @@ class StudentGuardianPortalService {
             .get();
         for (final link in links) {
           final st = await (_db.select(_db.students)
-                ..where((t) => t.id.equals(link.studentId) & t.deletedAt.isNull()))
+                ..where(
+                  (t) =>
+                      t.id.equals(link.studentId) &
+                      t.institutionId.equals(session.institutionId) &
+                      t.deletedAt.isNull(),
+                ))
               .getSingleOrNull();
           if (st == null) continue;
           linkedStudents.add(
@@ -238,7 +255,12 @@ class StudentGuardianPortalService {
       }
     } else if (session.linkedStudentId != null) {
       final st = await (_db.select(_db.students)
-            ..where((t) => t.id.equals(session.linkedStudentId!) & t.deletedAt.isNull()))
+            ..where(
+              (t) =>
+                  t.id.equals(session.linkedStudentId!) &
+                  t.institutionId.equals(session.institutionId) &
+                  t.deletedAt.isNull(),
+            ))
           .getSingleOrNull();
       if (st != null) {
         linkedStudents.add(
@@ -256,14 +278,16 @@ class StudentGuardianPortalService {
 
     final activeStudent = _resolveSelectedStudent(linkedStudents, selectedStudentId);
 
-    final annRows = await (_db.select(_db.announcements)
-          ..where((t) =>
-              t.institutionId.equals(session.institutionId) &
-              t.isPublished.equals(true) &
-              t.deletedAt.isNull() &
-              (t.audience.equals('all') | t.audience.equals('students_guardians')))
-          ..orderBy([(t) => OrderingTerm.desc(t.publishedAt)]))
-        .get();
+    final annRows = (activeStudent == null || activeStudent.canReceiveAnnouncements)
+        ? await (_db.select(_db.announcements)
+              ..where((t) =>
+                  t.institutionId.equals(session.institutionId) &
+                  t.isPublished.equals(true) &
+                  t.deletedAt.isNull() &
+                  (t.audience.equals('all') | t.audience.equals('students_guardians')))
+              ..orderBy([(t) => OrderingTerm.desc(t.publishedAt)]))
+            .get()
+        : const <AnnouncementRow>[];
 
     return StudentGuardianPortalSnapshot(
       institutionId: session.institutionId,

@@ -53,8 +53,8 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "NOT_FOUND: Tuition payment not found in this institution." }, 404);
     }
 
-    const { data: rpcResult, error: rpcErr } = await adminClient.schema("private").rpc(
-      "verify_tuition_payment",
+    const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
+      "seas_svc_verify_tuition_payment",
       {
         p_payment_id: paymentId,
         p_verifier_id: ctx.userId,

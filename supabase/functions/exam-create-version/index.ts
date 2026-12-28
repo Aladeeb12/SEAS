@@ -51,8 +51,74 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { data, error } = await adminClient.schema("private").rpc(
-      "create_locked_exam_version",
+    // Security guard: callers who hold ONLY `exams.individual.manage` (teachers) may lock
+    // versions ONLY on individual exams they own (`created_by = ctx.userId`).
+    if (!ctx.effectivePermissions.has("exams.unified.manage")) {
+      const { data: examRow } = await adminClient
+        .from("exams")
+        .select("id, created_by, exam_mode")
+        .eq("id", examId)
+        .eq("institution_id", tenant.institutionId)
+        .is("deleted_at", null)
+        .maybeSingle();
+
+      if (!examRow) {
+        return jsonResponse({ error: "EXAM_NOT_FOUND" }, 404);
+      }
+      if (
+        String(examRow.exam_mode ?? "").toLowerCase() === "unified" ||
+        String(examRow.created_by ?? "") !== ctx.userId
+      ) {
+        return jsonResponse(
+          { error: "FORBIDDEN: Only the owning teacher or an exam manager may lock versions for this exam." },
+          403,
+        );
+      }
+
+      // Horizontal IDOR protection: prevent teachers from referencing another teacher's private questions!
+      if (!ctx.effectivePermissions.has("qbank.shared.approve")) {
+        const [{ data: qRows }, { data: qbRows }] = await Promise.all([
+          adminClient
+            .from("questions")
+            .select("id, author_teacher_id, approval_status, question_banks(visibility)")
+            .eq("institution_id", tenant.institutionId)
+            .in("id", questionIds)
+            .is("deleted_at", null),
+          adminClient
+            .from("question_bank")
+            .select("id, created_by")
+            .eq("institution_id", tenant.institutionId)
+            .in("id", questionIds)
+            .is("deleted_at", null),
+        ]);
+
+        const authorizedIds = new Set<string>();
+        for (const q of qRows ?? []) {
+          const bankVis = (q.question_banks as { visibility?: string } | null)?.visibility;
+          if (
+            String(q.author_teacher_id ?? "") === ctx.userId ||
+            (q.approval_status === "approved" && bankVis === "shared")
+          ) {
+            authorizedIds.add(String(q.id));
+          }
+        }
+        for (const qb of qbRows ?? []) {
+          if (String(qb.created_by ?? "") === ctx.userId) {
+            authorizedIds.add(String(qb.id));
+          }
+        }
+        const unauthorized = questionIds.filter((qid) => !authorizedIds.has(qid));
+        if (unauthorized.length > 0) {
+          return jsonResponse(
+            { error: "FORBIDDEN: One or more question_ids belong to another teacher's private question bank." },
+            403,
+          );
+        }
+      }
+    }
+
+    const { data, error } = await adminClient.rpc(
+      "seas_svc_create_locked_exam_version",
       {
         p_institution_id: tenant.institutionId,
         p_exam_id: examId,

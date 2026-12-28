@@ -137,18 +137,20 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: yearId,
                     decoration: InputDecoration(labelText: s.t('السنة الدراسية *', 'Academic Year *')),
-                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name))],
+                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v != null) setDlg(() => yearId = v);
                     },
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: subjectId,
                     decoration: InputDecoration(labelText: s.t('المادة الدراسية *', 'Subject *')),
-                    items: [for (final sb in allowedSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name))],
+                    items: [for (final sb in allowedSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v != null) setDlg(() => subjectId = v);
                     },
@@ -156,11 +158,12 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                   if (allowedUnits.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
+                      isExpanded: true,
                       value: allowedUnits.any((u) => u.id == unitId) ? unitId : null,
                       decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
                       items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('عام', 'General'))),
-                        for (final u in allowedUnits) DropdownMenuItem<String?>(value: u.id, child: Text(u.name)),
+                        DropdownMenuItem<String?>(value: null, child: Text(s.t('عام', 'General'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        for (final u in allowedUnits) DropdownMenuItem<String?>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) => setDlg(() => unitId = v),
                     ),
@@ -168,11 +171,12 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                   if (widget.canViewAllTeachers && teachers.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
+                      isExpanded: true,
                       value: teachers.any((t) => t.id == teacherProfileId) ? teacherProfileId : null,
                       decoration: InputDecoration(labelText: s.t('المعلم المسؤول', 'Responsible Teacher')),
                       items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('عام للمؤسسة', 'Institutional'))),
-                        for (final t in teachers) DropdownMenuItem<String?>(value: t.id, child: Text(t.fullName)),
+                        DropdownMenuItem<String?>(value: null, child: Text(s.t('عام للمؤسسة', 'Institutional'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        for (final t in teachers) DropdownMenuItem<String?>(value: t.id, child: Text(t.fullName, maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) => setDlg(() => teacherProfileId = v),
                     ),
@@ -272,6 +276,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                 children: [
                   if (subjectNames.isNotEmpty)
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: selectedSubjectName,
                       decoration: InputDecoration(
                         labelText: widget.canViewAllTeachers
@@ -280,7 +285,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                       ),
                       items: [
                         for (final name in subjectNames)
-                          DropdownMenuItem<String>(value: name, child: Text(name)),
+                          DropdownMenuItem<String>(value: name, child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) {
@@ -951,6 +956,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                         SizedBox(
                                           width: 220,
                                           child: DropdownButtonFormField<String>(
+                                            isExpanded: true,
                                             value: (_selectedTeacherFilter == 'ALL' ||
                                                     authorIds.contains(_selectedTeacherFilter))
                                                 ? _selectedTeacherFilter
@@ -962,12 +968,12 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                             items: [
                                               DropdownMenuItem<String>(
                                                 value: 'ALL',
-                                                child: Text(s.t('جميع المعلمين', 'All Teachers')),
+                                                child: Text(s.t('جميع المعلمين', 'All Teachers'), maxLines: 1, overflow: TextOverflow.ellipsis),
                                               ),
                                               for (final aid in authorIds)
                                                 DropdownMenuItem<String>(
                                                   value: aid,
-                                                  child: Text(teacherNameById[aid] ?? s.t('معلم', 'Instructor')),
+                                                  child: Text(teacherNameById[aid] ?? s.t('معلم', 'Instructor'), maxLines: 1, overflow: TextOverflow.ellipsis),
                                                 ),
                                             ],
                                             onChanged: (v) {

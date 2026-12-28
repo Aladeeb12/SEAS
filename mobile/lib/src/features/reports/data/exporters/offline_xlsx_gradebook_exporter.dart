@@ -574,6 +574,7 @@ final class OfflineXlsxGradebookExporter {
         final inner = cm.group(2) ?? '';
         final refMatch = refRx.firstMatch(attrs);
         final colIdx = refMatch != null ? _colLettersToIndex(refMatch.group(1)!) : maxCol + 1;
+        if (colIdx < 0 || colIdx > 255) continue; // Cap column index to prevent OOM from crafted cell refs
         if (colIdx > maxCol) maxCol = colIdx;
 
         final cType = typeRx.firstMatch(attrs)?.group(1) ?? '';
@@ -644,11 +645,15 @@ final class OfflineXlsxGradebookExporter {
 
     final totalEntries = bd.getUint16(eocdOffset + 10, Endian.little);
     var cdPos = bd.getUint32(eocdOffset + 16, Endian.little);
+    const maxZipEntries = 100;
+    const maxTotalUncompressedBytes = 20 * 1024 * 1024; // 20 MB ZIP-bomb cap
+    var totalUncompressed = 0;
 
-    for (var i = 0; i < totalEntries && cdPos + 46 <= bytes.length; i++) {
+    for (var i = 0; i < totalEntries && i < maxZipEntries && cdPos + 46 <= bytes.length; i++) {
       if (bd.getUint32(cdPos, Endian.little) != 0x02014B50) break;
       final method = bd.getUint16(cdPos + 10, Endian.little);
       final compSize = bd.getUint32(cdPos + 20, Endian.little);
+      final uncompSize = bd.getUint32(cdPos + 24, Endian.little);
       final nameLen = bd.getUint16(cdPos + 28, Endian.little);
       final extraLen = bd.getUint16(cdPos + 30, Endian.little);
       final commentLen = bd.getUint16(cdPos + 32, Endian.little);
@@ -657,6 +662,10 @@ final class OfflineXlsxGradebookExporter {
       final name = utf8.decode(bytes.sublist(cdPos + 46, cdPos + 46 + nameLen), allowMalformed: true);
       cdPos += 46 + nameLen + extraLen + commentLen;
 
+      if (uncompSize > maxTotalUncompressedBytes ||
+          totalUncompressed + uncompSize > maxTotalUncompressedBytes) {
+        continue;
+      }
       if (localHeaderOffset + 30 > bytes.length) continue;
       final lNameLen = bd.getUint16(localHeaderOffset + 26, Endian.little);
       final lExtraLen = bd.getUint16(localHeaderOffset + 28, Endian.little);
@@ -665,10 +674,15 @@ final class OfflineXlsxGradebookExporter {
 
       final rawSlice = bytes.sublist(dataStart, dataStart + compSize);
       if (method == 0) {
+        if (totalUncompressed + rawSlice.length > maxTotalUncompressedBytes) continue;
+        totalUncompressed += rawSlice.length;
         entries[name] = rawSlice;
       } else if (method == 8) {
         try {
-          entries[name] = Uint8List.fromList(ZLibDecoder(raw: true).convert(rawSlice));
+          final inflated = Uint8List.fromList(ZLibDecoder(raw: true).convert(rawSlice));
+          if (totalUncompressed + inflated.length > maxTotalUncompressedBytes) continue;
+          totalUncompressed += inflated.length;
+          entries[name] = inflated;
         } catch (_) {}
       }
     }
@@ -725,6 +739,15 @@ final class OfflineXlsxGradebookExporter {
     return sb.toString().split('').reversed.join();
   }
 
+  static String _sanitizeFormulaCell(String raw) {
+    if (raw.isEmpty) return raw;
+    final first = raw[0];
+    if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+      return "'$raw";
+    }
+    return raw;
+  }
+
   static String _buildWorksheetXml(List<List<Object?>> rows) {
     final sb = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
@@ -746,7 +769,9 @@ final class OfflineXlsxGradebookExporter {
         if (val is num) {
           sb.write('<c r="$ref"$styleAttr><v>$val</v></c>');
         } else {
-          final text = _xmlEscape((val ?? '').toString());
+          final rawStr = (val ?? '').toString();
+          final safeStr = isHeader ? rawStr : _sanitizeFormulaCell(rawStr);
+          final text = _xmlEscape(safeStr);
           sb.write('<c r="$ref" t="inlineStr"$styleAttr><is><t>$text</t></is></c>');
         }
       }

@@ -83,13 +83,14 @@ class _Teacher360ScreenState extends ConsumerState<Teacher360Screen>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: selectedUserId,
                   decoration: InputDecoration(labelText: s.t('اختر حساب المستخدم *', 'Select User Account *')),
                   items: [
                     for (final u in candidates)
                       DropdownMenuItem<String>(
                         value: u.id,
-                        child: Text('${u.fullName} (${u.emailOrUsername})'),
+                        child: Text('${u.fullName} (${u.emailOrUsername})', maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                   ],
                   onChanged: (v) {

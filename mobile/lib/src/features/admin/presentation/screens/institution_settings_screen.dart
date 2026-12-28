@@ -305,6 +305,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<InstitutionCategory>(
+                      isExpanded: true,
                       value: _category,
                       decoration: InputDecoration(
                         labelText: s.t('تصنيف المؤسسة', 'Institution Category'),
@@ -314,7 +315,7 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                         for (final cat in InstitutionCategory.values)
                           DropdownMenuItem<InstitutionCategory>(
                             value: cat,
-                            child: Text(s.isArabic ? cat.labelAr : cat.labelEn),
+                            child: Text(s.isArabic ? cat.labelAr : cat.labelEn, maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                       ],
                       onChanged: (v) {
@@ -339,14 +340,15 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                         SizedBox(
                           width: 240,
                           child: DropdownButtonFormField<String>(
+                            isExpanded: true,
                             value: _defaultLocale,
                             decoration: InputDecoration(
                               labelText: s.t('اللغة الافتراضية', 'Default Language'),
                               prefixIcon: const Icon(Icons.translate),
                             ),
                             items: const [
-                              DropdownMenuItem<String>(value: 'ar', child: Text('العربية (RTL)')),
-                              DropdownMenuItem<String>(value: 'en', child: Text('English (LTR)')),
+                              DropdownMenuItem<String>(value: 'ar', child: Text('العربية (RTL)', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem<String>(value: 'en', child: Text('English (LTR)', maxLines: 1, overflow: TextOverflow.ellipsis)),
                             ],
                             onChanged: (v) {
                               if (v != null) setState(() => _defaultLocale = v);

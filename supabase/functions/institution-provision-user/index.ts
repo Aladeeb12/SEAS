@@ -41,8 +41,8 @@ Deno.serve(async (req: Request) => {
     );
     if (tenantErr || !institutionId) return tenantErr!;
 
-    if (!ctx.effectivePermissions.has("institution.users.manage")) {
-      return jsonResponse({ error: "FORBIDDEN: Requires institution.users.manage permission." }, 403);
+    if (!ctx.effectivePermissions.has("users.manage")) {
+      return jsonResponse({ error: "FORBIDDEN: Requires users.manage permission." }, 403);
     }
 
     const fullName = String(body.full_name ?? "").trim();
@@ -57,12 +57,29 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "INVALID_INPUT: full_name, email, and password (>= 8 chars) are required." }, 400);
     }
 
+    const { data: roleDefs } = await adminClient
+      .from("roles")
+      .select("code, hierarchy_rank")
+      .eq("scope", "institution");
+    const rankByCode = new Map<string, number>();
+    for (const rd of roleDefs ?? []) {
+      rankByCode.set(String(rd.code), Number(rd.hierarchy_rank ?? 0));
+    }
+    const actorIsOwner = ctx.activeRoles.includes("institution_owner");
+    const actorMaxRank = Math.max(0, ...ctx.activeRoles.map((r) => rankByCode.get(r) ?? 0));
+
     for (const r of requestedRoles) {
-      if (!ALLOWED_INSTITUTION_ROLES.has(r)) {
+      if (!ALLOWED_INSTITUTION_ROLES.has(r) || !rankByCode.has(r)) {
         return jsonResponse({ error: `FORBIDDEN_ROLE: '${r}' is not a valid institutional role.` }, 403);
       }
-      if (r === "institution_owner" && !ctx.activeRoles.includes("institution_owner")) {
-        return jsonResponse({ error: "FORBIDDEN: Only institution_owner may provision another institution_owner." }, 403);
+      if ((r === "institution_owner" || r === "institution_admin") && !actorIsOwner) {
+        return jsonResponse({ error: "FORBIDDEN: Only institution_owner may provision owner/admin roles." }, 403);
+      }
+      if (!actorIsOwner && (rankByCode.get(r) ?? 100) >= actorMaxRank) {
+        return jsonResponse(
+          { error: `ROLE_RANK_ESCALATION_FORBIDDEN: Cannot provision role '${r}' at or above your own rank.` },
+          403,
+        );
       }
     }
 

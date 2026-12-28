@@ -79,10 +79,32 @@ final class RbacEvaluator {
   const RbacEvaluator._();
 
   static const Map<String, Set<String>> defaultRolePermissionCodes = <String, Set<String>>{
+    // 4 Platform Central Roles (aligned with `public.role_permissions`)
+    'platform_super_admin': <String>{
+      'platform.institutions.create', 'platform.institutions.manage',
+      'platform.plans.manage', 'platform.subscriptions.manage',
+      'platform.invoices.manage', 'platform.payments.record', 'platform.payments.verify',
+      'platform.support.tickets.manage', 'platform.access_grants.request',
+      'platform.audit.read', 'platform.settings.manage',
+    },
+    'platform_ops_admin': <String>{
+      'platform.institutions.create', 'platform.institutions.manage',
+      'platform.subscriptions.manage', 'platform.support.tickets.manage',
+      'platform.access_grants.request', 'platform.audit.read',
+    },
+    'billing_manager': <String>{
+      'platform.plans.manage', 'platform.subscriptions.manage',
+      'platform.invoices.manage', 'platform.payments.record', 'platform.payments.verify',
+    },
+    'support_agent': <String>{
+      'platform.support.tickets.manage', 'platform.access_grants.request',
+    },
+    // 11 Institution Roles (canonical PostgreSQL permission codes!)
     'institution_owner': <String>{
-      'institution.settings.manage', 'institution.users.manage', 'institution.roles.manage',
-      'institution.audit.read', 'academic.structure.manage', 'students.manage', 'teachers.manage',
-      'question_bank.manage', 'exams.unified.manage', 'exams.individual.manage',
+      'institution.settings.manage', 'users.manage', 'audit.tenant.read',
+      'academic.structure.manage', 'students.manage', 'teachers.manage',
+      'qbank.private.manage', 'qbank.shared.read', 'qbank.shared.submit', 'qbank.shared.approve',
+      'exams.unified.manage', 'exams.individual.manage',
       'omr.scan', 'omr.review', 'essay.grade', 'results.approve', 'results.publish',
       'reports.view', 'reports.export',
       'timetable.manage', 'attendance.record', 'attendance.approve',
@@ -92,9 +114,10 @@ final class RbacEvaluator {
       'results.access_policy.manage', 'integrations.whatsapp.manage',
     },
     'institution_admin': <String>{
-      'institution.settings.manage', 'institution.users.manage', 'institution.roles.manage',
-      'institution.audit.read', 'academic.structure.manage', 'students.manage', 'teachers.manage',
-      'question_bank.manage', 'exams.unified.manage', 'exams.individual.manage',
+      'institution.settings.manage', 'users.manage', 'audit.tenant.read',
+      'academic.structure.manage', 'students.manage', 'teachers.manage',
+      'qbank.private.manage', 'qbank.shared.read', 'qbank.shared.submit', 'qbank.shared.approve',
+      'exams.unified.manage', 'exams.individual.manage',
       'omr.scan', 'omr.review', 'essay.grade', 'results.approve', 'results.publish',
       'reports.view', 'reports.export',
       'timetable.manage', 'attendance.record', 'attendance.approve',
@@ -105,21 +128,25 @@ final class RbacEvaluator {
     },
     'academic_manager': <String>{
       'academic.structure.manage', 'students.manage', 'teachers.manage', 'reports.view',
+      'qbank.shared.read', 'qbank.shared.approve',
       'timetable.manage', 'attendance.record', 'attendance.approve', 'homework.manage',
       'notes.manage', 'notes.view_sensitive', 'announcements.manage', 'notifications.manage',
     },
     'exam_manager': <String>{
-      'question_bank.manage', 'exams.unified.manage', 'exams.individual.manage',
+      'qbank.private.manage', 'qbank.shared.read', 'qbank.shared.submit', 'qbank.shared.approve',
+      'exams.unified.manage', 'exams.individual.manage',
       'reports.view', 'reports.export', 'timetable.manage', 'announcements.manage',
     },
     'teacher': <String>{
-      'question_bank.manage', 'exams.individual.manage', 'omr.scan', 'omr.review',
+      'qbank.private.manage', 'qbank.shared.read', 'qbank.shared.submit',
+      'exams.individual.manage', 'omr.scan', 'omr.review',
       'essay.grade', 'reports.view', 'attendance.record', 'attendance.approve',
       'homework.manage', 'homework.grade', 'homework.approve', 'notes.manage',
     },
     'omr_operator': <String>{'omr.scan', 'reports.view'},
-    'answer_reviewer': <String>{'omr.review', 'reports.view'},
-    'results_approver': <String>{'results.approve', 'results.publish', 'reports.view', 'reports.export'},
+    'answer_reviewer': <String>{'omr.review', 'essay.grade', 'reports.view'},
+    // Strict separation of duties: `results_approver` approves results; `institution_owner/admin` publishes.
+    'results_approver': <String>{'results.approve', 'reports.view', 'reports.export'},
     // School Accountant: strictly Tuition Fees + Reports ONLY (ZERO academic grades or result hold!)
     'accountant': <String>{
       'fees.manage', 'fees.payments.record', 'fees.payments.approve', 'reports.view', 'reports.export',
@@ -261,7 +288,10 @@ class UserPermissions {
       manageAcademicStructure: has('academic.structure.manage'),
       manageStudents: has('students.manage'),
       manageTeachers: has('teachers.manage'),
-      manageQuestionBank: has('question_bank.manage'),
+      manageQuestionBank: has('qbank.private.manage') ||
+          has('qbank.shared.submit') ||
+          has('qbank.shared.approve') ||
+          has('question_bank.manage'),
       manageExams: has('exams.unified.manage') || has('exams.individual.manage'),
       omrScan: has('omr.scan'),
       omrReview: has('omr.review'),
@@ -270,7 +300,9 @@ class UserPermissions {
       resultsPublish: has('results.publish'),
       viewReports: has('reports.view'),
       exportReports: has('reports.export'),
-      manageInstitution: has('institution.settings.manage') || has('institution.users.manage'),
+      manageInstitution: has('institution.settings.manage') ||
+          has('users.manage') ||
+          has('institution.users.manage'),
       manageTimetable: has('timetable.manage'),
       recordAttendance: has('attendance.record'),
       approveAttendance: has('attendance.approve'),

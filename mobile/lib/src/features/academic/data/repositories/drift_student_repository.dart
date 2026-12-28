@@ -30,6 +30,7 @@ class DriftStudentRepository implements StudentRepository {
     String? contactEmail,
     String? address,
     bool portalEnabled = true,
+    bool enqueueOutbox = true,
   }) async {
     final now = DateTime.now().toUtc();
     final cleanCode = code.trim().toLowerCase();
@@ -100,13 +101,16 @@ class DriftStudentRepository implements StudentRepository {
         syncStatus: SyncStateValues.pending,
       );
 
-      await _db.enqueueOutboxChange(
-        entityType: 'institutions',
-        entityId: instId,
-        operation: 'UPSERT',
-        timestampUtc: now,
-        supabasePayload: entity.toSupabaseJson(),
-      );
+      if (enqueueOutbox) {
+        await _db.enqueueOutboxChange(
+          entityType: 'institutions',
+          entityId: instId,
+          operation: 'UPSERT',
+          institutionId: instId,
+          timestampUtc: now,
+          supabasePayload: entity.toSupabaseJson(),
+        );
+      }
 
       return entity;
     });

@@ -108,13 +108,14 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<AppRole>(
+                    isExpanded: true,
                     value: role,
                     decoration: InputDecoration(labelText: s.t('الدور الوظيفي', 'Role')),
                     items: [
                       for (final r in AppRole.institutionManageableRoles)
                         DropdownMenuItem<AppRole>(
                           value: r,
-                          child: Text(s.isArabic ? r.labelAr : r.labelEn),
+                          child: Text(s.isArabic ? r.labelAr : r.labelEn, maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                     ],
                     onChanged: (v) {
@@ -129,6 +130,7 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                     if (role == AppRole.student) ...[
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String?>(
+                        isExpanded: true,
                         value: students.any((st) => st.id == linkedStudentId) ? linkedStudentId : null,
                         decoration: InputDecoration(
                           labelText: s.t('ربط الحساب بسجل الطالب', 'Link to Student Record'),
@@ -136,12 +138,12 @@ class _UsersAndPermissionsScreenState extends ConsumerState<UsersAndPermissionsS
                         items: [
                           DropdownMenuItem<String?>(
                             value: null,
-                            child: Text(s.t('بدون ربط محدد', 'Unlinked')),
+                            child: Text(s.t('بدون ربط محدد', 'Unlinked'), maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                           for (final st in students)
                             DropdownMenuItem<String?>(
                               value: st.id,
-                              child: Text('${st.fullName} (${st.academicNumber})'),
+                              child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis),
                             ),
                         ],
                         onChanged: (v) => setDialogState(() => linkedStudentId = v),

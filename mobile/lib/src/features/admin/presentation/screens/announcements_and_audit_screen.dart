@@ -56,16 +56,17 @@ class _AnnouncementsAndAuditScreenState extends ConsumerState<AnnouncementsAndAu
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: audience,
                   decoration: InputDecoration(labelText: s.t('الجمهور المستهدف', 'Audience')),
                   items: [
-                    DropdownMenuItem<String>(value: 'all', child: Text(s.t('الجميع', 'All Users'))),
+                    DropdownMenuItem<String>(value: 'all', child: Text(s.t('الجميع', 'All Users'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem<String>(
                       value: 'students_guardians',
-                      child: Text(s.t('الطلاب وأولياء الأمور', 'Students & Guardians')),
+                      child: Text(s.t('الطلاب وأولياء الأمور', 'Students & Guardians'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
-                    DropdownMenuItem<String>(value: 'teachers', child: Text(s.t('المعلمون فقط', 'Teachers Only'))),
-                    DropdownMenuItem<String>(value: 'staff', child: Text(s.t('الكادر الإداري والتصحيح', 'Staff Only'))),
+                    DropdownMenuItem<String>(value: 'teachers', child: Text(s.t('المعلمون فقط', 'Teachers Only'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<String>(value: 'staff', child: Text(s.t('الكادر الإداري والتصحيح', 'Staff Only'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDialogState(() => audience = v);

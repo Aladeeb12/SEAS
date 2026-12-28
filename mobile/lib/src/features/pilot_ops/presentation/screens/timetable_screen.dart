@@ -310,9 +310,10 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: units.any((u) => u.id == unitId) ? unitId : units.first.id,
                     decoration: InputDecoration(labelText: s.t('الفصل / الشعبة *', 'Class / Section *')),
-                    items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text('${u.name} (${u.levelLabelAr})'))],
+                    items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text('${u.name} (${u.levelLabelAr})', maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v == null) return;
                       setDlg(() {
@@ -326,9 +327,10 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: subjects.any((sb) => sb.id == subjectId) ? subjectId : subjects.first.id,
                     decoration: InputDecoration(labelText: s.t('المادة الدراسية *', 'Subject *')),
-                    items: [for (final sub in subjects) DropdownMenuItem<String>(value: sub.id, child: Text(sub.name))],
+                    items: [for (final sub in subjects) DropdownMenuItem<String>(value: sub.id, child: Text(sub.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v == null) return;
                       setDlg(() {
@@ -384,6 +386,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                       ),
                     if (activeDropdownTeachers().isNotEmpty)
                       DropdownButtonFormField<String>(
+                        isExpanded: true,
                         value: activeDropdownTeachers().any((t) => (t.userId ?? t.id) == selectedTeacherKey)
                             ? selectedTeacherKey
                             : (activeDropdownTeachers().first.userId ?? activeDropdownTeachers().first.id),
@@ -396,7 +399,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                           for (final t in activeDropdownTeachers())
                             DropdownMenuItem<String>(
                               value: t.userId ?? t.id,
-                              child: Text('${t.fullName}${t.specialization != null ? " — ${t.specialization}" : ""}'),
+                              child: Text('${t.fullName}${t.specialization != null ? " — ${t.specialization}" : ""}', maxLines: 1, overflow: TextOverflow.ellipsis),
                             ),
                         ],
                         onChanged: (v) {
@@ -409,6 +412,7 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                     children: [
                       Expanded(
                         child: DropdownButtonFormField<int>(
+                          isExpanded: true,
                           value: scheduleCfg.workDays.contains(dayOfWeek) ? dayOfWeek : scheduleCfg.workDays.first,
                           decoration: InputDecoration(labelText: s.t('اليوم', 'Day')),
                           items: [
@@ -417,6 +421,8 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                 value: d,
                                 child: Text(
                                   s.isArabic ? TimetableSlotEntity.dayLabelAr(d) : TimetableSlotEntity.dayLabelEn(d),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                           ],
@@ -428,13 +434,14 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: DropdownButtonFormField<int>(
+                          isExpanded: true,
                           value: periodNumber.clamp(1, scheduleCfg.periodsPerDay),
                           decoration: InputDecoration(
                             labelText: '${s.t("الحصة", "Period")} (1–${scheduleCfg.periodsPerDay})',
                           ),
                           items: [
                             for (var p = 1; p <= scheduleCfg.periodsPerDay; p++)
-                              DropdownMenuItem<int>(value: p, child: Text('${s.t("الحصة", "P")} $p')),
+                              DropdownMenuItem<int>(value: p, child: Text('${s.t("الحصة", "P")} $p', maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                           onChanged: (v) {
                             if (v == null) return;
@@ -727,12 +734,13 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                             SizedBox(
                                               width: 190,
                                               child: DropdownButtonFormField<String>(
+                                                isExpanded: true,
                                                 value: activeYearId,
                                                 isDense: true,
                                                 decoration: InputDecoration(labelText: s.t('السنة الدراسية', 'Academic Year')),
                                                 items: [
                                                   for (final y in years)
-                                                    DropdownMenuItem<String>(value: y.id, child: Text(y.name)),
+                                                    DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                 ],
                                                 onChanged: (v) => setState(() {
                                                   _selectedYearId = v;
@@ -743,15 +751,16 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                               ),
                                             ),
                                           SizedBox(
-                                            width: 190,
+                                            width: 210,
                                             child: DropdownButtonFormField<String?>(
+                                              isExpanded: true,
                                               value: stages.any((u) => u.id == _selectedStageId) ? _selectedStageId : null,
                                               isDense: true,
                                               decoration: InputDecoration(labelText: s.t('المرحلة / المستوى', 'Stage / Level')),
                                               items: [
-                                                DropdownMenuItem<String?>(value: null, child: Text(s.t('الكل', 'All'))),
+                                                DropdownMenuItem<String?>(value: null, child: Text(s.t('الكل', 'All'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                 for (final st in stages)
-                                                  DropdownMenuItem<String?>(value: st.id, child: Text(st.name)),
+                                                  DropdownMenuItem<String?>(value: st.id, child: Text(st.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                               ],
                                               onChanged: (v) => setState(() {
                                                 _selectedStageId = v;
@@ -762,15 +771,16 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                           ),
                                           if (classes.isNotEmpty)
                                             SizedBox(
-                                              width: 190,
+                                              width: 220,
                                               child: DropdownButtonFormField<String?>(
+                                                isExpanded: true,
                                                 value: classes.any((u) => u.id == _selectedClassId) ? _selectedClassId : null,
                                                 isDense: true,
                                                 decoration: InputDecoration(labelText: s.t('الصف', 'Class')),
                                                 items: [
-                                                  DropdownMenuItem<String?>(value: null, child: Text(s.t('الكل', 'All'))),
+                                                  DropdownMenuItem<String?>(value: null, child: Text(s.t('الكل', 'All'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                   for (final c in classes)
-                                                    DropdownMenuItem<String?>(value: c.id, child: Text(c.name)),
+                                                    DropdownMenuItem<String?>(value: c.id, child: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                 ],
                                                 onChanged: (v) => setState(() {
                                                   _selectedClassId = v;
@@ -780,15 +790,16 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
                                             ),
                                           if (sections.isNotEmpty)
                                             SizedBox(
-                                              width: 190,
+                                              width: 240,
                                               child: DropdownButtonFormField<String?>(
+                                                isExpanded: true,
                                                 value: sections.any((u) => u.id == _selectedSectionId) ? _selectedSectionId : null,
                                                 isDense: true,
                                                 decoration: InputDecoration(labelText: s.t('الشعبة', 'Section')),
                                                 items: [
-                                                  DropdownMenuItem<String?>(value: null, child: Text(s.t('الكل', 'All'))),
+                                                  DropdownMenuItem<String?>(value: null, child: Text(s.t('الكل', 'All'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                   for (final sec in sections)
-                                                    DropdownMenuItem<String?>(value: sec.id, child: Text(sec.name)),
+                                                    DropdownMenuItem<String?>(value: sec.id, child: Text(sec.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                 ],
                                                 onChanged: (v) => setState(() => _selectedSectionId = v),
                                               ),
@@ -989,10 +1000,10 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen> {
               ),
               if (_effectiveUnitFilter == null && unitName.isNotEmpty)
                 Text(
-                  unitName,
+                  cellSlots.length > 1 ? '$unitName (+${cellSlots.length - 1})' : unitName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10, color: tokens.primaryNavy),
+                  style: TextStyle(fontSize: 10, color: tokens.tealAccent, fontWeight: FontWeight.w600),
                 ),
             ],
           ),

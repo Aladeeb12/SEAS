@@ -300,11 +300,12 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                         Expanded(
                           child: subjectNames.isNotEmpty
                               ? DropdownButtonFormField<String>(
+                                  isExpanded: true,
                                   value: selectedSubjectName,
                                   decoration: InputDecoration(labelText: s.t('المادة الدراسية *', 'Subject *')),
                                   items: [
                                     for (final name in subjectNames)
-                                      DropdownMenuItem<String>(value: name, child: Text(name)),
+                                      DropdownMenuItem<String>(value: name, child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
@@ -324,15 +325,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                           const SizedBox(width: 8),
                           Expanded(
                             child: DropdownButtonFormField<String?>(
+                              isExpanded: true,
                               value: allowedUnits.any((u) => u.id == selectedUnitId) ? selectedUnitId : null,
                               decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
                               items: [
                                 DropdownMenuItem<String?>(
                                   value: null,
-                                  child: Text(s.t('عام', 'General')),
+                                  child: Text(s.t('عام', 'General'), maxLines: 1, overflow: TextOverflow.ellipsis),
                                 ),
                                 for (final u in allowedUnits)
-                                  DropdownMenuItem<String?>(value: u.id, child: Text(u.name)),
+                                  DropdownMenuItem<String?>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                               ],
                               onChanged: (v) => setDlg(() => selectedUnitId = v),
                             ),
@@ -423,11 +425,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          s.t('فقرات الاختبار (خصّص عدد الأسئلة والدرجة لكل فقرة):',
-                              'Exam Sections (Custom count & marks per section):'),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        Expanded(
+                          child: Text(
+                            s.t('فقرات الاختبار (خصّص عدد الأسئلة والدرجة لكل فقرة):',
+                                'Exam Sections (Custom count & marks per section):'),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         TextButton.icon(
                           onPressed: totalQ >= ExamSectionBuilder.maxOmrQuestions
                               ? null
@@ -474,11 +481,11 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                                 items: [
                                   DropdownMenuItem<OmrQuestionType>(
                                     value: OmrQuestionType.trueFalse,
-                                    child: Text(s.t('صح / خطأ', 'True / False')),
+                                    child: Text(s.t('صح / خطأ', 'True / False'), maxLines: 1, overflow: TextOverflow.ellipsis),
                                   ),
                                   DropdownMenuItem<OmrQuestionType>(
                                     value: OmrQuestionType.mcq,
-                                    child: Text(s.t('اختيار متعدد', 'MCQ (4)')),
+                                    child: Text(s.t('اختيار متعدد', 'MCQ (4)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                                   ),
                                 ],
                                 onChanged: (v) {
@@ -648,20 +655,33 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                     : () async {
                         if (titleCtrl.text.trim().isEmpty || subjectCtrl.text.trim().isEmpty) return;
                         final keySpecs = ExamSectionBuilder.toSheetQuestionSpecs(rows);
-                        await ref.read(examRepositoryProvider).upsertExam(
-                              id: existing?.id,
-                              institutionId: widget.institutionId,
-                              academicUnitId: selectedUnitId,
-                              createdBy: existing?.createdBy ?? widget.userId,
-                              title: titleCtrl.text.trim(),
-                              subjectName: subjectCtrl.text.trim(),
-                              examDateIso: dateCtrl.text.trim().isEmpty
-                                  ? DateTime.now().toIso8601String().substring(0, 10)
-                                  : dateCtrl.text.trim(),
-                              answerKeysByVersion: {'A': keySpecs},
-                              defaultIdentityMode: identityMode,
+                        // Preserve existing non-A versions (B/C/D) instead of wiping them on edit!
+                        final mergedVersions = <String, List<SheetQuestionSpec>>{
+                          if (existing != null) ...existing.answerKeysByVersion,
+                          'A': keySpecs,
+                        };
+                        try {
+                          await ref.read(examRepositoryProvider).upsertExam(
+                                id: existing?.id,
+                                institutionId: widget.institutionId,
+                                academicUnitId: selectedUnitId,
+                                createdBy: existing?.createdBy ?? widget.userId,
+                                title: titleCtrl.text.trim(),
+                                subjectName: subjectCtrl.text.trim(),
+                                examDateIso: dateCtrl.text.trim().isEmpty
+                                    ? DateTime.now().toIso8601String().substring(0, 10)
+                                    : dateCtrl.text.trim(),
+                                answerKeysByVersion: mergedVersions,
+                                defaultIdentityMode: identityMode,
+                              );
+                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
                             );
-                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          }
+                        }
                       },
                 child: Text(s.t('حفظ الاختبار', 'Save Exam')),
               ),
@@ -723,37 +743,53 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
             TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
             FilledButton.icon(
               onPressed: () async {
-                final baseKey = exam.answerKeyForVersion('A');
-                final sourceMaps = baseKey
-                    .map(
-                      (q) => <String, dynamic>{
-                        'question_number': q.questionNumber,
-                        'question_type': q.type == OmrQuestionType.trueFalse ? 'TRUE_FALSE' : 'MCQ',
-                        'correct_answer': q.correctOption,
-                        'max_marks': q.marks,
-                      },
-                    )
-                    .toList();
-                final created = await ref
-                    .read(stage2IntegrationRepositoryProvider)
-                    .generateMultipleLockedExamVersions(
-                      institutionId: widget.institutionId,
-                      examId: exam.id,
-                      sourceQuestions: sourceMaps,
-                      versionCount: versionCount,
-                      actorUserId: widget.userId,
-                    );
-                if (ctx.mounted) Navigator.of(ctx).pop();
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      s.t(
-                        'تم توليد وتثبيت ${created.length} نماذج (${created.map((v) => v.versionCode).join(", ")}) بنجاح ✓',
-                        'Locked ${created.length} form(s) (${created.map((v) => v.versionCode).join(", ")}) ✓',
+                try {
+                  final baseKey = exam.answerKeyForVersion('A');
+                  // Match subject questions from Question Bank when present so server-side
+                  // `exam-create-version` receives authentic source_question_ids!
+                  final bankItems = await ref
+                      .read(questionBankRepositoryProvider)
+                      .watchQuestions(widget.institutionId, subjectName: exam.subjectName)
+                      .first;
+                  final sourceMaps = List<Map<String, dynamic>>.generate(baseKey.length, (i) {
+                    final q = baseKey[i];
+                    final bankMatch = i < bankItems.length ? bankItems[i] : null;
+                    return <String, dynamic>{
+                      if (bankMatch != null) 'source_question_id': bankMatch.id,
+                      'question_number': q.questionNumber,
+                      'canonical_question_number': q.questionNumber,
+                      'question_type': q.type == OmrQuestionType.trueFalse ? 'TRUE_FALSE' : 'MCQ',
+                      if (bankMatch != null) 'question_text': bankMatch.questionText,
+                      'correct_answer': q.correctOption,
+                      'max_marks': q.marks,
+                    };
+                  });
+                  final created = await ref
+                      .read(stage2IntegrationRepositoryProvider)
+                      .generateMultipleLockedExamVersions(
+                        institutionId: widget.institutionId,
+                        examId: exam.id,
+                        sourceQuestions: sourceMaps,
+                        versionCount: versionCount,
+                        actorUserId: widget.userId,
+                      );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        s.t(
+                          'تم توليد وتثبيت ${created.length} نماذج (${created.map((v) => v.versionCode).join(", ")}) بنجاح ✓',
+                          'Locked ${created.length} form(s) (${created.map((v) => v.versionCode).join(", ")}) ✓',
+                        ),
                       ),
                     ),
-                  ),
-                );
+                  );
+                } catch (e) {
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  messenger.showSnackBar(
+                    SnackBar(content: Text(UserFriendlyErrors.formatFor(e, s))),
+                  );
+                }
               },
               icon: const Icon(Icons.lock_outline),
               label: Text(s.t('توليد وتثبيت النماذج', 'Generate & Lock Forms')),
@@ -803,12 +839,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
             questions: versionKeys[verCode]!,
           ),
       ];
+      final safeTitle = exam.title.replaceAll(RegExp(r'[^\w\u0600-\u06FF]+'), '_');
       final pdfBytes = await ref.read(sheetPdfGeneratorProvider).generateBubbleSheetsPdf(
         pages: pages,
-        documentTitle: 'SEAS_Sheet_${exam.title}',
+        documentTitle: 'SEAS_Sheet_$safeTitle',
       );
       await Printing.layoutPdf(
-        name: 'SEAS_${exam.title}_Forms_${sortedCodes.join("")}.pdf',
+        name: 'SEAS_${safeTitle}_Forms_${sortedCodes.join("")}.pdf',
         onLayout: (_) async => pdfBytes,
       );
     } catch (e) {
@@ -825,7 +862,14 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
   Future<void> _printBatchQrSheets(ExamEntity exam) async {
     setState(() => _generatingPdf = true);
     try {
-      final students = await ref.read(studentRepositoryProvider).watchStudents(widget.institutionId).first;
+      // Strictly active students only (exclude archived/graduated) and scoped to exam's class/section when set!
+      final activeStudents = await ref
+          .read(studentRepositoryProvider)
+          .watchStudents(widget.institutionId, includeArchived: false)
+          .first;
+      final students = (exam.academicUnitId != null && exam.academicUnitId!.isNotEmpty)
+          ? activeStudents.where((st) => st.academicUnitId == exam.academicUnitId).toList()
+          : activeStudents;
       final versionKeys = await _loadVersionKeys(exam);
       final sortedCodes = versionKeys.keys.toList()..sort();
 
@@ -874,12 +918,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
               );
             });
 
+      final safeTitle = exam.title.replaceAll(RegExp(r'[^\w\u0600-\u06FF]+'), '_');
       final pdfBytes = await ref.read(sheetPdfGeneratorProvider).generateBubbleSheetsPdf(
             pages: pages,
-            documentTitle: 'SEAS_QR_Batch_${exam.title}',
+            documentTitle: 'SEAS_QR_Batch_$safeTitle',
           );
       await Printing.layoutPdf(
-        name: 'SEAS_${exam.title}_QR_${pages.length}Sheets.pdf',
+        name: 'SEAS_${safeTitle}_QR_${pages.length}Sheets.pdf',
         onLayout: (_) async => pdfBytes,
       );
     } catch (e) {

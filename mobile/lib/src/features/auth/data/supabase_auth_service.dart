@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../../../core/backend/backend_gateway.dart';
+import '../../../core/config/app_platform.dart';
 import '../../../core/config/supabase_config.dart';
 import '../../../core/security/secure_token_store.dart';
 import '../../../infrastructure/backends/supabase/supabase_backend_adapter.dart';
@@ -51,7 +52,11 @@ class SupabaseAuthService {
     try {
       var session = AuthSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
       if (session.hasCloudToken && session.isTokenExpired) {
-        session = await refreshIfNeeded(session);
+        try {
+          session = await refreshIfNeeded(session);
+        } catch (_) {
+          // Network unavailable on startup: preserve offline access instead of logging user out!
+        }
       }
       _backend.auth.setSessionContext(
         sessionKey: session.sessionKey,
@@ -114,8 +119,16 @@ class SupabaseAuthService {
         'activation_code': activationCode.trim().toUpperCase(),
         'new_password': newPassword,
       },
-      accessToken: SupabaseEnvConfig.publishableKey,
+      accessToken: '',
     );
+  }
+
+  static String _resolvedServerPlatform() {
+    final code = AppPlatform.platformCode;
+    return switch (code) {
+      'windows' || 'android' || 'ios' || 'linux' || 'web' => code,
+      _ => 'windows',
+    };
   }
 
   Future<AuthSession> provisionInitialLocalAdmin({
@@ -237,6 +250,12 @@ class SupabaseAuthService {
           fallbackLocalSession: fallbackLocalSession,
         ).timeout(const Duration(seconds: 6));
       } catch (e) {
+        final msg = e.toString();
+        // Fail-Closed Security Guard: NEVER fall back to local cached PIN when the Cloud
+        // explicitly rejected the account as suspended or missing profile!
+        if (msg.contains('موقوف') || msg.contains('ملف المستخدم')) {
+          rethrow;
+        }
         cloudError = e;
       }
     }
@@ -310,8 +329,9 @@ class SupabaseAuthService {
       logoBase64 = instMap['logo_base64'] as String?;
     }
 
-    // Stage 2: Bind device-scoped session key & load multi-institution memberships
-    final sessionKey = _uuid.v4();
+    // Stage 2: Register device-scoped session key in `public.user_session_contexts`
+    // BEFORE attaching `x-seas-session-id` (PostgreSQL RLS & Edge Functions are fail-closed!).
+    final candidateSessionKey = _uuid.v4();
     final membershipRows = userScope == 'institution'
         ? await _backend.auth.fetchUserMemberships(
             userId: tokens.userId,
@@ -323,10 +343,34 @@ class SupabaseAuthService {
         .where((m) => m.institutionId.isNotEmpty)
         .toList();
 
-    _backend.auth.setSessionContext(
-      sessionKey: sessionKey,
-      activeInstitutionId: userScope == 'institution' && instId.isNotEmpty ? instId : null,
-    );
+    String? registeredSessionKey;
+    if (userScope == 'institution' && instId.isNotEmpty) {
+      // Clear any stale session key first; send only verified activeInstitutionId while registering
+      _backend.auth.setSessionContext(sessionKey: null, activeInstitutionId: instId);
+      try {
+        await _backend.workflows.invokeWorkflow(
+          workflowName: 'auth-switch-institution',
+          payload: <String, dynamic>{
+            'action': 'switch',
+            'session_key': candidateSessionKey,
+            'target_institution_id': instId,
+            'device_label': 'SEAS ${_resolvedServerPlatform()}',
+            'platform': _resolvedServerPlatform(),
+          },
+          accessToken: tokens.accessToken,
+        );
+        registeredSessionKey = candidateSessionKey;
+      } catch (_) {
+        // Fallback cleanly to Priority-2 `x-seas-institution-id` without poisoning RLS
+        registeredSessionKey = null;
+      }
+      _backend.auth.setSessionContext(
+        sessionKey: registeredSessionKey,
+        activeInstitutionId: instId,
+      );
+    } else {
+      _backend.auth.setSessionContext(sessionKey: null, activeInstitutionId: null);
+    }
 
     // Load authoritative Multi-Role RBAC assignments & overrides STRICTLY for active scope/institution
     final rbacBundle = await _backend.auth.fetchUserRbac(
@@ -398,12 +442,15 @@ class SupabaseAuthService {
     }
 
     if (parsedRole.isStaff && instId.isNotEmpty) {
+      // Cache institution branding locally WITHOUT enqueuing an `institutions` UPSERT
+      // (INSERT on `public.institutions` is strictly restricted to platform admins by RLS!)
       await studentRepo.upsertInstitution(
         id: instId,
         code: instCode,
         name: instName,
         institutionType: instType,
         logoBase64: logoBase64,
+        enqueueOutbox: false,
       );
     }
 
@@ -428,7 +475,7 @@ class SupabaseAuthService {
       isOfflineMode: false,
       mustChangePassword: mustChangePassword,
       rememberMe: rememberMe,
-      sessionKey: sessionKey,
+      sessionKey: registeredSessionKey,
       memberships: memberships,
     );
 
@@ -441,13 +488,15 @@ class SupabaseAuthService {
   Future<AuthSession> switchActiveInstitution({
     required AuthSession currentSession,
     required String targetInstitutionId,
+    StudentRepository? studentRepo,
     String deviceLabel = 'SEAS Client',
-    String platform = 'windows',
+    String? platform,
   }) async {
     if (!currentSession.hasCloudToken) {
       throw StateError('CLOUD_SESSION_REQUIRED: Switching institutions requires an active cloud session.');
     }
     final activeSessionKey = currentSession.sessionKey ?? _uuid.v4();
+    final resolvedPlatform = platform ?? _resolvedServerPlatform();
     final response = await _backend.workflows.invokeWorkflow(
       workflowName: 'auth-switch-institution',
       payload: <String, dynamic>{
@@ -455,7 +504,7 @@ class SupabaseAuthService {
         'session_key': activeSessionKey,
         'target_institution_id': targetInstitutionId,
         'device_label': deviceLabel,
-        'platform': platform,
+        'platform': resolvedPlatform,
       },
       accessToken: currentSession.accessToken!,
     );
@@ -477,18 +526,45 @@ class SupabaseAuthService {
       activeInstitutionId: targetInstitutionId,
     );
 
-    final updated = currentSession.copyWith(
+    final nextCode = (instMap['code'] as String?) ?? currentSession.institutionCode;
+    final nextName = (instMap['name'] as String?) ?? currentSession.institutionName;
+    final nextType = (instMap['institution_type'] as String?) ?? currentSession.institutionType;
+
+    if (studentRepo != null && parsedRole.isStaff && targetInstitutionId.isNotEmpty) {
+      await studentRepo.upsertInstitution(
+        id: targetInstitutionId,
+        code: nextCode,
+        name: nextName,
+        institutionType: nextType,
+        enqueueOutbox: false,
+      );
+    }
+
+    final updated = AuthSession(
+      userId: currentSession.userId,
+      userScope: currentSession.userScope,
       institutionId: targetInstitutionId,
-      institutionCode: (instMap['code'] as String?) ?? currentSession.institutionCode,
-      institutionName: (instMap['name'] as String?) ?? currentSession.institutionName,
-      institutionType: (instMap['institution_type'] as String?) ?? currentSession.institutionType,
+      institutionCode: nextCode,
+      institutionName: nextName,
+      institutionType: nextType,
+      fullName: currentSession.fullName,
+      email: currentSession.email,
       role: parsedRole.wireValue,
       activeRoles: switchedRoles,
       effectivePermissions: switchedPerms,
       permissions: parsedRole.isStudentOrGuardian
           ? UserPermissions.readOnlyPortal
           : UserPermissions.fromEffectiveCodes(switchedPerms),
+      linkedStudentId: null,
+      linkedAcademicNumber: null,
+      accessToken: currentSession.accessToken,
+      refreshToken: currentSession.refreshToken,
+      expiresAtUtc: currentSession.expiresAtUtc,
+      isOfflineMode: currentSession.isOfflineMode,
+      mustChangePassword: currentSession.mustChangePassword,
+      rememberMe: currentSession.rememberMe,
       sessionKey: activeSessionKey,
+      memberships: currentSession.memberships,
     );
     await saveSession(updated);
     return updated;
@@ -529,6 +605,7 @@ class SupabaseAuthService {
     if (current.accessToken != null) {
       await _backend.auth.signOut(accessToken: current.accessToken!);
     }
+    _backend.auth.setSessionContext(sessionKey: null, activeInstitutionId: null);
     final offline = AuthSession(
       userId: current.userId,
       userScope: current.userScope,

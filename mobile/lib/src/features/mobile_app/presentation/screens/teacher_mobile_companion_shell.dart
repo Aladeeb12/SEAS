@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/config/app_platform.dart';
 import '../../../../core/l10n/app_preferences_providers.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
@@ -19,12 +20,14 @@ import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../exams/domain/repositories/exam_repository.dart';
 import '../../../exams/presentation/screens/exams_screen.dart';
 import '../../../omr_grading/presentation/screens/grading_hub_screen.dart';
+import '../../../omr_grading/presentation/screens/live_camera_omr_scanner_screen.dart';
 import '../../../pilot_ops/domain/entities/pilot_entities.dart';
 import '../../../pilot_ops/domain/repositories/pilot_operations_repository.dart';
 import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
 import '../../../pilot_ops/presentation/screens/homework_screen.dart';
 import '../../../pilot_ops/presentation/screens/notes_and_notifications_screen.dart';
 import '../../../pilot_ops/presentation/screens/timetable_screen.dart';
+import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 
 /// Independent **Teacher Android Mobile Companion** for Classroom Use.
@@ -312,7 +315,9 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                   ),
                 1 => GradingHubScreen(
                     institutionId: session.institutionId,
+                    institutionName: instName,
                     userId: session.userId,
+                    filterTeacherId: session.userId,
                     canManualOverride: p.omrReview,
                     canApproveResults: p.resultsApprove,
                     canPublishResults: p.resultsPublish,
@@ -447,7 +452,37 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                                   backgroundColor: tokens.tealAccent,
                                   foregroundColor: tokens.primaryNavy,
                                 ),
-                                onPressed: () => setState(() => _tabIndex = 1),
+                                onPressed: () async {
+                                  if (myExams.isNotEmpty && AppPlatform.supportsLiveCameraScanner) {
+                                    final targetExam = myExams.first;
+                                    final versionKeys = <String, List<SheetQuestionSpec>>{
+                                      for (final e in targetExam.answerKeysByVersion.entries)
+                                        e.key.trim().toUpperCase(): e.value,
+                                    };
+                                    final locked = await s2Repo
+                                        .watchExamVersionSnapshots(session.institutionId, examId: targetExam.id)
+                                        .first;
+                                    for (final snap in locked) {
+                                      final specs = snap.toSheetQuestionSpecs();
+                                      if (specs.isNotEmpty) {
+                                        versionKeys[snap.versionCode.trim().toUpperCase()] = specs;
+                                      }
+                                    }
+                                    if (!context.mounted) return;
+                                    await Navigator.of(context).push<int>(
+                                      MaterialPageRoute<int>(
+                                        builder: (_) => LiveCameraOmrScannerScreen(
+                                          institutionId: session.institutionId,
+                                          userId: session.userId,
+                                          exam: targetExam,
+                                          versionKeys: versionKeys,
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  setState(() => _tabIndex = 1);
+                                },
                                 icon: const Icon(Icons.camera_alt_rounded),
                                 label: Text(
                                   s.t('بدء التصحيح الفوري بالكاميرا (بدون إنترنت)', 'Launch Offline Camera Grading'),

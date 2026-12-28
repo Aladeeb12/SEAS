@@ -79,6 +79,7 @@ class SyncCoordinator {
     'student_fee_payments',
     'result_access_policies',
     'student_result_holds',
+    'whatsapp_institution_configs',
     'question_groups',
     'question_bank',
     'exams',
@@ -129,7 +130,7 @@ class SyncCoordinator {
         conflictsResolvedCount: 0,
         failedCount: 0,
         completedAtUtc: _clock(),
-        errorMessage: 'الجهاز يعمل في الوضع المحلي أوفلاين (سجّل الدخول بحساب Supabase لتفعيل المزامنة السحابية).',
+        errorMessage: 'الجهاز يعمل في الوضع المحلي أوفلاين (سجّل الدخول بحسابك السحابي لتفعيل المزامنة السحابية).',
       );
     }
 
@@ -290,12 +291,8 @@ class SyncCoordinator {
       // Stage 3: Paginated Tenant-Scoped Incremental Watermark Pull
       // ---------------------------------------------------------------------
       for (final table in _pullTables) {
+        // Strict tenant-scoped watermark cursor ONLY (never leak Institution A's timestamp into B!)
         var cursor = await _db.getSyncCursorForInstitution(activeInstId, table);
-        // Back-compat with legacy unscoped cursor if no tenant cursor has been saved yet
-        if (cursor.millisecondsSinceEpoch == 0) {
-          final legacy = await _db.getSyncCursor(table);
-          if (legacy.millisecondsSinceEpoch > 0) cursor = legacy;
-        }
 
         for (var page = 0; page < 25; page++) {
           List<Map<String, dynamic>> remoteRows;
@@ -470,8 +467,8 @@ class SyncCoordinator {
     if (err is SocketException || err is TimeoutException || err is HandshakeException) {
       return false;
     }
+    // Note: HTTP 401 (expired JWT) is intentionally transient so token refresh can retry!
     return msg.contains('[400]') ||
-        msg.contains('[401]') ||
         msg.contains('[403]') ||
         msg.contains('[404]') ||
         msg.contains('[422]') ||
@@ -1296,6 +1293,23 @@ class SyncCoordinator {
               ),
             );
         return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'whatsapp_institution_configs':
+        await _db.into(_db.whatsappConfigs).insertOnConflictUpdate(
+              WhatsappConfigsCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                providerMode: Value((remote['provider_mode'] as String?) ?? 'disabled'),
+                phoneNumberId: Value(remote['phone_number_id'] as String?),
+                wabaId: Value(remote['waba_id'] as String?),
+                displayPhone: Value(remote['display_phone'] as String?),
+                isEnabled: Value((remote['is_enabled'] as bool?) ?? false),
+                dailyRateLimit: Value((remote['daily_rate_limit'] as num?)?.toInt() ?? 500),
+                updatedAt: remoteUpdated,
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return false;
 
       case 'exam_versions':
         final snapRaw = remote['questions_snapshot_json'] ?? remote['questions'];

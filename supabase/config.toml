@@ -1,0 +1,58 @@
+# SEAS OMR — Supabase CLI & Edge Functions Configuration
+# Explicitly defines JWT verification per Edge Function so public/webhook endpoints
+# (`portal-activate-account`, `whatsapp-webhook`) are NEVER blocked by gateway JWT checks,
+# while all authenticated endpoints enforce strict Bearer JWT + session-scoped RLS.
+
+project_id = "unoqmiqsuuzwowxpdvab"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[functions.portal-activate-account]
+verify_jwt = false
+
+[functions.whatsapp-webhook]
+verify_jwt = false
+
+[functions.auth-switch-institution]
+verify_jwt = true
+
+[functions.attendance-approve]
+verify_jwt = true
+
+[functions.exam-create-version]
+verify_jwt = true
+
+[functions.fees-generate-batch-charges]
+verify_jwt = true
+
+[functions.institution-provision-user]
+verify_jwt = true
+
+[functions.platform-create-institution]
+verify_jwt = true
+
+[functions.rbac-manage-user-roles]
+verify_jwt = true
+
+[functions.results-approve-and-publish]
+verify_jwt = true
+
+[functions.student-register-with-guardian]
+verify_jwt = true
+
+[functions.teacher-register-and-link]
+verify_jwt = true
+
+[functions.tuition-reverse-payment]
+verify_jwt = true
+
+[functions.tuition-verify-payment]
+verify_jwt = true
+
+[functions.whatsapp-dispatch]
+verify_jwt = true

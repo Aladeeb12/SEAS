@@ -56,6 +56,30 @@ export async function sha256Hex(raw: string): Promise<string> {
     .join("");
 }
 
+export async function hmacSha256Hex(secret: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export function normalizePhone(raw: string | null | undefined): string {
   return (raw ?? "").replace(/\s+/g, "").trim().toLowerCase();
 }
@@ -63,6 +87,7 @@ export function normalizePhone(raw: string | null | undefined): string {
 export async function authenticateRequest(
   req: Request,
   adminClient: SupabaseClient,
+  options?: { allowUnregisteredSession?: boolean },
 ): Promise<{ ctx?: AuthContext; errorResponse?: Response }> {
   const authHeader = req.headers.get("Authorization") ?? "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -94,40 +119,70 @@ export async function authenticateRequest(
   let memberships: InstitutionMembershipInfo[] = [];
 
   if (userScope === "institution") {
-    const { data: membershipRows } = await adminClient
+    const { data: allMembershipRows } = await adminClient
       .from("institution_memberships")
-      .select("institution_id, membership_status, is_default")
-      .eq("user_id", userId)
-      .eq("membership_status", "active")
-      .is("deleted_at", null);
+      .select("institution_id, membership_status, is_default, deleted_at")
+      .eq("user_id", userId);
 
-    memberships = (membershipRows ?? []).map((m) => ({
+    const hasAnyMembershipRowForLegacy = (allMembershipRows ?? []).some(
+      (m) => String(m.institution_id) === String(userRow.institution_id ?? ""),
+    );
+
+    const activeMembershipRows = (allMembershipRows ?? []).filter(
+      (m) => m.membership_status === "active" && m.deleted_at === null,
+    );
+
+    memberships = activeMembershipRows.map((m) => ({
       institutionId: String(m.institution_id),
       membershipStatus: String(m.membership_status),
       isDefault: Boolean(m.is_default),
     }));
 
     const activeInstSet = new Set(memberships.map((m) => m.institutionId));
+    // Fail-closed: ONLY fall back to legacy `users.institution_id` if NO membership row exists for it
+    // (a suspended/disabled/deleted membership row MUST block access!)
+    const legacyFallbackInst = (!hasAnyMembershipRowForLegacy && userRow.institution_id)
+      ? String(userRow.institution_id)
+      : null;
 
     // Priority 1: Verified Session-Scoped Context (never collides across devices)
     if (sessionKey) {
       const sessionKeyHash = await sha256Hex(sessionKey);
       const { data: sessRow } = await adminClient
         .from("user_session_contexts")
-        .select("active_institution_id, revoked_at")
+        .select("active_institution_id, revoked_at, expires_at")
         .eq("user_id", userId)
         .eq("session_key_hash", sessionKeyHash)
         .maybeSingle();
 
-      if (!sessRow || sessRow.revoked_at !== null || !activeInstSet.has(String(sessRow.active_institution_id))) {
+      const isExpired = Boolean(
+        sessRow?.expires_at && new Date(String(sessRow.expires_at)).getTime() <= Date.now(),
+      );
+
+      if (!sessRow) {
+        if (!options?.allowUnregisteredSession) {
+          return {
+            errorResponse: jsonResponse(
+              { error: "SESSION_REVOKED_OR_INVALID: Active session context is invalid or revoked." },
+              403,
+            ),
+          };
+        }
+        // Only `auth-switch-institution` may register a brand-new session_key for an active membership
+        const def = memberships.find((m) => m.isDefault) ?? memberships[0];
+        activeInstitutionId = requestedInstHeader && activeInstSet.has(requestedInstHeader)
+          ? requestedInstHeader
+          : (def ? def.institutionId : legacyFallbackInst);
+      } else if (sessRow.revoked_at !== null || isExpired || !activeInstSet.has(String(sessRow.active_institution_id))) {
         return {
           errorResponse: jsonResponse(
-            { error: "SESSION_REVOKED_OR_INVALID: Active session context is invalid or revoked." },
+            { error: "SESSION_REVOKED_OR_INVALID: Active session context is invalid, expired, or revoked." },
             403,
           ),
         };
+      } else {
+        activeInstitutionId = String(sessRow.active_institution_id);
       }
-      activeInstitutionId = String(sessRow.active_institution_id);
     } else if (requestedInstHeader) {
       // Priority 2: Explicit institution header validated strictly against active memberships (Fail-Closed)
       if (!activeInstSet.has(requestedInstHeader)) {
@@ -140,9 +195,9 @@ export async function authenticateRequest(
       }
       activeInstitutionId = requestedInstHeader;
     } else {
-      // Priority 3: Default active membership or legacy users.institution_id
+      // Priority 3: Default active membership or fail-closed legacy users.institution_id
       const def = memberships.find((m) => m.isDefault) ?? memberships[0];
-      activeInstitutionId = def ? def.institutionId : (userRow.institution_id ? String(userRow.institution_id) : null);
+      activeInstitutionId = def ? def.institutionId : legacyFallbackInst;
     }
   }
 
@@ -168,23 +223,24 @@ export async function authenticateRequest(
     for (const row of rpRows ?? []) {
       effectivePermissions.add(String(row.permission_code));
     }
-  }
 
-  const { data: overrideRows } = await adminClient
-    .from("user_permission_overrides")
-    .select("permission_code, effect, permission_scope, institution_id")
-    .eq("user_id", userId);
+    // Fail-closed parity with SQL: per-user overrides ONLY apply when user holds >= 1 active role!
+    const { data: overrideRows } = await adminClient
+      .from("user_permission_overrides")
+      .select("permission_code, effect, permission_scope, institution_id")
+      .eq("user_id", userId);
 
-  for (const ov of overrideRows ?? []) {
-    if (
-      ov.permission_scope !== userScope ||
-      (ov.institution_id ?? null) !== (activeInstitutionId ?? null)
-    ) {
-      continue;
+    for (const ov of overrideRows ?? []) {
+      if (
+        ov.permission_scope !== userScope ||
+        (ov.institution_id ?? null) !== (activeInstitutionId ?? null)
+      ) {
+        continue;
+      }
+      const perm = String(ov.permission_code);
+      if (ov.effect === "allow") effectivePermissions.add(perm);
+      if (ov.effect === "deny") effectivePermissions.delete(perm);
     }
-    const perm = String(ov.permission_code);
-    if (ov.effect === "allow") effectivePermissions.add(perm);
-    if (ov.effect === "deny") effectivePermissions.delete(perm);
   }
 
   return {

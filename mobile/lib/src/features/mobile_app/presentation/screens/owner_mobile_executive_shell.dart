@@ -245,12 +245,13 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: audience,
                   decoration: InputDecoration(labelText: s.t('الفئة المستهدفة', 'Audience')),
                   items: [
-                    DropdownMenuItem<String>(value: 'all', child: Text(s.t('الجميع (معلمون وأولياء أمور وطلاب)', 'Everyone'))),
-                    DropdownMenuItem<String>(value: 'guardians', child: Text(s.t('أولياء الأمور والطلاب', 'Guardians & Students'))),
-                    DropdownMenuItem<String>(value: 'teachers', child: Text(s.t('الكادر التعليمي فقط', 'Teachers Only'))),
+                    DropdownMenuItem<String>(value: 'all', child: Text(s.t('الجميع (معلمون وأولياء أمور وطلاب)', 'Everyone'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<String>(value: 'students_guardians', child: Text(s.t('أولياء الأمور والطلاب', 'Guardians & Students'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<String>(value: 'teachers', child: Text(s.t('الكادر التعليمي فقط', 'Teachers Only'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDlg(() => audience = v);
@@ -528,12 +529,25 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                             institutionLogoBytes: logoBytes,
                                             canExportReports: session.permissions.exportReports,
                                           ),
-                                        3 => _buildFinancePulseTab(
-                                            s,
-                                            tokens,
-                                            feeAccounts: feeAccounts,
-                                            stuMap: stuMap,
-                                          ),
+                                        3 => (session.permissions.manageFees || session.permissions.approveFeePayments)
+                                            ? _buildFinancePulseTab(
+                                                s,
+                                                tokens,
+                                                feeAccounts: feeAccounts,
+                                                stuMap: stuMap,
+                                              )
+                                            : Center(
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(24),
+                                                  child: Text(
+                                                    s.t(
+                                                      'البيانات المالية محصورة بأصحاب صلاحية الرسوم والمالية فقط.',
+                                                      'Financial data is restricted to authorized finance roles.',
+                                                    ),
+                                                    textAlign: TextAlign.center,
+                                                  ),
+                                                ),
+                                              ),
                                         _ => _buildDirectoryAndBroadcastTab(
                                             s,
                                             tokens,
@@ -931,7 +945,9 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                             ),
                           const SizedBox(height: 12),
                         ],
-                        if (pendingPayments.isNotEmpty) ...[
+                        if (pendingPayments.isNotEmpty &&
+                            (widget.session.permissions.approveFeePayments ||
+                                widget.session.permissions.manageFees)) ...[
                           SeasSectionHeader(
                             title: s.t('دفعات مالية بانتظار الاعتماد', 'Pending Tuition Payments'),
                           ),
@@ -965,6 +981,7 @@ class _OwnerMobileExecutiveShellState extends ConsumerState<OwnerMobileExecutive
                                       style: TextStyle(fontSize: 12, color: tokens.textSecondary),
                                     ),
                                     const SizedBox(height: 10),
+                                    if (widget.session.permissions.approveFeePayments)
                                     Row(
                                       children: [
                                         Expanded(

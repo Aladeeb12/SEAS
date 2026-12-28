@@ -141,6 +141,7 @@ final class ExamAnalyticsCalculator {
     required ExamEntity exam,
     required List<SubmissionEntity> submissions,
     required List<StudentEntity> students,
+    Map<String, Map<int, int>>? versionToCanonicalQuestionMap,
   }) {
     final studentById = {for (final s in students) s.id: s};
     final rows = submissions
@@ -213,7 +214,27 @@ final class ExamAnalyticsCalculator {
       gradeDistribution: distribution,
     );
 
-    // Psychometric Item Analysis across questions 1..questionCount
+    // Build reverse lookup: versionCode -> (canonicalQNo -> versionLocalQNo)
+    // so multi-version (A/B/C/D) shuffled exams map every answer back to its true canonical question!
+    final canonicalToVersionLocal = <String, Map<int, int>>{};
+    if (versionToCanonicalQuestionMap != null) {
+      for (final entry in versionToCanonicalQuestionMap.entries) {
+        final ver = entry.key.trim().toUpperCase();
+        final inv = <int, int>{};
+        for (final pair in entry.value.entries) {
+          inv[pair.value] = pair.key;
+        }
+        canonicalToVersionLocal[ver] = inv;
+      }
+    }
+
+    OmrQuestionGrade? resolveCanonicalGrade(SubmissionEntity sub, int canonicalQNo) {
+      final ver = sub.versionCode.trim().toUpperCase();
+      final localQNo = canonicalToVersionLocal[ver]?[canonicalQNo] ?? canonicalQNo;
+      return _findQuestion(sub.questionGrades, localQNo);
+    }
+
+    // Psychometric Item Analysis across canonical questions 1..questionCount
     final primaryKey = exam.answerKeyForVersion('A');
     final groupSize = n >= 10 ? math.max(1, (n * 0.27).round()) : 0;
     final upperGroup = groupSize > 0 ? rows.take(groupSize).toList() : const <StudentGradeRow>[];
@@ -231,7 +252,7 @@ final class ExamAnalyticsCalculator {
       };
 
       for (final row in rows) {
-        final grade = _findQuestion(row.submission.questionGrades, qNo);
+        final grade = resolveCanonicalGrade(row.submission, qNo);
         if (grade == null) continue;
         if (grade.isCorrect) correctCnt++;
         final optKey = grade.flag == OmrAnswerFlag.blank
@@ -243,10 +264,10 @@ final class ExamAnalyticsCalculator {
       double? discrimination;
       if (groupSize > 0) {
         final upperCorrect = upperGroup
-            .where((r) => _findQuestion(r.submission.questionGrades, qNo)?.isCorrect ?? false)
+            .where((r) => resolveCanonicalGrade(r.submission, qNo)?.isCorrect ?? false)
             .length;
         final lowerCorrect = lowerGroup
-            .where((r) => _findQuestion(r.submission.questionGrades, qNo)?.isCorrect ?? false)
+            .where((r) => resolveCanonicalGrade(r.submission, qNo)?.isCorrect ?? false)
             .length;
         discrimination =
             double.parse(((upperCorrect - lowerCorrect) / groupSize).toStringAsFixed(2));

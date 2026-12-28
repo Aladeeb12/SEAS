@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../../core/config/app_platform.dart';
 import '../../../../core/l10n/seas_strings.dart';
@@ -18,12 +19,15 @@ import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../domain/entities/omr_grading_models.dart';
 import '../../domain/entities/submission_entity.dart';
 import '../providers/omr_providers.dart';
+import 'live_camera_omr_scanner_screen.dart';
 import 'sheet_studio_and_omr_lab_screen.dart';
 
-/// Unified Offline-First OMR Grading Hub (Batch Desktop Scanner + Mobile Review + Manual Override).
+/// Unified Offline-First OMR Grading Hub (Batch Desktop Scanner + Android Live Camera + Review + Manual Override).
 class GradingHubScreen extends ConsumerStatefulWidget {
   final String institutionId;
+  final String? institutionName;
   final String userId;
+  final String? filterTeacherId;
   final bool canManualOverride;
   final bool canApproveResults;
   final bool canPublishResults;
@@ -31,7 +35,9 @@ class GradingHubScreen extends ConsumerStatefulWidget {
   const GradingHubScreen({
     super.key,
     required this.institutionId,
+    this.institutionName,
     required this.userId,
+    this.filterTeacherId,
     this.canManualOverride = true,
     this.canApproveResults = false,
     this.canPublishResults = false,
@@ -42,14 +48,92 @@ class GradingHubScreen extends ConsumerStatefulWidget {
 }
 
 class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
+  static const Uuid _uuid = Uuid();
+
   String? _selectedExamId;
   String _filter = 'all'; // all | review | clean
+  SheetIdentityMode? _overrideIdentityMode; // null => auto use exam.defaultIdentityMode
   bool _grading = false;
   int _batchDone = 0;
   int _batchTotal = 0;
   String? _bannerMsg;
   Uint8List? _selectedAuditPreviewBytes;
   String? _selectedSubmissionId;
+  String? _loadedAuditPath;
+
+  Future<Map<String, List<SheetQuestionSpec>>> _loadExamVersionKeys(ExamEntity exam) async {
+    final versionKeys = <String, List<SheetQuestionSpec>>{
+      for (final e in exam.answerKeysByVersion.entries) e.key.trim().toUpperCase(): e.value,
+    };
+    final lockedSnapshots = await ref
+        .read(stage2IntegrationRepositoryProvider)
+        .watchExamVersionSnapshots(widget.institutionId, examId: exam.id)
+        .first;
+    for (final snap in lockedSnapshots) {
+      final specs = snap.toSheetQuestionSpecs();
+      if (specs.isNotEmpty) {
+        versionKeys[snap.versionCode.trim().toUpperCase()] = specs;
+      }
+    }
+    return versionKeys;
+  }
+
+  Future<void> _openLiveCameraScanner(ExamEntity exam) async {
+    final s = SeasStrings.of(context);
+    final versionKeys = await _loadExamVersionKeys(exam);
+    if (!mounted) return;
+    final gradedCount = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => LiveCameraOmrScannerScreen(
+          institutionId: widget.institutionId,
+          userId: widget.userId,
+          exam: exam,
+          versionKeys: versionKeys,
+        ),
+      ),
+    );
+    if (mounted && gradedCount != null && gradedCount > 0) {
+      setState(() {
+        _bannerMsg = s.t(
+          'تم تصحيح وحفظ $gradedCount ورقة بالكاميرا بنجاح ✓',
+          'Graded and saved $gradedCount sheet(s) via live camera ✓',
+        );
+      });
+    }
+  }
+
+  Future<void> _loadAuditPreviewFromDisk(SubmissionEntity sub) async {
+    final path = sub.localSheetImagePath;
+    if (path == null || path.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _loadedAuditPath = null;
+          _selectedAuditPreviewBytes = null;
+        });
+      }
+      return;
+    }
+    if (_loadedAuditPath == path && _selectedAuditPreviewBytes != null) return;
+    try {
+      final f = File(path);
+      if (await f.exists()) {
+        final bytes = await f.readAsBytes();
+        if (mounted && _selectedSubmissionId == sub.id) {
+          setState(() {
+            _loadedAuditPath = path;
+            _selectedAuditPreviewBytes = bytes;
+          });
+        }
+        return;
+      }
+    } catch (_) {}
+    if (mounted && _selectedSubmissionId == sub.id) {
+      setState(() {
+        _loadedAuditPath = null;
+        _selectedAuditPreviewBytes = null;
+      });
+    }
+  }
 
   Future<void> _runBatchImageGrading(ExamEntity exam) async {
     final s = SeasStrings.of(context);
@@ -74,30 +158,110 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     var succeeded = 0;
     var unmatched = 0;
     var failed = 0;
+    final failureReasons = <String>[];
     final versionsGraded = <String>{};
 
     try {
-      // Load ALL locked multi-version answer keys (A, B, C, D) so every version grades accurately!
-      final versionKeys = <String, List<SheetQuestionSpec>>{
-        for (final e in exam.answerKeysByVersion.entries) e.key.trim().toUpperCase(): e.value,
-      };
-      final lockedSnapshots = await ref
-          .read(stage2IntegrationRepositoryProvider)
-          .watchExamVersionSnapshots(widget.institutionId, examId: exam.id)
-          .first;
-      for (final snap in lockedSnapshots) {
-        final specs = snap.toSheetQuestionSpecs();
-        if (specs.isNotEmpty) {
-          versionKeys[snap.versionCode.trim().toUpperCase()] = specs;
-        }
-      }
-
+      final versionKeys = await _loadExamVersionKeys(exam);
       final primaryKey = versionKeys['A'] ?? exam.answerKeyForVersion('A');
+      final activeIdentityMode = _overrideIdentityMode ?? exam.defaultIdentityMode;
       final spec = OmrSheetLayoutSpec.forQuestionCount(
         primaryKey.length,
-        identityMode: exam.defaultIdentityMode,
+        identityMode: activeIdentityMode,
       );
-      final inputs = <OmrGradingInput>[];
+
+      final engine = ref.read(omrEngineProvider);
+      final studentRepo = ref.read(studentRepositoryProvider);
+      final subRepo = ref.read(submissionRepositoryProvider);
+      final auditDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}seas_omr_audit');
+      if (!await auditDir.exists()) {
+        await auditDir.create(recursive: true);
+      }
+
+      // Bounded chunks of 8 pages graded concurrently in background Isolates (prevents RAM spikes!)
+      const chunkLimit = 8;
+      final pendingChunk = <({String label, OmrGradingInput input})>[];
+      var processedTotal = 0;
+
+      Future<void> flushChunk() async {
+        if (pendingChunk.isEmpty) return;
+        final chunkCopy = List<({String label, OmrGradingInput input})>.from(pendingChunk);
+        pendingChunk.clear();
+
+        final results = await Future.wait<({String label, OmrSheetGradingResult? res, Object? err})>(
+          chunkCopy.map((item) async {
+            try {
+              final r = await engine.gradeSheet(item.input);
+              return (label: item.label, res: r, err: null);
+            } catch (e) {
+              return (label: item.label, res: null, err: e);
+            }
+          }),
+        );
+
+        for (final entry in results) {
+          processedTotal++;
+          if (entry.err != null || entry.res == null) {
+            failed++;
+            final reason = entry.err is OmrGradingException
+                ? (entry.err! as OmrGradingException).messageAr
+                : UserFriendlyErrors.formatFor(entry.err ?? 'Unreadable sheet', s);
+            if (failureReasons.length < 3) {
+              failureReasons.add('${entry.label}: $reason');
+            }
+          } else {
+            final result = entry.res!;
+            if (result.resolvedVersionCode != null && result.resolvedVersionCode!.isNotEmpty) {
+              versionsGraded.add(result.resolvedVersionCode!.toUpperCase());
+            }
+            final studentCode =
+                (result.resolvedStudentCode != null && !result.resolvedStudentCode!.contains('?'))
+                    ? result.resolvedStudentCode!.trim()
+                    : null;
+
+            StudentEntity? matchedStudent;
+            if (studentCode != null && studentCode.isNotEmpty) {
+              matchedStudent = await studentRepo.findByAcademicNumber(
+                institutionId: widget.institutionId,
+                academicNumber: studentCode,
+              );
+            }
+
+            final targetStudentId = matchedStudent?.id ??
+                'UNMATCHED:${DateTime.now().millisecondsSinceEpoch}_${_uuid.v4().substring(0, 6)}';
+            if (matchedStudent == null) unmatched++;
+
+            String? localAuditPath;
+            if (result.annotatedAuditImageJpeg != null) {
+              final auditFile = File(
+                '${auditDir.path}${Platform.pathSeparator}audit_${_uuid.v4()}.jpg',
+              );
+              await auditFile.writeAsBytes(result.annotatedAuditImageJpeg!);
+              localAuditPath = auditFile.path;
+              _loadedAuditPath = localAuditPath;
+              _selectedAuditPreviewBytes = result.annotatedAuditImageJpeg;
+            }
+
+            final saved = await subRepo.saveGradingResult(
+              institutionId: widget.institutionId,
+              examId: exam.id,
+              studentId: targetStudentId,
+              gradedBy: widget.userId,
+              gradingResult: result,
+              localSheetImagePath: localAuditPath,
+              devicePlatform: AppPlatform.platformCode,
+            );
+            _selectedSubmissionId = saved.id;
+            succeeded++;
+          }
+          if (mounted) {
+            setState(() {
+              _batchDone = processedTotal;
+              if (processedTotal > _batchTotal) _batchTotal = processedTotal;
+            });
+          }
+        }
+      }
 
       for (final pf in picked.files) {
         Uint8List? bytes = pf.bytes;
@@ -113,93 +277,40 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                 bytes[2] == 0x44 &&
                 bytes[3] == 0x46);
         if (isPdf) {
+          var pageIdx = 0;
           await for (final pdfPage in Printing.raster(bytes, dpi: 200)) {
+            pageIdx++;
             final pagePng = await pdfPage.toPng();
-            inputs.add(
-              OmrGradingInput(
+            pendingChunk.add((
+              label: '${pf.name} #$pageIdx',
+              input: OmrGradingInput(
                 imageBytes: pagePng,
                 layoutSpec: spec,
                 answerKey: primaryKey,
                 answerKeysByVersion: versionKeys,
               ),
-            );
+            ));
+            if (pendingChunk.length >= chunkLimit) {
+              await flushChunk();
+            }
           }
         } else {
-          inputs.add(
-            OmrGradingInput(
+          pendingChunk.add((
+            label: pf.name,
+            input: OmrGradingInput(
               imageBytes: bytes,
               layoutSpec: spec,
               answerKey: primaryKey,
               answerKeysByVersion: versionKeys,
             ),
-          );
+          ));
+          if (pendingChunk.length >= chunkLimit) {
+            await flushChunk();
+          }
         }
       }
 
-      if (mounted) {
-        setState(() => _batchTotal = inputs.length);
-      }
-
-      final engine = ref.read(omrEngineProvider);
-      final studentRepo = ref.read(studentRepositoryProvider);
-      final subRepo = ref.read(submissionRepositoryProvider);
-
-      for (var i = 0; i < inputs.length; i++) {
-        try {
-          final result = await engine.gradeSheet(inputs[i]);
-          if (result.resolvedVersionCode != null && result.resolvedVersionCode!.isNotEmpty) {
-            versionsGraded.add(result.resolvedVersionCode!.toUpperCase());
-          }
-          final studentCode =
-              (result.resolvedStudentCode != null && !result.resolvedStudentCode!.contains('?'))
-                  ? result.resolvedStudentCode!.trim()
-                  : null;
-
-          StudentEntity? matchedStudent;
-          if (studentCode != null && studentCode.isNotEmpty) {
-            matchedStudent = await studentRepo.findByAcademicNumber(
-              institutionId: widget.institutionId,
-              academicNumber: studentCode,
-            );
-          }
-
-          // Never create synthetic fake students in the school's roster!
-          // Unmatched sheets are safely queued for quick manual student linking.
-          final targetStudentId = matchedStudent?.id ??
-              'UNMATCHED:${DateTime.now().millisecondsSinceEpoch}_$i';
-          if (matchedStudent == null) unmatched++;
-
-          String? localAuditPath;
-          if (result.annotatedAuditImageJpeg != null) {
-            final tmpDir = Directory.systemTemp;
-            final tag = matchedStudent?.academicNumber ?? 'unmatched_$i';
-            final auditFile = File(
-              '${tmpDir.path}${Platform.pathSeparator}seas_audit_${exam.id.substring(0, 8)}_$tag.jpg',
-            );
-            await auditFile.writeAsBytes(result.annotatedAuditImageJpeg!);
-            localAuditPath = auditFile.path;
-            _selectedAuditPreviewBytes = result.annotatedAuditImageJpeg;
-          }
-
-          final saved = await subRepo.saveGradingResult(
-            institutionId: widget.institutionId,
-            examId: exam.id,
-            studentId: targetStudentId,
-            gradedBy: widget.userId,
-            gradingResult: result,
-            localSheetImagePath: localAuditPath,
-            devicePlatform: AppPlatform.platformCode,
-          );
-          _selectedSubmissionId = saved.id;
-          succeeded++;
-        } catch (_) {
-          failed++;
-        }
-
-        if (mounted) {
-          setState(() => _batchDone = i + 1);
-        }
-      }
+      await flushChunk();
 
       if (mounted) {
         setState(() {
@@ -213,9 +324,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
           final failedNote = failed > 0
               ? s.t(' وتعذرت قراءة $failed ورقة', ' and $failed unreadable')
               : '';
+          final reasonDetail = failureReasons.isNotEmpty ? '\n${failureReasons.join("\n")}' : '';
           _bannerMsg = s.t(
-            'اكتمل التصحيح: تم حفظ $succeeded ورقة$verNote$unmatchedNote$failedNote ✓',
-            'Grading complete: saved $succeeded sheet(s)$verNote$unmatchedNote$failedNote ✓',
+            'اكتمل التصحيح: تم حفظ $succeeded ورقة$verNote$unmatchedNote$failedNote ✓$reasonDetail',
+            'Grading complete: saved $succeeded sheet(s)$verNote$unmatchedNote$failedNote ✓$reasonDetail',
           );
         });
       }
@@ -314,7 +426,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     return StreamBuilder<List<ExamEntity>>(
       stream: examRepo.watchExams(widget.institutionId),
       builder: (context, examSnap) {
-        final exams = examSnap.data ?? const <ExamEntity>[];
+        final rawExams = examSnap.data ?? const <ExamEntity>[];
+        final exams = (widget.filterTeacherId != null && widget.filterTeacherId!.isNotEmpty)
+            ? rawExams.where((e) => e.createdBy == widget.filterTeacherId).toList()
+            : rawExams;
         if (exams.isEmpty) {
           return Center(
             child: Padding(
@@ -337,7 +452,11 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                     onPressed: () {
                       unawaited(
                         Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(builder: (_) => const SheetStudioAndOmrLabScreen()),
+                          MaterialPageRoute<void>(
+                            builder: (_) => SheetStudioAndOmrLabScreen(
+                              initialInstitutionName: widget.institutionName,
+                            ),
+                          ),
                         ),
                       );
                     },
@@ -392,22 +511,68 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                           SizedBox(
                             width: 280,
                             child: DropdownButtonFormField<String>(
+                              isExpanded: true,
                               value: selectedExam.id,
                               decoration: const InputDecoration(labelText: 'الاختبار النشط'),
                               items: [
                                 for (final ex in exams)
                                   DropdownMenuItem<String>(
                                     value: ex.id,
-                                    child: Text('${ex.title} (${ex.questionCount} س)'),
+                                    child: Text('${ex.title} (${ex.questionCount} س)', maxLines: 1, overflow: TextOverflow.ellipsis),
                                   ),
                               ],
                               onChanged: (v) => setState(() {
                                 _selectedExamId = v;
                                 _selectedSubmissionId = null;
+                                _loadedAuditPath = null;
                                 _selectedAuditPreviewBytes = null;
                               }),
                             ),
                           ),
+                          SizedBox(
+                            width: 195,
+                            child: DropdownButtonFormField<SheetIdentityMode?>(
+                              isExpanded: true,
+                              value: _overrideIdentityMode,
+                              decoration: InputDecoration(
+                                labelText: s.t('نوع الورقة عند المسح', 'Sheet Scan Mode'),
+                              ),
+                              items: [
+                                DropdownMenuItem<SheetIdentityMode?>(
+                                  value: null,
+                                  child: Text(
+                                    s.t('افتراضي للاختبار', 'Exam Default'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem<SheetIdentityMode?>(
+                                  value: SheetIdentityMode.qrCode,
+                                  child: Text(
+                                    s.t('أوراق QR-H', 'QR-H Sheets'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem<SheetIdentityMode?>(
+                                  value: SheetIdentityMode.studentIdBubbleGrid,
+                                  child: Text(
+                                    s.t('شبكة الرقم الأكاديمي', 'Student ID Grid'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) => setState(() => _overrideIdentityMode = v),
+                            ),
+                          ),
+                          if (AppPlatform.supportsLiveCameraScanner)
+                            FilledButton.icon(
+                              onPressed: _grading ? null : () => unawaited(_openLiveCameraScanner(selectedExam)),
+                              icon: const Icon(Icons.camera_alt_rounded),
+                              label: Text(s.t('تصحيح فوري بالكاميرا', 'Live Camera Scan')),
+                              style: FilledButton.styleFrom(backgroundColor: SeasTheme.tealSecondary),
+                            ),
                           FilledButton.icon(
                             onPressed: _grading ? null : () => unawaited(_runBatchImageGrading(selectedExam)),
                             icon: const Icon(Icons.document_scanner_outlined),
@@ -418,7 +583,14 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                             onPressed: () {
                               unawaited(
                                 Navigator.of(context).push<void>(
-                                  MaterialPageRoute<void>(builder: (_) => const SheetStudioAndOmrLabScreen()),
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => SheetStudioAndOmrLabScreen(
+                                      initialInstitutionName: widget.institutionName,
+                                      initialExamTitle: selectedExam.title,
+                                      initialSubjectName: selectedExam.subjectName,
+                                      initialQuestionCount: selectedExam.questionCount,
+                                    ),
+                                  ),
                                 ),
                               );
                             },
@@ -513,7 +685,10 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                                         color: selected ? const Color(0xFFF0FDFA) : Colors.white,
                                         child: ListTile(
                                           selected: selected,
-                                          onTap: () => setState(() => _selectedSubmissionId = sub.id),
+                                          onTap: () {
+                                            setState(() => _selectedSubmissionId = sub.id);
+                                            unawaited(_loadAuditPreviewFromDisk(sub));
+                                          },
                                           leading: CircleAvatar(
                                             backgroundColor: sub.requiresReview
                                                 ? SeasTheme.warningAmber
@@ -638,6 +813,7 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                     ),
                     const SizedBox(height: 8),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       decoration: InputDecoration(
                         isDense: true,
                         labelText: s.t('اختر الطالب المسجّل', 'Select Enrolled Student'),
@@ -646,7 +822,7 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                         for (final st in allStudents)
                           DropdownMenuItem<String>(
                             value: st.id,
-                            child: Text('${st.fullName} (${st.academicNumber})'),
+                            child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                       ],
                       onChanged: widget.canManualOverride

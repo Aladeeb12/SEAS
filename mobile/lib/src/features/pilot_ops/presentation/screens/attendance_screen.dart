@@ -234,7 +234,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                       decoration: InputDecoration(labelText: s.t('الصف / الشعبة *', 'Grade / Section *')),
                                       items: [
                                         for (final u in units)
-                                          DropdownMenuItem<String?>(value: u.id, child: Text(u.name)),
+                                          DropdownMenuItem<String?>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                       ],
                                       onChanged: (v) => setState(() {
                                         _selectedUnitId = v;
@@ -247,6 +247,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                     SizedBox(
                                       width: 220,
                                       child: DropdownButtonFormField<String?>(
+                                        isExpanded: true,
                                         value: slots.any((sl) => sl.id == _selectedSlotId) ? _selectedSlotId : null,
                                         isDense: true,
                                         decoration: InputDecoration(labelText: s.t('الحصة *', 'Lesson Slot *')),
@@ -256,6 +257,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                               value: sl.id,
                                               child: Text(
                                                 '${TimetableSlotEntity.dayLabelAr(sl.dayOfWeek)} • P${sl.periodNumber} (${sl.startTime})',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                               ),
                                             ),
                                         ],

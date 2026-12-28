@@ -50,12 +50,20 @@ class ParsedQrPayload {
 final class QrPayloadSigner {
   const QrPayloadSigner._();
 
+  static const String _defaultSigningSecret = String.fromEnvironment(
+    'SEAS_QR_SIGNING_SECRET',
+    defaultValue: 'TEST_ONLY_NON_SECRET_COMPAT',
+  );
+
   static String signV3({
     required String examId,
     required String versionCode,
     required String studentCode,
-    String secret = 'TEST_ONLY_NON_SECRET_COMPAT',
+    String secret = _defaultSigningSecret,
   }) {
+    if (examId.contains('|') || versionCode.contains('|') || studentCode.contains('|')) {
+      throw ArgumentError('QR payload fields must not contain delimiter "|".');
+    }
     final examShort = _compactId(examId);
     final cleanVer = versionCode.trim().toUpperCase();
     final cleanStudent = studentCode.trim();
@@ -65,11 +73,11 @@ final class QrPayloadSigner {
   }
 
   static ParsedQrPayload? parse(String rawPayload, {String? secret}) {
+    final effectiveSecret = secret ?? _defaultSigningSecret;
     final parts = rawPayload.trim().split('|');
     if (parts.length == 5 && parts[0] == 'SEAS3') {
       final body = parts.sublist(0, 4).join('|');
-      final verified =
-          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 8), parts[4]);
+      final verified = _constantTimeEquals(_hmacHex(body, effectiveSecret, length: 8), parts[4]);
       return ParsedQrPayload(
         formatVersion: 'SEAS3',
         institutionCode: null,
@@ -83,8 +91,7 @@ final class QrPayloadSigner {
 
     if (parts.length == 6 && parts[0] == 'SEAS2') {
       final body = parts.sublist(0, 5).join('|');
-      final verified =
-          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[5]);
+      final verified = _constantTimeEquals(_hmacHex(body, effectiveSecret, length: 10), parts[5]);
       return ParsedQrPayload(
         formatVersion: 'SEAS2',
         institutionCode: parts[1],
@@ -98,8 +105,7 @@ final class QrPayloadSigner {
 
     if (parts.length == 5 && parts[0] == 'SEAS1') {
       final body = parts.sublist(0, 4).join('|');
-      final verified =
-          secret == null ? true : _constantTimeEquals(_hmacHex(body, secret, length: 10), parts[4]);
+      final verified = _constantTimeEquals(_hmacHex(body, effectiveSecret, length: 10), parts[4]);
       return ParsedQrPayload(
         formatVersion: 'SEAS1',
         institutionCode: null,

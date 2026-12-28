@@ -19,6 +19,7 @@ abstract interface class StudentRepository {
     String? contactEmail,
     String? address,
     bool portalEnabled = true,
+    bool enqueueOutbox = true,
   });
 
   /// Reactive stream of the active institution profile & branding.

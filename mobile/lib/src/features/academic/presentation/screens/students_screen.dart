@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:printing/printing.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
@@ -142,14 +141,15 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   const SizedBox(height: 10),
                   if (classes.isNotEmpty)
                     DropdownButtonFormField<String?>(
+                      isExpanded: true,
                       value: classes.any((u) => u.id == selectedUnitId) ? selectedUnitId : null,
                       decoration: InputDecoration(labelText: s.t('الفصل / الشعبة', 'Class / Section')),
                       items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('غير معيّن', 'Unassigned'))),
+                        DropdownMenuItem<String?>(value: null, child: Text(s.t('غير معيّن', 'Unassigned'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                         for (final c in classes)
                           DropdownMenuItem<String?>(
                             value: c.id,
-                            child: Text('${c.name} (${c.levelLabelAr})'),
+                            child: Text('${c.name} (${c.levelLabelAr})', maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                       ],
                       onChanged: (v) {
@@ -216,13 +216,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: DropdownButtonFormField<String>(
+                              isExpanded: true,
                               value: guardianRelation,
                               decoration: InputDecoration(labelText: s.t('صلة القرابة', 'Relation')),
                               items: [
-                                DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'))),
-                                DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'))),
-                                DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'))),
-                                DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Guardian'))),
+                                DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Guardian'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                               ],
                               onChanged: (v) {
                                 if (v != null) setDialogState(() => guardianRelation = v);
@@ -266,12 +267,13 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                             const SizedBox(width: 8),
                             Expanded(
                               child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 value: feeCurrency,
                                 decoration: InputDecoration(labelText: s.t('العملة', 'Currency')),
                                 items: const [
-                                  DropdownMenuItem<String>(value: 'YER', child: Text('YER')),
-                                  DropdownMenuItem<String>(value: 'SAR', child: Text('SAR')),
-                                  DropdownMenuItem<String>(value: 'USD', child: Text('USD')),
+                                  DropdownMenuItem<String>(value: 'YER', child: Text('YER', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                  DropdownMenuItem<String>(value: 'SAR', child: Text('SAR', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                  DropdownMenuItem<String>(value: 'USD', child: Text('USD', maxLines: 1, overflow: TextOverflow.ellipsis)),
                                 ],
                                 onChanged: (v) {
                                   if (v != null) setDialogState(() => feeCurrency = v);
@@ -292,13 +294,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   ] else ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: status,
                       decoration: InputDecoration(labelText: s.t('حالة القيد', 'Enrollment Status')),
                       items: [
-                        DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'))),
-                        DropdownMenuItem<String>(value: 'archived', child: Text(s.t('مؤرشف', 'Archived'))),
-                        DropdownMenuItem<String>(value: 'transferred', child: Text(s.t('منقول', 'Transferred'))),
-                        DropdownMenuItem<String>(value: 'graduated', child: Text(s.t('متخرج', 'Graduated'))),
+                        DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'archived', child: Text(s.t('مؤرشف', 'Archived'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'transferred', child: Text(s.t('منقول', 'Transferred'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'graduated', child: Text(s.t('متخرج', 'Graduated'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) setDialogState(() => status = v);
@@ -493,11 +496,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: selectedGuardianId,
                     decoration: InputDecoration(labelText: s.t('ولي الأمر', 'Guardian')),
                     items: [
                       for (final g in guardians)
-                        DropdownMenuItem<String>(value: g.id, child: Text(g.fullName)),
+                        DropdownMenuItem<String>(value: g.id, child: Text(g.fullName, maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDialogState(() => selectedGuardianId = v);
@@ -505,13 +509,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: selectedStudentId,
                     decoration: InputDecoration(labelText: s.t('الطالب', 'Student')),
                     items: [
                       for (final st in students)
                         DropdownMenuItem<String>(
                           value: st.id,
-                          child: Text('${st.fullName} (${st.academicNumber})'),
+                          child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                     ],
                     onChanged: (v) {
@@ -520,13 +525,14 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: relationship,
                     decoration: InputDecoration(labelText: s.t('صلة القرابة', 'Relationship')),
                     items: [
-                      DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'))),
-                      DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'))),
-                      DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'))),
-                      DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Legal Guardian'))),
+                      DropdownMenuItem<String>(value: 'father', child: Text(s.t('الأب', 'Father'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'mother', child: Text(s.t('الأم', 'Mother'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'parent', child: Text(s.t('ولي أمر', 'Parent'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'legal_guardian', child: Text(s.t('وصي شرعي', 'Legal Guardian'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDialogState(() => relationship = v);
@@ -585,7 +591,20 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
     final s = SeasStrings.of(context);
     try {
       final bytes = OfflineXlsxGradebookExporter.exportStudentsTemplateXlsx();
-      await Printing.sharePdf(bytes: bytes, filename: 'SEAS_OMR_Students_Template.xlsx');
+      final savePath = await FilePicker.platform.saveFile(
+        dialogTitle: s.t('حفظ قالب Excel للطلاب (.xlsx)', 'Save Students Excel Template (.xlsx)'),
+        fileName: 'SEAS_OMR_Students_Template.xlsx',
+        bytes: bytes,
+      );
+      if (savePath != null && !Platform.isAndroid && !Platform.isIOS) {
+        final normalized = savePath.toLowerCase().endsWith('.xlsx') ? savePath : '$savePath.xlsx';
+        await File(normalized).writeAsBytes(bytes);
+      }
+      if (mounted && savePath != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تم حفظ قالب Excel للطلاب بنجاح ✓', 'Students Excel template saved ✓'))),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -871,7 +890,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                       labelText: s.t('تصفية حسب المرحلة / الصف / الشعبة', 'Filter by Stage / Grade / Section'),
                     ),
                     items: [
-                      DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('جميع المراحل والصفوف', 'All Stages & Grades'))),
+                      DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('جميع المراحل والصفوف', 'All Stages & Grades'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       for (final u in filterableUnits)
                         DropdownMenuItem<String>(
                           value: u.id,
@@ -879,6 +898,8 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                             u.unitLevel == 'stage'
                                 ? '🏛 ${u.name}'
                                 : (u.unitLevel == 'section' ? '    • ${u.name}' : '  └─ ${u.name}'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                           ),
                         ),
                     ],

@@ -46,6 +46,30 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
     }
 
+    // Brute-force protection (fail-closed, keyed by client IP + institution code to prevent identifier rotation)
+    const clientIp = (req.headers.get("cf-connecting-ip") ??
+      req.headers.get("x-forwarded-for")?.split(",")[0] ??
+      "unknown").trim();
+    const rateKey = await sha256Hex(`activate:${instCode}:${clientIp}:${identifier.toLowerCase()}`);
+    const ipRateKey = await sha256Hex(`activate-ip:${instCode}:${clientIp}`);
+    const [{ data: allowed, error: rateErr }, { data: ipAllowed, error: ipRateErr }] = await Promise.all([
+      adminClient.rpc("seas_svc_check_and_record_rate_limit", {
+        p_identifier_hash: rateKey,
+        p_action_type: "portal_activate",
+        p_max_attempts: 10,
+        p_window_seconds: 900,
+      }),
+      adminClient.rpc("seas_svc_check_and_record_rate_limit", {
+        p_identifier_hash: ipRateKey,
+        p_action_type: "portal_activate",
+        p_max_attempts: 25,
+        p_window_seconds: 900,
+      }),
+    ]);
+    if (rateErr || ipRateErr || allowed !== true || ipAllowed !== true) {
+      return jsonResponse({ error: "RATE_LIMIT_EXCEEDED: Too many activation attempts. Try again later." }, 429);
+    }
+
     const { data: inst } = await adminClient
       .from("institutions")
       .select("id, is_active")
@@ -76,7 +100,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
     }
 
-    // Verify identity binding depending on token type
+    // Mandatory identity binding on EVERY token type (reject unbound tokens!)
     if (tokenRow.student_id) {
       const { data: stu } = await adminClient
         .from("students")
@@ -88,21 +112,57 @@ Deno.serve(async (req: Request) => {
       if (!stu || (stu.academic_number !== identifier && stu.seating_number !== identifier)) {
         return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
-    } else if (tokenRow.invitation_type === "invitation") {
+    } else if (tokenRow.invite_email || tokenRow.invite_phone) {
       const normalizedId = identifier.toLowerCase();
-      const emailMatch = tokenRow.invite_email && String(tokenRow.invite_email).toLowerCase() === normalizedId;
-      const phoneMatch = tokenRow.invite_phone && String(tokenRow.invite_phone).toLowerCase() === normalizedId;
-      if ((tokenRow.invite_email || tokenRow.invite_phone) && !emailMatch && !phoneMatch) {
+      const emailMatch = Boolean(tokenRow.invite_email && String(tokenRow.invite_email).toLowerCase() === normalizedId);
+      const phoneMatch = Boolean(tokenRow.invite_phone && String(tokenRow.invite_phone).toLowerCase() === normalizedId);
+      if (!emailMatch && !phoneMatch) {
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+      }
+    } else {
+      return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+    }
+
+    let resolvedUserId: string | null = tokenRow.user_id ? String(tokenRow.user_id) : null;
+
+    // Pre-validate pre-provisioned target account BEFORE consuming token (blocks cross-tenant or owner takeover!)
+    if (resolvedUserId) {
+      const { data: targetUser } = await adminClient
+        .from("users")
+        .select("id, institution_id, user_scope, is_active, deleted_at, role")
+        .eq("id", resolvedUserId)
+        .maybeSingle();
+      if (
+        !targetUser ||
+        targetUser.user_scope !== "institution" ||
+        !targetUser.is_active ||
+        targetUser.deleted_at !== null ||
+        String(targetUser.institution_id ?? "") !== String(inst.id) ||
+        targetUser.role === "institution_owner"
+      ) {
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+      }
+      const { data: ownerRole } = await adminClient
+        .from("user_roles")
+        .select("id")
+        .eq("user_id", resolvedUserId)
+        .eq("role_code", "institution_owner")
+        .eq("is_active", true)
+        .maybeSingle();
+      if (ownerRole) {
         return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
     }
 
-    // Atomically consume single-use token BEFORE mutating credentials
+    // Atomically claim the single-use token BEFORE mutating credentials/roles (eliminates race window!)
+    const nowIso = new Date().toISOString();
     const { data: consumed, error: consumeErr } = await adminClient
       .from("account_activation_tokens")
-      .update({ consumed_at: new Date().toISOString() })
+      .update({ consumed_at: nowIso })
       .eq("id", tokenRow.id)
       .is("consumed_at", null)
+      .is("revoked_at", null)
+      .gt("expires_at", nowIso)
       .select("id")
       .maybeSingle();
 
@@ -110,50 +170,36 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
     }
 
-    let resolvedUserId: string | null = tokenRow.user_id ? String(tokenRow.user_id) : null;
-
     if (resolvedUserId) {
       // Pre-provisioned account activation (Student / Guardian / Pre-created staff)
       const { error: pwErr } = await adminClient.auth.admin.updateUserById(resolvedUserId, {
         password: newPassword,
       });
       if (pwErr) {
-        return jsonResponse({ error: "PASSWORD_UPDATE_FAILED: Please contact school administration." }, 500);
+        console.error("portal-activate-account password update failed:", pwErr);
+        // Roll back token claim on transient auth failure so user can retry safely
+        await adminClient.from("account_activation_tokens").update({ consumed_at: null }).eq("id", tokenRow.id);
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
       }
       await adminClient.from("users").update({ must_change_password: false }).eq("id", resolvedUserId);
     } else {
-      // Teacher / Staff invitation acceptance: create or reuse auth account by email
+      // Teacher / Staff invitation acceptance: verify existing account via Auth email (NEVER trust spoofed public.users.email_or_username!)
       const inviteEmail = String(tokenRow.invite_email ?? identifier).trim().toLowerCase();
-      const { data: existingProfile } = await adminClient
-        .from("users")
-        .select("id")
-        .eq("email_or_username", inviteEmail)
-        .is("deleted_at", null)
-        .maybeSingle();
+      if (!inviteEmail.includes("@")) {
+        await adminClient.from("account_activation_tokens").update({ consumed_at: null }).eq("id", tokenRow.id);
+        return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+      }
 
-      if (existingProfile?.id) {
-        const { data: existingDetail } = await adminClient
-          .from("users")
-          .select("id, user_scope, is_active")
-          .eq("id", existingProfile.id)
-          .maybeSingle();
-        if (!existingDetail || existingDetail.user_scope !== "institution" || !existingDetail.is_active) {
-          return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
-        }
-        resolvedUserId = String(existingProfile.id);
-      } else {
-        const { data: createdAuth, error: createAuthErr } = await adminClient.auth.admin.createUser({
-          email: inviteEmail,
-          password: newPassword,
-          email_confirm: true,
-        });
-        if (createAuthErr || !createdAuth?.user?.id) {
-          return jsonResponse({ error: "ACCOUNT_PROVISION_FAILED: Unable to create invited account." }, 500);
-        }
+      const { data: createdAuth, error: createAuthErr } = await adminClient.auth.admin.createUser({
+        email: inviteEmail,
+        password: newPassword,
+        email_confirm: true,
+      });
+
+      if (!createAuthErr && createdAuth?.user?.id) {
         resolvedUserId = createdAuth.user.id;
-
         const displayName = fullNameInput.length >= 2 ? fullNameInput : inviteEmail.split("@")[0];
-        await adminClient.from("users").insert({
+        const { error: profileInsErr } = await adminClient.from("users").insert({
           id: resolvedUserId,
           institution_id: inst.id,
           user_scope: "institution",
@@ -163,6 +209,37 @@ Deno.serve(async (req: Request) => {
           is_active: true,
           must_change_password: false,
         });
+        if (profileInsErr) {
+          console.error("portal-activate-account profile insert failed:", profileInsErr);
+          await adminClient.auth.admin.deleteUser(resolvedUserId);
+          await adminClient.from("account_activation_tokens").update({ consumed_at: null }).eq("id", tokenRow.id);
+          return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+        }
+      } else {
+        // Account already exists in Supabase Auth: verify email match directly against Auth (prevents cross-tenant email_or_username hijack!)
+        const { data: candidates } = await adminClient
+          .from("users")
+          .select("id, user_scope, is_active, deleted_at")
+          .eq("email_or_username", inviteEmail)
+          .eq("user_scope", "institution")
+          .eq("is_active", true)
+          .is("deleted_at", null)
+          .limit(5);
+
+        let verifiedExistingId: string | null = null;
+        for (const cand of candidates ?? []) {
+          const { data: authRec } = await adminClient.auth.admin.getUserById(String(cand.id));
+          if (authRec?.user?.email && authRec.user.email.toLowerCase() === inviteEmail) {
+            verifiedExistingId = String(cand.id);
+            break;
+          }
+        }
+        if (!verifiedExistingId) {
+          console.error("portal-activate-account existing user verification failed:", createAuthErr);
+          await adminClient.from("account_activation_tokens").update({ consumed_at: null }).eq("id", tokenRow.id);
+          return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
+        }
+        resolvedUserId = verifiedExistingId;
       }
 
       // Bind active membership & canonical role in target institution (safe for partial unique index)
@@ -243,6 +320,7 @@ Deno.serve(async (req: Request) => {
       200,
     );
   } catch (err) {
-    return jsonResponse({ error: `INTERNAL_ERROR: ${String(err)}` }, 500);
+    console.error("portal-activate-account unexpected error:", err);
+    return jsonResponse({ error: UNIFORM_FAIL_MSG }, 400);
   }
 });

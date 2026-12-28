@@ -109,16 +109,17 @@ class _WhatsappSettingsScreenState extends ConsumerState<WhatsappSettingsScreen>
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: _providerMode,
                       decoration: InputDecoration(labelText: s.t('وضع المزوّد', 'Provider Mode')),
                       items: [
-                        DropdownMenuItem<String>(value: 'disabled', child: Text(s.t('غير مفعّل', 'Disabled'))),
+                        DropdownMenuItem<String>(value: 'disabled', child: Text(s.t('غير مفعّل', 'Disabled'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                         DropdownMenuItem<String>(
                             value: 'meta_cloud_api',
-                            child: Text(s.t('واتساب الأعمال الرسمي (Meta Business)', 'Official WhatsApp Business'))),
+                            child: Text(s.t('واتساب الأعمال الرسمي (Meta Business)', 'Official WhatsApp Business'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                         DropdownMenuItem<String>(
                             value: 'mock_testing',
-                            child: Text(s.t('وضع المعاينة الداخلية (بدون إرسال فعلي)', 'Internal Preview Only (No Live Sending)'))),
+                            child: Text(s.t('وضع المعاينة الداخلية (بدون إرسال فعلي)', 'Internal Preview Only (No Live Sending)'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) setState(() => _providerMode = v);

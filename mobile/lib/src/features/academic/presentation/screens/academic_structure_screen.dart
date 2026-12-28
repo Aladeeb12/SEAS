@@ -67,27 +67,27 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                   items: [
                     DropdownMenuItem<String>(
                       value: 'full_k12',
-                      child: Text(s.t('مدرسة شاملة (ابتدائي 1–6 + إعدادي 7–9 + ثانوي 10–12 + المواد)', 'Full School (Primary 1–6 + Prep 7–9 + Secondary 10–12)')),
+                      child: Text(s.t('مدرسة شاملة (ابتدائي 1–6 + إعدادي 7–9 + ثانوي 10–12 + المواد)', 'Full School (Primary 1–6 + Prep 7–9 + Secondary 10–12)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                     DropdownMenuItem<String>(
                       value: 'basic_1_9',
-                      child: Text(s.t('مدرسة أساسية (الابتدائية 1–6 + الإعدادية 7–9 + المواد)', 'Basic School (Primary 1–6 + Prep 7–9)')),
+                      child: Text(s.t('مدرسة أساسية (الابتدائية 1–6 + الإعدادية 7–9 + المواد)', 'Basic School (Primary 1–6 + Prep 7–9)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                     DropdownMenuItem<String>(
                       value: 'primary_1_6',
-                      child: Text(s.t('المرحلة الابتدائية فقط (6 صفوف 1–6 + شعبتان + المواد)', 'Primary Only (Grades 1–6)')),
+                      child: Text(s.t('المرحلة الابتدائية فقط (6 صفوف 1–6 + شعبتان + المواد)', 'Primary Only (Grades 1–6)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                     DropdownMenuItem<String>(
                       value: 'preparatory_7_9',
-                      child: Text(s.t('المرحلة الإعدادية فقط (3 صفوف 7–9 + شعبتان + المواد)', 'Preparatory Only (Grades 7–9)')),
+                      child: Text(s.t('المرحلة الإعدادية فقط (3 صفوف 7–9 + شعبتان + المواد)', 'Preparatory Only (Grades 7–9)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                     DropdownMenuItem<String>(
                       value: 'secondary_10_12',
-                      child: Text(s.t('المرحلة الثانوية فقط (3 صفوف 10–12 + المواد العلمية)', 'Secondary Only (Grades 10–12)')),
+                      child: Text(s.t('المرحلة الثانوية فقط (3 صفوف 10–12 + المواد العلمية)', 'Secondary Only (Grades 10–12)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                     DropdownMenuItem<String>(
                       value: 'institute_levels',
-                      child: Text(s.t('معهد تدريبي (المستويات 1–4 + شعب + الجرس)', 'Training Institute (Levels 1–4)')),
+                      child: Text(s.t('معهد تدريبي (المستويات 1–4 + شعب + الجرس)', 'Training Institute (Levels 1–4)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                   ],
                   onChanged: (v) {
@@ -419,11 +419,12 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: selectedYearId,
                   decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
                   items: [
                     for (final y in years)
-                      DropdownMenuItem<String>(value: y.id, child: Text(y.name)),
+                      DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDialogState(() => selectedYearId = v);
@@ -436,12 +437,13 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
+                  isExpanded: true,
                   value: order,
                   decoration: InputDecoration(labelText: s.t('الترتيب', 'Order')),
                   items: const [
-                    DropdownMenuItem<int>(value: 1, child: Text('1')),
-                    DropdownMenuItem<int>(value: 2, child: Text('2')),
-                    DropdownMenuItem<int>(value: 3, child: Text('3')),
+                    DropdownMenuItem<int>(value: 1, child: Text('1', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<int>(value: 2, child: Text('2', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<int>(value: 3, child: Text('3', maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDialogState(() => order = v);
@@ -516,12 +518,13 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: unitLevel,
                       decoration: InputDecoration(labelText: s.t('النوع الهيكلي', 'Hierarchy Type')),
                       items: [
-                        DropdownMenuItem<String>(value: 'stage', child: Text(s.t('مرحلة دراسية (ابتدائية / إعدادية / ثانوية)', 'Stage (Primary / Prep / Secondary)'))),
-                        DropdownMenuItem<String>(value: 'class', child: Text(s.t('صف دراسي (الصف الأول، السابع، الأول الثانوي...)', 'Grade / Class'))),
-                        DropdownMenuItem<String>(value: 'section', child: Text(s.t('شعبة (شعبة أ، شعبة ب...)', 'Section (A, B...)'))),
+                        DropdownMenuItem<String>(value: 'stage', child: Text(s.t('مرحلة دراسية (ابتدائية / إعدادية / ثانوية)', 'Stage (Primary / Prep / Secondary)'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'class', child: Text(s.t('صف دراسي (الصف الأول، السابع، الأول الثانوي...)', 'Grade / Class'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'section', child: Text(s.t('شعبة (شعبة أ، شعبة ب...)', 'Section (A, B...)'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) {
@@ -561,12 +564,12 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                         items: [
                           DropdownMenuItem<String?>(
                             value: null,
-                            child: Text(s.t('بدون ربط (غير محدد)', 'Unassigned')),
+                            child: Text(s.t('بدون ربط (غير محدد)', 'Unassigned'), maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                           for (final u in allowedParents)
                             DropdownMenuItem<String?>(
                               value: u.id,
-                              child: Text(u.name),
+                              child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                             ),
                         ],
                         onChanged: (v) => setDialogState(() => parentId = v),
@@ -575,12 +578,13 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                     if (years.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String?>(
+                        isExpanded: true,
                         value: years.any((y) => y.id == yearId) ? yearId : null,
                         decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
                         items: [
-                          DropdownMenuItem<String?>(value: null, child: Text(s.t('عام لكل الأعوام', 'All Years'))),
+                          DropdownMenuItem<String?>(value: null, child: Text(s.t('عام لكل الأعوام', 'All Years'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                           for (final y in years)
-                            DropdownMenuItem<String?>(value: y.id, child: Text(y.name)),
+                            DropdownMenuItem<String?>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                         ],
                         onChanged: (v) => setDialogState(() => yearId = v),
                       ),
@@ -675,7 +679,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                       items: [
                         DropdownMenuItem<String?>(
                           value: null,
-                          child: Text(s.t('مادة عامة لجميع المراحل والصفوف', 'General (All Stages & Grades)')),
+                          child: Text(s.t('مادة عامة لجميع المراحل والصفوف', 'General (All Stages & Grades)'), maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                         for (final u in stagesAndGrades)
                           DropdownMenuItem<String?>(
@@ -684,6 +688,8 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                               u.unitLevel == 'stage'
                                   ? '🏛 ${u.name} (${s.t("كامل المرحلة", "Whole Stage")})'
                                   : '  └─ ${u.name}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                             ),
                           ),
                       ],
@@ -867,12 +873,16 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.account_tree, color: tokens.primaryNavy),
+                        Icon(Icons.account_tree, color: tokens.tealAccent),
                         const SizedBox(width: 8),
-                        Text(
-                          s.t('الهيكل التعليمي المترابط (عام ← فصل ← مرحلة ← صف ← شعبة ← مواد)',
-                              'Unified School Hierarchy'),
-                          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                        Flexible(
+                          child: Text(
+                            s.t('الهيكل التعليمي المترابط (عام ← فصل ← مرحلة ← صف ← شعبة ← مواد)',
+                                'Unified School Hierarchy'),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                          ),
                         ),
                       ],
                     ),
@@ -911,6 +921,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                       SizedBox(
                         width: 240,
                         child: DropdownButtonFormField<String>(
+                          isExpanded: true,
                           value: activeYear.id,
                           isDense: true,
                           decoration: InputDecoration(
@@ -921,7 +932,7 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
                             for (final y in years)
                               DropdownMenuItem<String>(
                                 value: y.id,
-                                child: Text(y.isCurrent ? '${y.name} (${s.t("الحالي", "Current")})' : y.name),
+                                child: Text(y.isCurrent ? '${y.name} (${s.t("الحالي", "Current")})' : y.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                               ),
                           ],
                           onChanged: (v) {

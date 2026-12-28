@@ -12,8 +12,8 @@ const PdfColor _lightBg = PdfColor.fromInt(0xFFF1F5F9);
 const PdfColor _zebraBg = PdfColor.fromInt(0xFFF8FAFC);
 const PdfColor _infoBg = PdfColor.fromInt(0xFFE0F2FE);
 const PdfColor _borderGray = PdfColor.fromInt(0xFFCBD5E1);
-const PdfColor _bubbleBorder = PdfColor.fromInt(0xFF475569);
-const PdfColor _bubbleHintText = PdfColor.fromInt(0xFF94A3B8);
+const PdfColor _bubbleBorder = PdfColor.fromInt(0xFF64748B);
+const PdfColor _bubbleHintText = PdfColor.fromInt(0xFFCBD5E1);
 const PdfColor _textDark = PdfColor.fromInt(0xFF0F172A);
 const PdfColor _textMuted = PdfColor.fromInt(0xFF475569);
 
@@ -73,17 +73,27 @@ pw.Widget _buildSingleA4Sheet({
 }) {
   final children = <pw.Widget>[];
 
-  // 1. Subtle outer alignment frame (keeps 20mm quiet zone clear around 12..20mm corner fiducials)
+  // 1. Subtle horizontal framing rules keeping >= 6mm pure-white quiet zone around all 4 corner fiducials
+  //    (NEVER draw borders at 20mm touching the 12..20mm corner anchor squares!)
   children.add(
     pw.Positioned(
-      left: 20.0 * _mm,
-      top: 20.0 * _mm,
+      left: 28.0 * _mm,
+      top: 22.0 * _mm,
       child: pw.Container(
-        width: (OmrSheetLayoutSpec.pageWidthMm - 40.0) * _mm,
-        height: (OmrSheetLayoutSpec.pageHeightMm - 40.0) * _mm,
-        decoration: pw.BoxDecoration(
-          border: pw.Border.all(color: _borderGray, width: 0.5),
-        ),
+        width: (OmrSheetLayoutSpec.pageWidthMm - 56.0) * _mm,
+        height: 0.4 * _mm,
+        color: _borderGray,
+      ),
+    ),
+  );
+  children.add(
+    pw.Positioned(
+      left: 28.0 * _mm,
+      top: 273.0 * _mm,
+      child: pw.Container(
+        width: (OmrSheetLayoutSpec.pageWidthMm - 56.0) * _mm,
+        height: 0.4 * _mm,
+        color: _borderGray,
       ),
     ),
   );
@@ -153,13 +163,13 @@ pw.Widget _buildSingleA4Sheet({
     boldFont: boldFont,
   );
 
-  // 6. Footer Specification Tag (clear of bottom fiducials)
+  // 6. Footer Specification Tag (strictly clear of 12..20mm & 190..198mm bottom fiducial quiet zones!)
   children.add(
     pw.Positioned(
-      left: 24.0 * _mm,
-      top: 280.0 * _mm,
+      left: 40.0 * _mm,
+      top: 274.5 * _mm,
       child: pw.SizedBox(
-        width: 162.0 * _mm,
+        width: 130.0 * _mm,
         child: pw.Center(
           child: pw.Text(
             'SEAS Standardized A4 Sheet ${OmrSheetLayoutSpec.specVersion} (${data.identityMode == SheetIdentityMode.qrCode ? 'QR-H' : 'ID-GRID'})',
@@ -594,18 +604,24 @@ void _addAnswerBubbleGrid({
       ),
     );
 
-    const colHeaders = ['1', '2', '3', '4'];
+    final allTf = colQuestions.every((q) => q.type == OmrQuestionType.trueFalse);
+    final hasTf = colQuestions.any((q) => q.type == OmrQuestionType.trueFalse);
+    final colHeaders = allTf
+        ? const ['ص', 'خ', '', '']
+        : (hasTf ? const ['1/ص', '2/خ', '3', '4'] : const ['1', '2', '3', '4']);
     for (var b = 0; b < col.bubbleXsMm.length; b++) {
+      if (colHeaders[b].isEmpty) continue;
       children.add(
         pw.Positioned(
-          left: (col.bubbleXsMm[b] - 4.0) * _mm,
+          left: (col.bubbleXsMm[b] - 4.5) * _mm,
           top: (gridTop + 1.5) * _mm,
           child: pw.SizedBox(
-            width: 8.0 * _mm,
+            width: 9.0 * _mm,
             child: pw.Center(
               child: pw.Text(
                 colHeaders[b],
-                style: pw.TextStyle(font: boldFont, fontSize: 8.5, color: PdfColors.white),
+                textDirection: pw.TextDirection.rtl,
+                style: pw.TextStyle(font: boldFont, fontSize: hasTf && !allTf ? 7.4 : 8.5, color: PdfColors.white),
               ),
             ),
           ),
@@ -676,7 +692,7 @@ void _addAnswerBubbleGrid({
               decoration: pw.BoxDecoration(
                 shape: pw.BoxShape.circle,
                 color: PdfColors.white,
-                border: pw.Border.all(color: _bubbleBorder, width: 0.8),
+                border: pw.Border.all(color: _bubbleBorder, width: 0.6),
               ),
               child: pw.Text(
                 labels[optIdx],

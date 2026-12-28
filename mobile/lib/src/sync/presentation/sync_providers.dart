@@ -126,6 +126,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     final updated = await ref.read(supabaseAuthServiceProvider).switchActiveInstitution(
           currentSession: current,
           targetInstitutionId: targetInstitutionId,
+          studentRepo: ref.read(studentRepositoryProvider),
         );
     _setSession(updated);
     return updated;
@@ -194,6 +195,11 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     _setSession(offline);
   }
 
+  /// Propagates a refreshed cloud session into both [authSessionProvider] & [ActiveSessionHolder].
+  void updateSessionInMemory(AuthSession updated) {
+    _setSession(updated);
+  }
+
   Future<void> signOutCompletely() async {
     final current = state.valueOrNull;
     await ref.read(supabaseAuthServiceProvider).clearSession(accessToken: current?.accessToken);
@@ -244,6 +250,10 @@ class SyncStatusNotifier extends StateNotifier<AsyncValue<SyncRunReport?>> {
     }
 
     final refreshed = await _ref.read(supabaseAuthServiceProvider).refreshIfNeeded(session);
+    if (refreshed.accessToken != session.accessToken ||
+        refreshed.expiresAtUtc != session.expiresAtUtc) {
+      _ref.read(authSessionProvider.notifier).updateSessionInMemory(refreshed);
+    }
     final report = await _ref.read(syncCoordinatorProvider).syncAll(refreshed);
     state = AsyncData(report);
     return report;

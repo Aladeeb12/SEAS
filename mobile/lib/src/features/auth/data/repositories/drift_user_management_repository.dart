@@ -73,6 +73,9 @@ class DriftUserManagementRepository implements UserManagementRepository {
     String? actorUserId,
     String actorRole = 'institution_admin',
   }) async {
+    if (role.isPlatformRole) {
+      throw StateError('FORBIDDEN_ROLE: لا يمكن منح أدوار إدارة المنصة من داخل لوحة المؤسسة.');
+    }
     final now = DateTime.now().toUtc();
     final cleanLogin = emailOrUsername.trim().toLowerCase();
     final effectivePerms = role.isStudentOrGuardian
@@ -85,6 +88,9 @@ class DriftUserManagementRepository implements UserManagementRepository {
       AppUserRow? existing;
       if (id != null) {
         existing = await (_db.select(_db.appUsers)..where((t) => t.id.equals(id))).getSingleOrNull();
+        if (existing != null && existing.institutionId != institutionId) {
+          throw StateError('CROSS_TENANT_USER_FORBIDDEN: لا يمكن تعديل مستخدم يتبع مؤسسة أخرى.');
+        }
       }
       existing ??= await (_db.select(_db.appUsers)
             ..where(
@@ -241,12 +247,28 @@ class DriftUserManagementRepository implements UserManagementRepository {
     });
   }
 
+  static final Map<String, ({int failures, DateTime? lockedUntilUtc})> _localLockouts =
+      <String, ({int failures, DateTime? lockedUntilUtc})>{};
+  static const int _maxLocalFailures = 5;
+  static const Duration _localLockoutDuration = Duration(minutes: 5);
+
+  /// Clears in-memory lockout state (used in isolated unit tests).
+  static void resetLocalLockoutsForTest() => _localLockouts.clear();
+
   @override
   Future<UserAccountEntity?> authenticateLocal({
     required String emailOrUsername,
     required String pinOrPassword,
   }) async {
     final cleanLogin = emailOrUsername.trim().toLowerCase();
+    final now = DateTime.now().toUtc();
+    final lockState = _localLockouts[cleanLogin];
+    if (lockState != null && lockState.lockedUntilUtc != null && lockState.lockedUntilUtc!.isAfter(now)) {
+      throw StateError(
+        'ACCOUNT_TEMPORARILY_LOCKED: تم إيقاف المحاولات مؤقتاً لمدة 5 دقائق بسبب تكرار كلمة المرور الخاطئة.',
+      );
+    }
+
     // Use `.get()` ordered by most recently updated instead of `.getSingleOrNull()`
     // so having the same email in multiple local institutions never throws `Too many elements`!
     final rows = await (_db.select(_db.appUsers)
@@ -261,9 +283,15 @@ class DriftUserManagementRepository implements UserManagementRepository {
     for (final row in rows) {
       final stored = row.localPinHash;
       if (stored != null && stored.isNotEmpty && verifyPin(pinOrPassword, stored)) {
+        _localLockouts.remove(cleanLogin);
         return _mapRow(row);
       }
     }
+    final nextFailures = (lockState?.failures ?? 0) + 1;
+    _localLockouts[cleanLogin] = (
+      failures: nextFailures,
+      lockedUntilUtc: nextFailures >= _maxLocalFailures ? now.add(_localLockoutDuration) : null,
+    );
     return null;
   }
 

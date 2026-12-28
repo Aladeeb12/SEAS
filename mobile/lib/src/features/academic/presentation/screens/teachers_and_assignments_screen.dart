@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:printing/printing.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
@@ -135,10 +134,10 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                       ),
                       items: [
                         for (final subName in uniqueSubjectNames)
-                          DropdownMenuItem<String>(value: subName, child: Text(subName)),
+                          DropdownMenuItem<String>(value: subName, child: Text(subName, maxLines: 1, overflow: TextOverflow.ellipsis)),
                         DropdownMenuItem<String>(
                           value: otherValue,
-                          child: Text(s.t('تخصص آخر (كتابة يدوية)...', 'Other (Custom)...')),
+                          child: Text(s.t('تخصص آخر (كتابة يدوية)...', 'Other (Custom)...'), maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                       ],
                       onChanged: (v) {
@@ -246,12 +245,13 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   if (existing != null) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: status,
                       decoration: InputDecoration(labelText: s.t('الحالة الوظيفية', 'Employment Status')),
                       items: [
-                        DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'))),
-                        DropdownMenuItem<String>(value: 'on_leave', child: Text(s.t('في إجازة', 'On Leave'))),
-                        DropdownMenuItem<String>(value: 'inactive', child: Text(s.t('غير نشط', 'Inactive'))),
+                        DropdownMenuItem<String>(value: 'active', child: Text(s.t('نشط', 'Active'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'on_leave', child: Text(s.t('في إجازة', 'On Leave'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'inactive', child: Text(s.t('غير نشط', 'Inactive'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) setDlg(() => status = v);
@@ -352,7 +352,20 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     final s = SeasStrings.of(context);
     try {
       final bytes = OfflineXlsxGradebookExporter.exportTeachersTemplateXlsx();
-      await Printing.sharePdf(bytes: bytes, filename: 'SEAS_OMR_Teachers_Template.xlsx');
+      final savePath = await FilePicker.platform.saveFile(
+        dialogTitle: s.t('حفظ قالب Excel للمعلمين (.xlsx)', 'Save Teachers Excel Template (.xlsx)'),
+        fileName: 'SEAS_OMR_Teachers_Template.xlsx',
+        bytes: bytes,
+      );
+      if (savePath != null && !Platform.isAndroid && !Platform.isIOS) {
+        final normalized = savePath.toLowerCase().endsWith('.xlsx') ? savePath : '$savePath.xlsx';
+        await File(normalized).writeAsBytes(bytes);
+      }
+      if (mounted && savePath != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.t('تم حفظ قالب Excel للمعلمين بنجاح ✓', 'Teachers Excel template saved ✓'))),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -531,6 +544,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: selectedProfile.id,
                   decoration: InputDecoration(labelText: s.t('المعلم (من ملفات المعلمين النشطين فقط)', 'Active Teacher Profile')),
                   items: [
@@ -539,6 +553,8 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                         value: t.id,
                         child: Text(
                           '${t.fullName}${t.specialization != null ? " — ${t.specialization}" : ""}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                   ],
@@ -552,13 +568,14 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: subjectId,
                   decoration: InputDecoration(labelText: s.t('المادة الدراسية', 'Subject')),
                   items: [
                     for (final subj in subjects)
                       DropdownMenuItem<String>(
                         value: subj.id,
-                        child: Text('${subj.name} (${subj.code})'),
+                        child: Text('${subj.name} (${subj.code})', maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                   ],
                   onChanged: (v) {
@@ -567,13 +584,14 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: unitId,
                   decoration: InputDecoration(labelText: s.t('المستوى / الصف / الشعبة', 'Level / Class / Section')),
                   items: [
                     for (final c in classes)
                       DropdownMenuItem<String>(
                         value: c.id,
-                        child: Text('${c.name} (${c.levelLabelAr})'),
+                        child: Text('${c.name} (${c.levelLabelAr})', maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                   ],
                   onChanged: (v) {
@@ -582,11 +600,12 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: yearId,
                   decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
                   items: [
                     for (final y in years)
-                      DropdownMenuItem<String>(value: y.id, child: Text(y.name)),
+                      DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDialogState(() => yearId = v);
@@ -860,9 +879,9 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                       isExpanded: true,
                                                       decoration: InputDecoration(labelText: s.t('تصفية حسب المعلم', 'Filter Teacher')),
                                                       items: [
-                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المعلمين', 'All Teachers'))),
+                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المعلمين', 'All Teachers'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                         for (final p in profiles)
-                                                          DropdownMenuItem<String>(value: p.id, child: Text(p.fullName)),
+                                                          DropdownMenuItem<String>(value: p.id, child: Text(p.fullName, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                       ],
                                                       onChanged: (v) {
                                                         if (v != null) setState(() => _assignTeacherFilter = v);
@@ -880,9 +899,9 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                       isExpanded: true,
                                                       decoration: InputDecoration(labelText: s.t('تصفية حسب المادة', 'Filter Subject')),
                                                       items: [
-                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المواد', 'All Subjects'))),
+                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المواد', 'All Subjects'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                         for (final sb in subjects)
-                                                          DropdownMenuItem<String>(value: sb.id, child: Text(sb.name)),
+                                                          DropdownMenuItem<String>(value: sb.id, child: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
                                                       ],
                                                       onChanged: (v) {
                                                         if (v != null) setState(() => _assignSubjectFilter = v);

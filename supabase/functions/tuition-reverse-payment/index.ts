@@ -39,8 +39,8 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { data, error } = await adminClient.schema("private").rpc(
-      "reverse_tuition_payment_atomic",
+    const { data, error } = await adminClient.rpc(
+      "seas_svc_reverse_tuition_payment",
       {
         p_institution_id: tenant.institutionId,
         p_payment_id: paymentId,

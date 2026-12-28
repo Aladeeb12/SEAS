@@ -97,6 +97,7 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: hwType,
                     decoration: InputDecoration(labelText: s.t('نوع الواجب *', 'Homework Type *')),
                     items: [
@@ -105,7 +106,9 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                           value: t,
                           child: Text(s.isArabic
                               ? HomeworkAssignmentEntity.typeLabelAr(t)
-                              : HomeworkAssignmentEntity.typeLabelEn(t)),
+                              : HomeworkAssignmentEntity.typeLabelEn(t),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,),
                         ),
                     ],
                     onChanged: (v) {
@@ -114,9 +117,10 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: unitId,
                     decoration: InputDecoration(labelText: s.t('الفصل المستهدف *', 'Target Class *')),
-                    items: [for (final u in filteredUnits) DropdownMenuItem<String>(value: u.id, child: Text(u.name))],
+                    items: [for (final u in filteredUnits) DropdownMenuItem<String>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v != null) {
                         setDlg(() {
@@ -131,9 +135,10 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: availableSubjects.any((sb) => sb.id == subjectId) ? subjectId : availableSubjects.first.id,
                     decoration: InputDecoration(labelText: s.t('المادة *', 'Subject *')),
-                    items: [for (final sb in availableSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name))],
+                    items: [for (final sb in availableSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v != null) setDlg(() => subjectId = v);
                     },
@@ -245,12 +250,13 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: gradingStatus,
                   decoration: InputDecoration(labelText: s.t('حالة التقييم والاعتماد', 'Grading Status')),
                   items: [
-                    DropdownMenuItem<String>(value: 'graded', child: Text(s.t('تم التقييم (بانتظار الاعتماد)', 'Graded (Draft)'))),
-                    DropdownMenuItem<String>(value: 'approved', child: Text(s.t('معتمد للعرض للطالب وولي الأمر', 'Approved for Release'))),
-                    DropdownMenuItem<String>(value: 'needs_revision', child: Text(s.t('يحتاج مراجعة / إعادة حل', 'Needs Revision'))),
+                    DropdownMenuItem<String>(value: 'graded', child: Text(s.t('تم التقييم (بانتظار الاعتماد)', 'Graded (Draft)'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<String>(value: 'approved', child: Text(s.t('معتمد للعرض للطالب وولي الأمر', 'Approved for Release'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem<String>(value: 'needs_revision', child: Text(s.t('يحتاج مراجعة / إعادة حل', 'Needs Revision'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) {
                     if (v != null) setDlg(() => gradingStatus = v);

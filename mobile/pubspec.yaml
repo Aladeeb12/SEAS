@@ -35,8 +35,9 @@ dependencies:
   path: ^1.9.0
   connectivity_plus: ^6.1.1
 
-  # Mobile Camera Capture & HTTP Transport
+  # Mobile Camera Capture, Offline QR Decoding (Windows & Android) & HTTP Transport
   mobile_scanner: ^6.0.2
+  zxing2: ^0.2.3
   http: ^1.2.2
 
   # Non-sensitive UI Preferences ONLY (Locale ar/en, ThemeMode light/dark — NEVER tokens/passwords)

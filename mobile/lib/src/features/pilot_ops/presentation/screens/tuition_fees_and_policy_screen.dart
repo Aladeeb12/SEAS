@@ -108,18 +108,20 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: yearId,
                     decoration: InputDecoration(labelText: s.t('السنة الدراسية', 'Academic Year')),
-                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name))],
+                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v != null) setDlg(() => yearId = v);
                     },
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: catId,
                     decoration: InputDecoration(labelText: s.t('نوع الرسوم *', 'Fee Category *')),
-                    items: [for (final c in categories) DropdownMenuItem<String>(value: c.id, child: Text('${c.name} (${c.defaultAmount.toStringAsFixed(0)} ${c.currencyCode})'))],
+                    items: [for (final c in categories) DropdownMenuItem<String>(value: c.id, child: Text('${c.name} (${c.defaultAmount.toStringAsFixed(0)} ${c.currencyCode})', maxLines: 1, overflow: TextOverflow.ellipsis))],
                     onChanged: (v) {
                       if (v == null) return;
                       final chosen = categories.firstWhere((c) => c.id == v);
@@ -132,11 +134,12 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: scope,
                     decoration: InputDecoration(labelText: s.t('النطاق المستهدف', 'Target Scope')),
                     items: [
-                      DropdownMenuItem<String>(value: 'institution', child: Text(s.t('جميع طلاب المؤسسة', 'All Institution Students'))),
-                      DropdownMenuItem<String>(value: 'academic_unit', child: Text(s.t('صف / شعبة محددة', 'Specific Class / Section'))),
+                      DropdownMenuItem<String>(value: 'institution', child: Text(s.t('جميع طلاب المؤسسة', 'All Institution Students'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'academic_unit', child: Text(s.t('صف / شعبة محددة', 'Specific Class / Section'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => scope = v);
@@ -145,9 +148,10 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                   if (scope == 'academic_unit' && units.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: targetUnitId,
                       decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
-                      items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text(u.name))],
+                      items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
                       onChanged: (v) => setDlg(() => targetUnitId = v),
                     ),
                   ],
@@ -331,11 +335,12 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: studentId,
                     decoration: InputDecoration(labelText: s.t('الطالب *', 'Student *')),
                     items: [
                       for (final st in students)
-                        DropdownMenuItem<String>(value: st.id, child: Text('${st.fullName} (${st.academicNumber})')),
+                        DropdownMenuItem<String>(value: st.id, child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => studentId = v);
@@ -355,12 +360,13 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                       SizedBox(
                         width: 110,
                         child: DropdownButtonFormField<String>(
+                          isExpanded: true,
                           value: currency,
                           decoration: InputDecoration(labelText: s.t('العملة', 'Currency')),
                           items: const [
-                            DropdownMenuItem<String>(value: 'YER', child: Text('YER')),
-                            DropdownMenuItem<String>(value: 'SAR', child: Text('SAR')),
-                            DropdownMenuItem<String>(value: 'USD', child: Text('USD')),
+                            DropdownMenuItem<String>(value: 'YER', child: Text('YER', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem<String>(value: 'SAR', child: Text('SAR', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem<String>(value: 'USD', child: Text('USD', maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                           onChanged: (v) {
                             if (v != null) setDlg(() => currency = v);
@@ -740,9 +746,9 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                     isExpanded: true,
                     decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
                     items: [
-                      DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('جميع الصفوف', 'All Classes'))),
+                      DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('جميع الصفوف', 'All Classes'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       for (final c in classOptions.where((x) => x != 'ALL'))
-                        DropdownMenuItem<String>(value: c, child: Text(c)),
+                        DropdownMenuItem<String>(value: c, child: Text(c, maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setState(() => _feeClassFilter = v);
@@ -1007,13 +1013,14 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: _policyMode,
                       decoration: InputDecoration(labelText: s.t('نمط السياسة', 'Policy Mode')),
                       items: [
-                        DropdownMenuItem<String>(value: 'unrestricted', child: Text(s.t('غير مقيد (افتراضي)', 'Unrestricted (Default)'))),
-                        DropdownMenuItem<String>(value: 'warning_banner', child: Text(s.t('عرض النتيجة مع تنبيه مالي لطيف', 'Show Result + Financial Reminder Banner'))),
-                        DropdownMenuItem<String>(value: 'custom_threshold', child: Text(s.t('حجب عند تجاوز حد متأخرات محدد', 'Hold Above Arrears Threshold'))),
-                        DropdownMenuItem<String>(value: 'hold_specific_exams', child: Text(s.t('حجب اختبارات محددة فقط', 'Hold Specific Exams Only'))),
+                        DropdownMenuItem<String>(value: 'unrestricted', child: Text(s.t('غير مقيد (افتراضي)', 'Unrestricted (Default)'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'warning_banner', child: Text(s.t('عرض النتيجة مع تنبيه مالي لطيف', 'Show Result + Financial Reminder Banner'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'custom_threshold', child: Text(s.t('حجب عند تجاوز حد متأخرات محدد', 'Hold Above Arrears Threshold'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem<String>(value: 'hold_specific_exams', child: Text(s.t('حجب اختبارات محددة فقط', 'Hold Specific Exams Only'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) setState(() => _policyMode = v);

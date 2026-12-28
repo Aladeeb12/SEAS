@@ -79,6 +79,7 @@ class SubmissionEntity {
         'double_mark_count': doubleMarkCount,
         'requires_review': requiresReview,
         'is_manual_override': isManualOverride,
+        'approval_status': approvalStatus,
         'sheet_image_path': remoteSheetImagePath,
         'device_platform': devicePlatform,
         'scanned_at': scannedAtUtc.toUtc().toIso8601String(),

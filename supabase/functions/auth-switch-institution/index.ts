@@ -24,7 +24,9 @@ Deno.serve(async (req: Request) => {
 
   try {
     const adminClient = getAdminClient();
-    const { ctx, errorResponse } = await authenticateRequest(req, adminClient);
+    const { ctx, errorResponse } = await authenticateRequest(req, adminClient, {
+      allowUnregisteredSession: true,
+    });
     if (errorResponse || !ctx) return errorResponse!;
 
     if (ctx.userScope !== "institution") {
@@ -90,6 +92,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const nowIso = new Date().toISOString();
+    const expiresAtIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     const sessionKeyHash = await sha256Hex(sessionKey);
 
     // Ownership & revocation check (never overwrite another user's session or resurrect revoked sessions!)
@@ -114,6 +117,7 @@ Deno.serve(async (req: Request) => {
           device_label: deviceLabel,
           platform,
           last_seen_at: nowIso,
+          expires_at: expiresAtIso,
         })
         .eq("id", existingSession.id)
         .eq("user_id", ctx.userId)
@@ -132,6 +136,7 @@ Deno.serve(async (req: Request) => {
           device_label: deviceLabel,
           platform,
           last_seen_at: nowIso,
+          expires_at: expiresAtIso,
         });
 
       if (insErr) {

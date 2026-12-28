@@ -15,6 +15,7 @@ class NotesAndNotificationsScreen extends ConsumerStatefulWidget {
   final String currentUserId;
   final bool canManageNotes;
   final bool canViewSensitiveNotes;
+  final bool canViewFinancialSummary;
 
   const NotesAndNotificationsScreen({
     super.key,
@@ -22,6 +23,7 @@ class NotesAndNotificationsScreen extends ConsumerStatefulWidget {
     required this.currentUserId,
     required this.canManageNotes,
     required this.canViewSensitiveNotes,
+    this.canViewFinancialSummary = false,
   });
 
   @override
@@ -80,11 +82,12 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: studentId,
                     decoration: InputDecoration(labelText: s.t('الطالب *', 'Student *')),
                     items: [
                       for (final st in students)
-                        DropdownMenuItem<String>(value: st.id, child: Text('${st.fullName} (${st.academicNumber})')),
+                        DropdownMenuItem<String>(value: st.id, child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => studentId = v);
@@ -92,12 +95,13 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: noteType,
                     decoration: InputDecoration(labelText: s.t('تصنيف الملاحظة', 'Note Type')),
                     items: [
-                      DropdownMenuItem<String>(value: 'educational', child: Text(s.t('تربوية / تعليمية', 'Educational'))),
-                      DropdownMenuItem<String>(value: 'behavioral', child: Text(s.t('سلوكية', 'Behavioral'))),
-                      DropdownMenuItem<String>(value: 'general', child: Text(s.t('عامة', 'General'))),
+                      DropdownMenuItem<String>(value: 'educational', child: Text(s.t('تربوية / تعليمية', 'Educational'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'behavioral', child: Text(s.t('سلوكية', 'Behavioral'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'general', child: Text(s.t('عامة', 'General'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => noteType = v);
@@ -105,13 +109,14 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     value: privacy,
                     decoration: InputDecoration(labelText: s.t('مستوى الخصوصية', 'Privacy Level')),
                     items: [
-                      DropdownMenuItem<String>(value: 'staff_only', child: Text(s.t('للكادر التعليمي فقط', 'Staff Only'))),
-                      DropdownMenuItem<String>(value: 'admin_only', child: Text(s.t('سرية — للإدارة فقط', 'Admin Only (Sensitive)'))),
-                      DropdownMenuItem<String>(value: 'guardian_visible', child: Text(s.t('مرئية لولي الأمر فقط', 'Guardian Visible'))),
-                      DropdownMenuItem<String>(value: 'student_and_guardian', child: Text(s.t('مرئية للطالب وولي الأمر', 'Student & Guardian'))),
+                      DropdownMenuItem<String>(value: 'staff_only', child: Text(s.t('للكادر التعليمي فقط', 'Staff Only'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'admin_only', child: Text(s.t('سرية — للإدارة فقط', 'Admin Only (Sensitive)'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'guardian_visible', child: Text(s.t('مرئية لولي الأمر فقط', 'Guardian Visible'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem<String>(value: 'student_and_guardian', child: Text(s.t('مرئية للطالب وولي الأمر', 'Student & Guardian'), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => privacy = v);
@@ -278,6 +283,7 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         DropdownButtonFormField<String?>(
+                          isExpanded: true,
                           value: students.any((st) => st.id == _selectedReportStudentId)
                               ? _selectedReportStudentId
                               : null,
@@ -286,7 +292,7 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                             for (final st in students)
                               DropdownMenuItem<String?>(
                                 value: st.id,
-                                child: Text('${st.fullName} (${st.academicNumber})'),
+                                child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis),
                               ),
                           ],
                           onChanged: (v) {
@@ -322,10 +328,17 @@ class _NotesAndNotificationsScreenState extends ConsumerState<NotesAndNotificati
                                     'Homework: ${_reportSummary!.homeworkSubmitted}/${_reportSummary!.homeworkAssigned} submitted • Approved Avg: ${_reportSummary!.homeworkAveragePercent?.toString() ?? "N/A"}%',
                                   )),
                                   const SizedBox(height: 6),
-                                  Text(s.t(
-                                    'الملاحظات المرئية: ${_reportSummary!.visibleNotesCount} • الرصيد المالي المتبقي: ${_reportSummary!.feeBalanceDue.toStringAsFixed(0)}',
-                                    'Visible Notes: ${_reportSummary!.visibleNotesCount} • Fee Balance Due: ${_reportSummary!.feeBalanceDue.toStringAsFixed(0)}',
-                                  )),
+                                  Text(
+                                    widget.canViewFinancialSummary
+                                        ? s.t(
+                                            'الملاحظات المرئية: ${_reportSummary!.visibleNotesCount} • الرصيد المالي المتبقي: ${_reportSummary!.feeBalanceDue.toStringAsFixed(0)}',
+                                            'Visible Notes: ${_reportSummary!.visibleNotesCount} • Fee Balance Due: ${_reportSummary!.feeBalanceDue.toStringAsFixed(0)}',
+                                          )
+                                        : s.t(
+                                            'الملاحظات المرئية: ${_reportSummary!.visibleNotesCount}',
+                                            'Visible Notes: ${_reportSummary!.visibleNotesCount}',
+                                          ),
+                                  ),
                                 ],
                               ),
                             ),

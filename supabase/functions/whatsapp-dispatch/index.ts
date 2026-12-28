@@ -73,6 +73,25 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "RECIPIENT_NOT_OPTED_IN: Guardian opt-in consent is required." }, 403);
     }
 
+    // Enforce institutional daily_rate_limit before dispatch
+    const dailyLimit = Number(cfg.daily_rate_limit ?? 200);
+    if (dailyLimit > 0) {
+      const startOfUtcDay = new Date();
+      startOfUtcDay.setUTCHours(0, 0, 0, 0);
+      const { count: sentToday } = await adminClient
+        .from("whatsapp_message_logs")
+        .select("id", { count: "exact", head: true })
+        .eq("institution_id", institutionId)
+        .gte("created_at", startOfUtcDay.toISOString());
+
+      if ((sentToday ?? 0) >= dailyLimit) {
+        return jsonResponse(
+          { error: `DAILY_RATE_LIMIT_EXCEEDED: Limit of ${dailyLimit} messages/day reached.` },
+          429,
+        );
+      }
+    }
+
     // Explicit Mock Mode (Local Testing ONLY — clearly labeled `mock_logged`!)
     if (cfg.provider_mode === "mock_testing") {
       const mockId = `mock_wa_${crypto.randomUUID().slice(0, 8)}`;
@@ -93,19 +112,24 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Official Meta WhatsApp Business Cloud API v21.0
-    const { data: creds } = await adminClient
-      .schema("private")
-      .from("whatsapp_credentials")
-      .select("access_token_encrypted")
-      .eq("institution_id", institutionId)
-      .maybeSingle();
+    // Official Meta WhatsApp Business Cloud API v21.0 (fetched via service_role-only RPC)
+    const { data: credsRaw } = await adminClient.rpc("seas_svc_get_whatsapp_credentials", {
+      p_institution_id: institutionId,
+    });
+    const creds = (credsRaw && typeof credsRaw === "object")
+      ? (credsRaw as Record<string, unknown>)
+      : {};
+    const accessToken = String(creds.access_token_encrypted ?? "").trim();
 
-    if (!creds?.access_token_encrypted || !cfg.phone_number_id) {
+    const phoneNumberId = String(cfg.phone_number_id ?? "").trim();
+    if (!accessToken || !phoneNumberId) {
       return jsonResponse({ error: "WHATSAPP_CREDENTIALS_MISSING: Meta API credentials not configured." }, 400);
     }
+    if (!/^\d{5,30}$/.test(phoneNumberId)) {
+      return jsonResponse({ error: "INVALID_WHATSAPP_CONFIG: phone_number_id must be numeric." }, 400);
+    }
 
-    const metaEndpoint = `https://graph.facebook.com/v21.0/${cfg.phone_number_id}/messages`;
+    const metaEndpoint = `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`;
     const metaPayload = {
       messaging_product: "whatsapp",
       to: recipientPhone.replace(/^\+/, ""),
@@ -122,7 +146,7 @@ Deno.serve(async (req: Request) => {
     const metaRes = await fetch(metaEndpoint, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${creds.access_token_encrypted}`,
+        "Authorization": `Bearer ${accessToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(metaPayload),

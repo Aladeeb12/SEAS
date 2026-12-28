@@ -38,7 +38,7 @@ Deno.serve(async (req: Request) => {
     // Confirm session belongs to caller's institution
     const { data: sess } = await adminClient
       .from("attendance_sessions")
-      .select("id, institution_id")
+      .select("id, institution_id, academic_unit_id")
       .eq("id", sessionId)
       .eq("institution_id", institutionId)
       .maybeSingle();
@@ -47,8 +47,32 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "NOT_FOUND: Attendance session not found in this institution." }, 404);
     }
 
-    const { data: rpcResult, error: rpcErr } = await adminClient.schema("private").rpc(
-      "approve_attendance_session",
+    // Scope teacher attendance approval strictly to their assigned classes (admins/managers bypass)
+    const isSchoolWideApprover =
+      ctx.effectivePermissions.has("institution.settings.manage") ||
+      ctx.effectivePermissions.has("academic.structure.manage") ||
+      ctx.effectivePermissions.has("students.manage");
+    if (!isSchoolWideApprover) {
+      const { data: ta } = await adminClient
+        .from("teacher_assignments")
+        .select("id")
+        .eq("institution_id", institutionId)
+        .eq("teacher_id", ctx.userId)
+        .eq("academic_unit_id", sess.academic_unit_id)
+        .eq("is_active", true)
+        .is("deleted_at", null)
+        .limit(1)
+        .maybeSingle();
+      if (!ta) {
+        return jsonResponse(
+          { error: "FORBIDDEN: Teachers may only approve attendance for their assigned classes." },
+          403,
+        );
+      }
+    }
+
+    const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
+      "seas_svc_approve_attendance_session",
       { p_session_id: sessionId, p_actor_id: ctx.userId },
     );
 
