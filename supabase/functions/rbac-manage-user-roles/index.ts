@@ -92,7 +92,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (Array.isArray(body.roles)) {
-      const desiredRoles = [...new Set(body.roles.map((r: unknown) => String(r).trim().toLowerCase()))];
+      const desiredRoles: string[] = [
+        ...new Set<string>((body.roles as unknown[]).map((r: unknown) => String(r).trim().toLowerCase())),
+      ];
       for (const r of desiredRoles) {
         if (!rankByCode.has(r)) {
           return jsonResponse({ error: `FORBIDDEN_ROLE: '${r}' is not a valid institutional role.` }, 403);
