@@ -134,13 +134,11 @@ class TenantBackupService {
       'tables': tablesPayload,
     });
 
-    final encrypted = await Isolate.run(
-      () => _encryptArchiveSync(
-        plainJson: envelopeJson,
-        passphrase: passphrase.trim(),
-        schemaVersion: _db.schemaVersion,
-        iterations: _kdfIterations,
-      ),
+    final encrypted = await _encryptInIsolate(
+      plainJson: envelopeJson,
+      passphrase: passphrase.trim(),
+      schemaVersion: _db.schemaVersion,
+      iterations: _kdfIterations,
     );
 
     if (writeAuditLog) {
@@ -394,12 +392,10 @@ class TenantBackupService {
       );
     }
 
-    final plainJson = await Isolate.run(
-      () => _decryptArchiveSync(
-        archiveBytes: archiveBytes,
-        passphrase: passphrase.trim(),
-        maxUncompressedBytes: _maxUncompressedBytes,
-      ),
+    final plainJson = await _decryptInIsolate(
+      archiveBytes: archiveBytes,
+      passphrase: passphrase.trim(),
+      maxUncompressedBytes: _maxUncompressedBytes,
     );
 
     final dynamic decodedRaw;
@@ -481,6 +477,36 @@ class TenantBackupService {
       }
     }
     return out;
+  }
+
+  static Future<({Uint8List archiveBytes, String payloadSha256Hex})> _encryptInIsolate({
+    required String plainJson,
+    required String passphrase,
+    required int schemaVersion,
+    required int iterations,
+  }) {
+    return Isolate.run(
+      () => _encryptArchiveSync(
+        plainJson: plainJson,
+        passphrase: passphrase,
+        schemaVersion: schemaVersion,
+        iterations: iterations,
+      ),
+    );
+  }
+
+  static Future<String> _decryptInIsolate({
+    required Uint8List archiveBytes,
+    required String passphrase,
+    required int maxUncompressedBytes,
+  }) {
+    return Isolate.run(
+      () => _decryptArchiveSync(
+        archiveBytes: archiveBytes,
+        passphrase: passphrase,
+        maxUncompressedBytes: maxUncompressedBytes,
+      ),
+    );
   }
 
   static Object? _deserializeValue(Object? v) {
