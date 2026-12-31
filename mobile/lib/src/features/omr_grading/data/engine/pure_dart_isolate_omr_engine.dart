@@ -218,8 +218,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     }
   }
 
-  if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid ||
-      (!qrSignatureInvalid && (resolvedStudentCode == null || resolvedVersionCode == null))) {
+  if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid) {
     studentIdRead = _readStudentIdAndVersionGrid(
       gray: gray,
       integral: integral,
@@ -232,6 +231,27 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     );
     resolvedStudentCode ??= studentIdRead.rawAcademicNumber;
     resolvedVersionCode ??= studentIdRead.detectedVersionCode;
+  } else if (!qrSignatureInvalid && (resolvedStudentCode == null || resolvedVersionCode == null)) {
+    // Auto-detect fallback: if the exam defaulted to QR mode but a Generic ID-Grid sheet was scanned,
+    // adopt the ID-grid read ONLY when actual ID/version bubbles are shaded in the grid ROI.
+    final candidateGrid = _readStudentIdAndVersionGrid(
+      gray: gray,
+      integral: integral,
+      w: w,
+      h: h,
+      gridSpec: spec.studentIdGrid,
+      homography: homography,
+      winHalf: localWinHalf,
+      cfg: cfg,
+    );
+    final hasShadedGridMarks =
+        candidateGrid.rawAcademicNumber.replaceAll('?', '').isNotEmpty ||
+        candidateGrid.detectedVersionCode != null;
+    if (hasShadedGridMarks) {
+      studentIdRead = candidateGrid;
+      resolvedStudentCode ??= candidateGrid.rawAcademicNumber;
+      resolvedVersionCode ??= candidateGrid.detectedVersionCode;
+    }
   }
 
   // 4b. Select exact Answer Key matching the detected Exam Version (`A`, `B`, `C`, `D`)
