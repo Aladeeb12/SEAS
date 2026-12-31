@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -139,14 +140,34 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                         }
                       }
                     }
-                    return StreamBuilder<List<TimetableSlotEntity>>(
-                      stream: pilotRepo.watchTimetable(widget.institutionId, teacherIds: myTeacherIds),
-                      builder: (context, allSlotsSnap) {
-                        final allTeacherSlots = allSlotsSnap.data ?? const <TimetableSlotEntity>[];
-                        final todaySlots = allTeacherSlots.where((sl) => sl.dayOfWeek == seasDayOfWeek).toList();
-                        final slots = _selectedUnitId == null
-                            ? allTeacherSlots
-                            : allTeacherSlots.where((sl) => sl.academicUnitId == _selectedUnitId).toList();
+                    return StreamBuilder<List<TeacherAssignmentEntity>>(
+                      stream: instRepo.watchTeacherAssignments(widget.institutionId),
+                      builder: (context, assignSnap) {
+                        final assignments = assignSnap.data ?? const <TeacherAssignmentEntity>[];
+                        return StreamBuilder<List<TimetableSlotEntity>>(
+                          stream: pilotRepo.watchTimetable(widget.institutionId, teacherIds: myTeacherIds),
+                          builder: (context, allSlotsSnap) {
+                            final allTeacherSlots = allSlotsSnap.data ?? const <TimetableSlotEntity>[];
+                            final todaySlots = allTeacherSlots.where((sl) => sl.dayOfWeek == seasDayOfWeek).toList();
+                            final List<AcademicUnitEntity> visibleUnits;
+                            if (myTeacherIds == null) {
+                              visibleUnits = units;
+                            } else {
+                              final directAssigned = <String>{
+                                ...assignments
+                                    .where((a) => a.isActive && myTeacherIds!.contains(a.teacherId))
+                                    .map((a) => a.academicUnitId),
+                                ...allTeacherSlots.map((sl) => sl.academicUnitId),
+                              };
+                              final expanded = AcademicUnitSorter.expandAssignedUnitIds(
+                                directUnitIds: directAssigned,
+                                allUnits: allUnits,
+                              );
+                              visibleUnits = units.where((u) => expanded.contains(u.id)).toList();
+                            }
+                            final slots = _selectedUnitId == null
+                                ? allTeacherSlots
+                                : allTeacherSlots.where((sl) => sl.academicUnitId == _selectedUnitId).toList();
                         return StreamBuilder<List<StudentEntity>>(
                           stream: studentRepo.watchStudents(widget.institutionId),
                           builder: (context, stuSnap) {
@@ -226,15 +247,18 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                     }),
                                   ),
                                   SizedBox(
-                                    width: 210,
-                                    child: DropdownButtonFormField<String?>(
-                                      value: units.any((u) => u.id == _selectedUnitId) ? _selectedUnitId : null,
+                                    width: 230,
+                                    child: SeasSearchableSelect<String?>(
                                       isDense: true,
-                                      isExpanded: true,
-                                      decoration: InputDecoration(labelText: s.t('الصف / الشعبة *', 'Grade / Section *')),
-                                      items: [
-                                        for (final u in units)
-                                          DropdownMenuItem<String?>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                      labelText: s.t('الصف / الشعبة *', 'Grade / Section *'),
+                                      value: visibleUnits.any((u) => u.id == _selectedUnitId) ? _selectedUnitId : null,
+                                      options: [
+                                        for (final u in visibleUnits)
+                                          SeasSelectOption<String?>(
+                                            value: u.id,
+                                            label: u.name,
+                                            subtitle: u.levelLabelAr,
+                                          ),
                                       ],
                                       onChanged: (v) => setState(() {
                                         _selectedUnitId = v;
@@ -443,9 +467,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         );
       },
     );
-              },
-            );
-          },
-        );
+  },
+);
+},
+);
+},
+);
   }
 }

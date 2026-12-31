@@ -50,4 +50,17 @@ abstract interface class UserManagementRepository {
     required String emailOrUsername,
     required String pinOrPassword,
   });
+
+  /// Returns ALL verified local accounts matching [emailOrUsername] & [pinOrPassword]
+  /// across multiple local institutions on this device (supports multi-school teachers/staff).
+  Future<List<UserAccountEntity>> authenticateLocalAll({
+    required String emailOrUsername,
+    required String pinOrPassword,
+  }) async {
+    final single = await authenticateLocal(
+      emailOrUsername: emailOrUsername,
+      pinOrPassword: pinOrPassword,
+    );
+    return single == null ? const <UserAccountEntity>[] : <UserAccountEntity>[single];
+  }
 }

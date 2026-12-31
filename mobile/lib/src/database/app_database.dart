@@ -52,6 +52,8 @@ part 'app_database.g.dart';
     StudentFeeCharges,
     QuestionGroups,
     ExamVersionSnapshots,
+    GradingSchemes,
+    StudentSubjectGrades,
     SyncOutboxEntries,
     MediaUploadQueue,
     SyncCursors,
@@ -68,7 +70,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   static QueryExecutor _openPersistentConnection() {
     return driftDatabase(name: 'seas_omr_enterprise_v4');
@@ -168,6 +170,10 @@ class AppDatabase extends _$AppDatabase {
             "UPDATE sync_outbox SET institution_id = json_extract(payload_json, '\$.institution_id') WHERE institution_id IS NULL",
           );
         }
+        if (from < 7) {
+          await m.createTable(gradingSchemes);
+          await m.createTable(studentSubjectGrades);
+        }
         await _createPerformanceIndexes();
       },
       beforeOpen: (OpeningDetails details) async {
@@ -231,6 +237,15 @@ class AppDatabase extends _$AppDatabase {
     );
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_local_question_groups_scope ON question_groups(institution_id, academic_year_id, subject_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_grading_schemes_inst ON grading_schemes(institution_id, updated_at)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_subject_grades_unit ON student_subject_grades(institution_id, academic_unit_id, subject_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_local_subject_grades_student ON student_subject_grades(institution_id, student_id)',
     );
   }
 

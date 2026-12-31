@@ -52,17 +52,21 @@ class ExamEntity {
     for (final entry in answerKeysByVersion.entries) {
       versionsMap[entry.key] = entry.value
           .map(
-            (q) => {
+            (q) => <String, dynamic>{
               'q': q.questionNumber,
               'type': q.type.wireValue,
               'correct': q.correctOption,
               'marks': q.marks,
+              if (q.questionText.trim().isNotEmpty) 'text': q.questionText.trim(),
+              if (q.options.isNotEmpty) 'options': q.options,
+              if (q.sourceQuestionId != null && q.sourceQuestionId!.isNotEmpty)
+                'src_id': q.sourceQuestionId,
             },
           )
           .toList();
     }
     return {
-      'schema_version': 1,
+      'schema_version': 2,
       'versions': versionsMap,
     };
   }
@@ -102,11 +106,18 @@ class ExamEntity {
     for (final entry in rawVersions.entries) {
       final list = (entry.value as List<dynamic>).map((item) {
         final m = item as Map<String, dynamic>;
+        final rawOpts = m['options'];
+        final parsedOpts = rawOpts is List<dynamic>
+            ? rawOpts.map((e) => e.toString()).toList()
+            : const <String>[];
         return SheetQuestionSpec(
           questionNumber: (m['q'] as num).toInt(),
           type: OmrQuestionType.fromWire((m['type'] as String?) ?? 'MCQ'),
           correctOption: m['correct'] as String,
           marks: (m['marks'] as num?)?.toDouble() ?? 1.0,
+          questionText: ((m['text'] ?? m['question_text']) as String?) ?? '',
+          options: parsedOpts,
+          sourceQuestionId: (m['src_id'] ?? m['source_question_id']) as String?,
         );
       }).toList()
         ..sort((a, b) => a.questionNumber.compareTo(b.questionNumber));

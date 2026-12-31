@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -47,7 +48,11 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
     required List<TeacherAssignmentEntity> myAssignments,
   }) async {
     final s = SeasStrings.of(context);
-    final allowedUnitIds = myAssignments.map((a) => a.academicUnitId).toSet();
+    final unitById = <String, AcademicUnitEntity>{for (final u in units) u.id: u};
+    final allowedUnitIds = AcademicUnitSorter.expandAssignedUnitIds(
+      directUnitIds: myAssignments.map((a) => a.academicUnitId),
+      allUnits: units,
+    );
     final allowedSubjectIds = myAssignments.map((a) => a.subjectId).toSet();
     final filteredUnits = units
         .where((u) => u.unitLevel != 'stage' && allowedUnitIds.contains(u.id))
@@ -70,7 +75,16 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
     final maxScoreCtrl = TextEditingController(text: '10');
     var unitId = filteredUnits.first.id;
     List<SubjectEntity> subjectsForUnit(String uId) {
-      final sIds = myAssignments.where((a) => a.academicUnitId == uId).map((a) => a.subjectId).toSet();
+      final sIds = myAssignments
+          .where(
+            (a) => AcademicUnitSorter.assignmentCoversUnit(
+              assignedUnitId: a.academicUnitId,
+              targetUnitId: uId,
+              unitById: unitById,
+            ),
+          )
+          .map((a) => a.subjectId)
+          .toSet();
       final matched = filteredSubjects.where((sb) => sIds.contains(sb.id)).toList();
       return matched.isNotEmpty ? matched : filteredSubjects;
     }
@@ -116,32 +130,32 @@ class _HomeworkScreenState extends ConsumerState<HomeworkScreen> {
                     },
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('الفصل المستهدف *', 'Target Class *'),
                     value: unitId,
-                    decoration: InputDecoration(labelText: s.t('الفصل المستهدف *', 'Target Class *')),
-                    items: [for (final u in filteredUnits) DropdownMenuItem<String>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
+                    options: [
+                      for (final u in filteredUnits)
+                        SeasSelectOption<String>(value: u.id, label: u.name, subtitle: u.levelLabelAr),
+                    ],
                     onChanged: (v) {
-                      if (v != null) {
-                        setDlg(() {
-                          unitId = v;
-                          availableSubjects = subjectsForUnit(unitId);
-                          if (!availableSubjects.any((sb) => sb.id == subjectId)) {
-                            subjectId = availableSubjects.first.id;
-                          }
-                        });
-                      }
+                      setDlg(() {
+                        unitId = v;
+                        availableSubjects = subjectsForUnit(unitId);
+                        if (!availableSubjects.any((sb) => sb.id == subjectId)) {
+                          subjectId = availableSubjects.first.id;
+                        }
+                      });
                     },
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('المادة *', 'Subject *'),
                     value: availableSubjects.any((sb) => sb.id == subjectId) ? subjectId : availableSubjects.first.id,
-                    decoration: InputDecoration(labelText: s.t('المادة *', 'Subject *')),
-                    items: [for (final sb in availableSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
-                    onChanged: (v) {
-                      if (v != null) setDlg(() => subjectId = v);
-                    },
+                    options: [
+                      for (final sb in availableSubjects)
+                        SeasSelectOption<String>(value: sb.id, label: sb.name, subtitle: sb.code),
+                    ],
+                    onChanged: (v) => setDlg(() => subjectId = v),
                   ),
                   const SizedBox(height: 10),
                   TextField(

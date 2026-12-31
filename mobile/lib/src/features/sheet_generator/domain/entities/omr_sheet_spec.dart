@@ -120,19 +120,45 @@ class StudentIdGridSpec {
   }
 }
 
-/// Single question specification shared between the PDF generator and OMR grader.
+/// Single question specification shared between the PDF generator, Question Paper PDF, and OMR grader.
 class SheetQuestionSpec {
   final int questionNumber;
   final OmrQuestionType type;
   final String correctOption;
   final double marks;
+  final String questionText;
+  final List<String> options;
+  final String? sourceQuestionId;
 
   const SheetQuestionSpec({
     required this.questionNumber,
     required this.type,
     required this.correctOption,
     this.marks = 1.0,
+    this.questionText = '',
+    this.options = const <String>[],
+    this.sourceQuestionId,
   });
+
+  SheetQuestionSpec copyWith({
+    int? questionNumber,
+    OmrQuestionType? type,
+    String? correctOption,
+    double? marks,
+    String? questionText,
+    List<String>? options,
+    String? sourceQuestionId,
+  }) {
+    return SheetQuestionSpec(
+      questionNumber: questionNumber ?? this.questionNumber,
+      type: type ?? this.type,
+      correctOption: correctOption ?? this.correctOption,
+      marks: marks ?? this.marks,
+      questionText: questionText ?? this.questionText,
+      options: options ?? this.options,
+      sourceQuestionId: sourceQuestionId ?? this.sourceQuestionId,
+    );
+  }
 }
 
 /// Deterministic A4 Millimeter Contract (`SEAS_A4_OMR_V3.0` Hybrid, 100% compatible with `V2.0`).

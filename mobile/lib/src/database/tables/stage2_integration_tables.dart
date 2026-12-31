@@ -171,3 +171,68 @@ class ExamVersionSnapshots extends Table {
   @override
   Set<Column<Object>> get primaryKey => {id};
 }
+
+/// 8. Customizable Institutional Grading Schemes — 1:1 with `public.grading_schemes`.
+/// Lets each school name and weight Homework (`واجبات`), Coursework (`أعمال الشهر/الفصل`), and Exam (`اختبار`).
+@DataClassName('GradingSchemeRow')
+class GradingSchemes extends Table {
+  @override
+  String get tableName => 'grading_schemes';
+
+  TextColumn get id => text()();
+  TextColumn get institutionId => text()();
+  TextColumn get academicYearId => text().nullable()();
+  TextColumn get termId => text().nullable()();
+  TextColumn get name => text().withDefault(const Constant('نظام التقييم المعتمد'))();
+  TextColumn get homeworkLabel => text().withDefault(const Constant('واجبات'))();
+  RealColumn get homeworkMax => real().withDefault(const Constant(20.0))();
+  TextColumn get courseworkLabel => text().withDefault(const Constant('أعمال الفصل / الشهر'))();
+  RealColumn get courseworkMax => real().withDefault(const Constant(30.0))();
+  TextColumn get examLabel => text().withDefault(const Constant('اختبار'))();
+  RealColumn get examMax => real().withDefault(const Constant(50.0))();
+  RealColumn get passPercentage => real().withDefault(const Constant(50.0))();
+  BoolColumn get isDefault => boolean().withDefault(const Constant(true))();
+  DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+  DateTimeColumn get deletedAt => dateTime().nullable()();
+  TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.pending))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// 9. Unified Student Subject Grades — 1:1 with `public.student_subject_grades`.
+/// Stores manual grades, coursework/monthly grades, and synced OMR exam grades per student & subject.
+@DataClassName('StudentSubjectGradeRow')
+class StudentSubjectGrades extends Table {
+  @override
+  String get tableName => 'student_subject_grades';
+
+  TextColumn get id => text()();
+  TextColumn get institutionId => text()();
+  TextColumn get academicYearId => text()();
+  TextColumn get termId => text().nullable()();
+  TextColumn get academicUnitId => text()();
+  TextColumn get subjectId => text()();
+  TextColumn get studentId => text()();
+  TextColumn get teacherId => text().nullable()();
+  RealColumn get homeworkScore => real().withDefault(const Constant(0.0))();
+  RealColumn get homeworkMax => real().withDefault(const Constant(20.0))();
+  RealColumn get courseworkScore => real().withDefault(const Constant(0.0))();
+  RealColumn get courseworkMax => real().withDefault(const Constant(30.0))();
+  RealColumn get examScore => real().withDefault(const Constant(0.0))();
+  RealColumn get examMax => real().withDefault(const Constant(50.0))();
+  TextColumn get examSource => text().withDefault(const Constant('manual'))();
+  TextColumn get linkedExamId => text().nullable()();
+  RealColumn get totalScore => real().withDefault(const Constant(0.0))();
+  RealColumn get maxTotalScore => real().withDefault(const Constant(100.0))();
+  TextColumn get approvalStatus => text().withDefault(const Constant('approved'))();
+  TextColumn get notes => text().nullable()();
+  DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+  DateTimeColumn get deletedAt => dateTime().nullable()();
+  TextColumn get syncStatus => text().withDefault(const Constant(SyncStateValues.pending))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}

@@ -37,6 +37,25 @@ class ImportedTeacherRow {
   });
 }
 
+/// Parsed manual/coursework grade row imported from Excel (`.xlsx`) or CSV.
+class ImportedSubjectGradeRow {
+  final String academicNumber;
+  final String? studentName;
+  final double? homeworkScore;
+  final double? courseworkScore;
+  final double? examScore;
+  final String? notes;
+
+  const ImportedSubjectGradeRow({
+    required this.academicNumber,
+    this.studentName,
+    this.homeworkScore,
+    this.courseworkScore,
+    this.examScore,
+    this.notes,
+  });
+}
+
 /// 100% Pure-Dart Offline Microsoft Excel (`.xlsx` OOXML) Gradebook Exporter & Arabic CSV Roster Tool.
 ///
 /// Zero external `excel` / `archive` dependency conflict -> compiles cleanly on Android, iOS, Windows, and Linux!
@@ -144,6 +163,98 @@ final class OfflineXlsxGradebookExporter {
       const <Object?>['240919', 'سالم عبدالله المنصور', 'الصف السابع - شعبة أ', '777000002'],
     ];
     return _buildSingleSheetXlsx('الطلاب', rows);
+  }
+
+  /// Exports any custom single-sheet Arabic RTL `.xlsx` workbook (Rosters, Tuition Fees, Gradebooks, Broadsheets).
+  static Uint8List exportCustomSingleSheetXlsx({
+    required String sheetName,
+    required List<List<Object?>> rows,
+  }) {
+    final safeName = sheetName.trim().isEmpty
+        ? 'SEAS_Report'
+        : (sheetName.trim().length > 31 ? sheetName.trim().substring(0, 31) : sheetName.trim());
+    return _buildSingleSheetXlsx(safeName, rows);
+  }
+
+  /// Exports a ready-to-fill Arabic RTL Excel (`.xlsx`) template for Manual & Coursework Grade entry.
+  static Uint8List exportManualGradebookTemplateXlsx({
+    required String subjectName,
+    required String homeworkLabel,
+    required double homeworkMax,
+    required String courseworkLabel,
+    required double courseworkMax,
+    required String examLabel,
+    required double examMax,
+    required List<({String academicNumber, String fullName, double hw, double cw, double ex, String? notes})>
+        students,
+  }) {
+    final rows = <List<Object?>>[
+      <Object?>[
+        'الرقم الأكاديمي',
+        'اسم الطالب',
+        '$homeworkLabel ($homeworkMax)',
+        '$courseworkLabel ($courseworkMax)',
+        '$examLabel ($examMax)',
+        'ملاحظات',
+      ],
+      for (final st in students)
+        <Object?>[
+          st.academicNumber,
+          st.fullName,
+          st.hw,
+          st.cw,
+          st.ex,
+          st.notes ?? '',
+        ],
+    ];
+    return exportCustomSingleSheetXlsx(sheetName: 'رصد_$subjectName', rows: rows);
+  }
+
+  /// Parses an uploaded Excel (`.xlsx`) or CSV manual/coursework grade sheet.
+  static List<ImportedSubjectGradeRow> parseManualGradesFile(Uint8List bytes) {
+    final tableRows = _isZipArchive(bytes) ? parseXlsxTableRows(bytes) : _parseCsvTableRows(bytes);
+    if (tableRows.isEmpty) return const <ImportedSubjectGradeRow>[];
+
+    double? parseOptNum(List<String> cols, int idx) {
+      if (idx < 0 || idx >= cols.length) return null;
+      final clean = cols[idx].trim().replaceAll('،', '.').replaceAll(',', '.');
+      if (clean.isEmpty) return null;
+      return double.tryParse(clean);
+    }
+
+    var startRow = 0;
+    final firstRow = tableRows.first.map((c) => c.trim()).toList();
+    if (firstRow.any(
+      (c) =>
+          c.contains('الرقم') ||
+          c.contains('اسم') ||
+          c.toLowerCase().contains('academic') ||
+          c.toLowerCase().contains('name'),
+    )) {
+      startRow = 1;
+    }
+
+    final result = <ImportedSubjectGradeRow>[];
+    for (var i = startRow; i < tableRows.length; i++) {
+      final cols = tableRows[i];
+      if (cols.isEmpty) continue;
+      var code = cols[0].trim();
+      if (RegExp(r'^\d+\.0+$').hasMatch(code)) {
+        code = code.substring(0, code.indexOf('.'));
+      }
+      if (code.isEmpty) continue;
+      result.add(
+        ImportedSubjectGradeRow(
+          academicNumber: code,
+          studentName: cols.length > 1 ? cols[1].trim() : null,
+          homeworkScore: parseOptNum(cols, 2),
+          courseworkScore: parseOptNum(cols, 3),
+          examScore: parseOptNum(cols, 4),
+          notes: cols.length > 5 && cols[5].trim().isNotEmpty ? cols[5].trim() : null,
+        ),
+      );
+    }
+    return result;
   }
 
   static Uint8List _buildSingleSheetXlsx(String sheetName, List<List<Object?>> rows) {

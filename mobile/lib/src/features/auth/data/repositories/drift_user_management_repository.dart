@@ -260,6 +260,18 @@ class DriftUserManagementRepository implements UserManagementRepository {
     required String emailOrUsername,
     required String pinOrPassword,
   }) async {
+    final matches = await authenticateLocalAll(
+      emailOrUsername: emailOrUsername,
+      pinOrPassword: pinOrPassword,
+    );
+    return matches.isEmpty ? null : matches.first;
+  }
+
+  @override
+  Future<List<UserAccountEntity>> authenticateLocalAll({
+    required String emailOrUsername,
+    required String pinOrPassword,
+  }) async {
     final cleanLogin = emailOrUsername.trim().toLowerCase();
     final now = DateTime.now().toUtc();
     final lockState = _localLockouts[cleanLogin];
@@ -280,19 +292,23 @@ class DriftUserManagementRepository implements UserManagementRepository {
           )
           ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
         .get();
+    final matched = <UserAccountEntity>[];
     for (final row in rows) {
       final stored = row.localPinHash;
       if (stored != null && stored.isNotEmpty && verifyPin(pinOrPassword, stored)) {
-        _localLockouts.remove(cleanLogin);
-        return _mapRow(row);
+        matched.add(_mapRow(row));
       }
+    }
+    if (matched.isNotEmpty) {
+      _localLockouts.remove(cleanLogin);
+      return matched;
     }
     final nextFailures = (lockState?.failures ?? 0) + 1;
     _localLockouts[cleanLogin] = (
       failures: nextFailures,
       lockedUntilUtc: nextFailures >= _maxLocalFailures ? now.add(_localLockoutDuration) : null,
     );
-    return null;
+    return const <UserAccountEntity>[];
   }
 
   UserAccountEntity _mapRow(AppUserRow row) {

@@ -47,6 +47,9 @@ class QuestionItemEntity {
         type: questionType,
         correctOption: correctOption,
         marks: marks,
+        questionText: questionText,
+        options: options,
+        sourceQuestionId: id,
       );
 
   String encodeOptionsJson() => jsonEncode(options);

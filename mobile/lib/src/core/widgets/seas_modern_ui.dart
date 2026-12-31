@@ -676,3 +676,390 @@ class SeasModernEmptyState extends StatelessWidget {
     );
   }
 }
+
+/// Option item for [SeasSearchableSelect], supporting fast Arabic/English type-to-search
+/// across 1,000+ students, guardians, teachers, subjects, or classes.
+class SeasSelectOption<T> {
+  final T value;
+  final String label;
+  final String? subtitle;
+  final String? searchKeywords;
+  final IconData? icon;
+
+  const SeasSelectOption({
+    required this.value,
+    required this.label,
+    this.subtitle,
+    this.searchKeywords,
+    this.icon,
+  });
+}
+
+/// Universal RTL-aware Type-to-Search Form Selector replacing unsearchable long dropdowns.
+class SeasSearchableSelect<T> extends StatelessWidget {
+  final String labelText;
+  final String? helperText;
+  final String? searchHintText;
+  final T? value;
+  final List<SeasSelectOption<T>> options;
+  final ValueChanged<T>? onChanged;
+  final bool isDense;
+  final IconData? prefixIcon;
+
+  const SeasSearchableSelect({
+    super.key,
+    required this.labelText,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+    this.helperText,
+    this.searchHintText,
+    this.isDense = false,
+    this.prefixIcon,
+  });
+
+  static String _norm(String raw) {
+    return raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+        .replaceAll(RegExp(r'[أإآٱ]'), 'ا')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي');
+  }
+
+  Future<void> _openPickerDialog(BuildContext context) async {
+    if (onChanged == null || options.isEmpty) return;
+    final tokens = SeasTheme.tokensOf(context);
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
+    final searchCtrl = TextEditingController();
+    var query = '';
+
+    final chosen = await showDialog<SeasSelectOption<T>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final nq = _norm(query);
+          final filtered = nq.isEmpty
+              ? options
+              : options.where((o) {
+                  final hay = _norm('${o.label} ${o.subtitle ?? ""} ${o.searchKeywords ?? ""}');
+                  return hay.contains(nq);
+                }).toList();
+
+          return AlertDialog(
+            titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+            contentPadding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+            title: Row(
+              children: [
+                Icon(Icons.manage_search_rounded, color: tokens.tealAccent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    labelText,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Text(
+                  '${filtered.length}/${options.length}',
+                  style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 480,
+              height: 400,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: searchCtrl,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: query.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () {
+                                searchCtrl.clear();
+                                setDlg(() => query = '');
+                              },
+                            ),
+                      hintText: searchHintText ??
+                          (isRtl
+                              ? 'اكتب للبحث السريع بالاسم أو الرقم أو الرمز...'
+                              : 'Type to search by name, ID, or code...'),
+                    ),
+                    onChanged: (v) => setDlg(() => query = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              isRtl ? 'لا توجد نتائج مطابقة لبحثك.' : 'No matching results found.',
+                              style: TextStyle(color: tokens.textSecondary),
+                            ),
+                          )
+                        : ListView.separated(
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, __) => const Divider(height: 1),
+                            itemBuilder: (context, index) {
+                              final item = filtered[index];
+                              final isSelected = item.value == value;
+                              return ListTile(
+                                dense: true,
+                                selected: isSelected,
+                                selectedTileColor: tokens.tealAccent.withAlpha(24),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                leading: item.icon != null
+                                    ? Icon(
+                                        item.icon,
+                                        size: 19,
+                                        color: isSelected ? tokens.tealAccent : tokens.textSecondary,
+                                      )
+                                    : Icon(
+                                        isSelected
+                                            ? Icons.radio_button_checked_rounded
+                                            : Icons.radio_button_unchecked_rounded,
+                                        size: 18,
+                                        color: isSelected ? tokens.tealAccent : tokens.textSecondary,
+                                      ),
+                                title: Text(
+                                  item.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                                subtitle: item.subtitle == null || item.subtitle!.isEmpty
+                                    ? null
+                                    : Text(
+                                        item.subtitle!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 11.5),
+                                      ),
+                                onTap: () => Navigator.of(ctx).pop(item),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(isRtl ? 'إغلاق' : 'Close'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    searchCtrl.dispose();
+    if (chosen != null) {
+      onChanged?.call(chosen.value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = SeasTheme.tokensOf(context);
+    SeasSelectOption<T>? current;
+    for (final o in options) {
+      if (o.value == value) {
+        current = o;
+        break;
+      }
+    }
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
+
+    return InkWell(
+      onTap: onChanged == null ? null : () => _openPickerDialog(context),
+      borderRadius: BorderRadius.circular(12),
+      child: InputDecorator(
+        isEmpty: current == null,
+        decoration: InputDecoration(
+          labelText: labelText,
+          helperText: helperText,
+          isDense: isDense,
+          prefixIcon: prefixIcon != null ? Icon(prefixIcon, size: 18) : null,
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.search_rounded, size: 17, color: tokens.tealAccent),
+              Icon(Icons.arrow_drop_down_rounded, color: tokens.textSecondary),
+              const SizedBox(width: 4),
+            ],
+          ),
+        ),
+        child: Text(
+          current?.label ?? (isRtl ? 'اضغط للبحث والاختيار...' : 'Tap to search & select...'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: isDense ? 13 : 14,
+            color: current != null ? tokens.textPrimary : tokens.textSecondary,
+            fontWeight: current != null ? FontWeight.w600 : FontWeight.w400,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Interactive Bell & Lesson Time Picker Field (replaces manual `HH:mm` typing with
+/// quick school-period preset chips + interactive clock picker).
+class SeasTimePickerField extends StatelessWidget {
+  final TextEditingController controller;
+  final String labelText;
+  final ValueChanged<String>? onChanged;
+
+  const SeasTimePickerField({
+    super.key,
+    required this.controller,
+    required this.labelText,
+    this.onChanged,
+  });
+
+  static const List<String> _schoolPresets = <String>[
+    '07:30',
+    '07:45',
+    '08:00',
+    '08:15',
+    '08:30',
+    '09:00',
+    '09:15',
+    '09:45',
+    '10:00',
+    '10:25',
+    '10:45',
+    '11:10',
+    '11:30',
+    '11:55',
+    '12:15',
+    '12:40',
+    '13:00',
+    '13:25',
+    '14:00',
+  ];
+
+  static TimeOfDay _parseTime(String raw) {
+    final parts = raw.trim().split(':');
+    if (parts.length >= 2) {
+      final h = int.tryParse(parts[0]) ?? 8;
+      final m = int.tryParse(parts[1]) ?? 0;
+      return TimeOfDay(hour: h.clamp(0, 23), minute: m.clamp(0, 59));
+    }
+    return const TimeOfDay(hour: 8, minute: 0);
+  }
+
+  static String _format24h(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, "0")}:${t.minute.toString().padLeft(2, "0")}';
+
+  Future<void> _openTimeSelector(BuildContext context) async {
+    final tokens = SeasTheme.tokensOf(context);
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
+
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.access_time_filled_rounded, color: tokens.tealAccent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                labelText,
+                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                isRtl
+                    ? 'اختر وقتاً جاهزاً من قائمة الحصص المدرسية أو افتح الساعة التفاعلية:'
+                    : 'Pick a quick school bell time or open the interactive clock:',
+                style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final preset in _schoolPresets)
+                    ChoiceChip(
+                      label: Text(preset),
+                      selected: controller.text.trim() == preset,
+                      onSelected: (_) => Navigator.of(ctx).pop(preset),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                onPressed: () async {
+                  final picked = await showTimePicker(
+                    context: ctx,
+                    initialTime: _parseTime(controller.text),
+                    builder: (context, child) => MediaQuery(
+                      data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+                      child: child ?? const SizedBox.shrink(),
+                    ),
+                  );
+                  if (picked != null && ctx.mounted) {
+                    Navigator.of(ctx).pop(_format24h(picked));
+                  }
+                },
+                icon: const Icon(Icons.schedule_rounded),
+                label: Text(
+                  isRtl ? 'تحديد ساعة ودقيقة مخصصة من الساعة' : 'Pick Custom Hour & Minute',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(isRtl ? 'إلغاء' : 'Cancel'),
+          ),
+        ],
+      ),
+    );
+
+    if (chosen != null) {
+      controller.text = chosen;
+      onChanged?.call(chosen);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: controller,
+      readOnly: true,
+      onTap: () => _openTimeSelector(context),
+      decoration: InputDecoration(
+        labelText: labelText,
+        suffixIcon: const Icon(Icons.access_time_rounded, size: 18),
+      ),
+    );
+  }
+}

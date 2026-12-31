@@ -162,7 +162,9 @@ class DriftInstitutionalRepository implements InstitutionalRepository {
     final q = _db.select(_db.academicUnits)
       ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull())
       ..orderBy([(t) => OrderingTerm.asc(t.displayOrder), (t) => OrderingTerm.asc(t.name)]);
-    return q.watch().map((rows) => rows.map(_mapUnit).toList());
+    return q.watch().map(
+          (rows) => AcademicUnitSorter.sortUnits(rows.map(_mapUnit).toList()),
+        );
   }
 
   @override

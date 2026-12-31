@@ -55,6 +55,8 @@ class TenantBackupService {
     'exams',
     'exam_version_snapshots',
     'submissions',
+    'grading_schemes',
+    'student_subject_grades',
     'attendance_sessions',
     'attendance_entries',
     'homework_assignments',
@@ -207,6 +209,7 @@ class TenantBackupService {
     String actorRole = 'institution_owner',
     bool createPreRestoreSafetySnapshot = true,
     bool allowDifferentInstitution = false,
+    bool remapToExpectedInstitution = false,
   }) async {
     final parsed = await _decryptAndParsePayload(
       archiveBytes: archiveBytes,
@@ -223,7 +226,8 @@ class TenantBackupService {
       );
     }
 
-    if (!allowDifferentInstitution && parsed.preview.institutionId != expectedInstitutionId) {
+    final isCrossInstitution = parsed.preview.institutionId != expectedInstitutionId;
+    if (!allowDifferentInstitution && !remapToExpectedInstitution && isCrossInstitution) {
       throw const TenantBackupException(
         code: 'INSTITUTION_MISMATCH',
         messageAr:
@@ -259,7 +263,56 @@ class TenantBackupService {
       }
     }
 
-    final targetInstId = parsed.preview.institutionId;
+    final sourceInstId = parsed.preview.institutionId;
+    final shouldRemap = remapToExpectedInstitution && isCrossInstitution && expectedInstitutionId.isNotEmpty;
+    final targetInstId = shouldRemap ? expectedInstitutionId : sourceInstId;
+
+    // deterministically map UUIDs on cross-institution import so importing the same template into
+    // two local schools on the same PC never collides on primary keys (`id`)!
+    final idRemap = <String, String>{sourceInstId: targetInstId};
+    String mapEntityId(String oldId) {
+      if (!shouldRemap || oldId.isEmpty) return oldId;
+      return idRemap.putIfAbsent(oldId, () {
+        final digest = sha256.convert(utf8.encode('$targetInstId::$oldId')).bytes;
+        final b = List<int>.from(digest.sublist(0, 16));
+        b[6] = (b[6] & 0x0F) | 0x40; // UUID v4 version bits
+        b[8] = (b[8] & 0x3F) | 0x80; // Variant bits
+        String hex2(int v) => v.toRadixString(16).padLeft(2, '0');
+        final h = b.map(hex2).join();
+        return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
+      });
+    }
+
+    const fkIdColumns = <String>{
+      'id',
+      'user_id',
+      'academic_year_id',
+      'term_id',
+      'parent_id',
+      'academic_unit_id',
+      'stage_unit_id',
+      'target_academic_unit_id',
+      'subject_id',
+      'teacher_id',
+      'teacher_profile_id',
+      'student_id',
+      'linked_student_id',
+      'guardian_id',
+      'account_id',
+      'category_id',
+      'exam_id',
+      'linked_exam_id',
+      'timetable_slot_id',
+      'session_id',
+      'homework_id',
+      'author_user_id',
+      'created_by',
+      'recorded_by',
+      'approved_by',
+      'verified_by',
+      'graded_by',
+    };
+
     final existingTables = await _listSqliteTables();
     final tableColumns = <String, Set<String>>{};
     for (final t in <String>['institutions', ..._tenantChildTables]) {
@@ -272,6 +325,32 @@ class TenantBackupService {
     var restoredTables = 0;
 
     await _db.transaction(() async {
+      // Preserve current active admin/user account & institution header when remapping into an existing school!
+      List<Map<String, Object?>> preservedUsers = const <Map<String, Object?>>[];
+      List<Map<String, Object?>> preservedMemberships = const <Map<String, Object?>>[];
+      if (shouldRemap && actorUserId != null && actorUserId.isNotEmpty) {
+        if (tableColumns.containsKey('users')) {
+          final rows = await _db.customSelect(
+            'SELECT * FROM "users" WHERE id = ? AND institution_id = ?',
+            variables: <Variable<Object>>[
+              Variable.withString(actorUserId),
+              Variable.withString(targetInstId),
+            ],
+          ).get();
+          preservedUsers = rows.map((r) => Map<String, Object?>.from(r.data)).toList();
+        }
+        if (tableColumns.containsKey('institution_memberships')) {
+          final rows = await _db.customSelect(
+            'SELECT * FROM "institution_memberships" WHERE user_id = ? AND institution_id = ?',
+            variables: <Variable<Object>>[
+              Variable.withString(actorUserId),
+              Variable.withString(targetInstId),
+            ],
+          ).get();
+          preservedMemberships = rows.map((r) => Map<String, Object?>.from(r.data)).toList();
+        }
+      }
+
       // 1. Delete existing rows strictly for targetInstId (reverse child -> parent order)
       for (final table in _tenantChildTables.reversed) {
         if (!tableColumns.containsKey(table)) continue;
@@ -280,7 +359,7 @@ class TenantBackupService {
           <Object?>[targetInstId],
         );
       }
-      if (tableColumns.containsKey('institutions')) {
+      if (!shouldRemap && tableColumns.containsKey('institutions')) {
         await _db.customStatement(
           'DELETE FROM "institutions" WHERE id = ?',
           <Object?>[targetInstId],
@@ -294,7 +373,9 @@ class TenantBackupService {
       );
 
       // 3. Re-insert restored rows in parent -> child order with column intersection safety
-      final orderedRestoreTables = <String>['institutions', ..._tenantChildTables];
+      final orderedRestoreTables = shouldRemap
+          ? List<String>.from(_tenantChildTables)
+          : <String>['institutions', ..._tenantChildTables];
       for (final table in orderedRestoreTables) {
         final validCols = tableColumns[table];
         final rows = parsed.tables[table];
@@ -303,8 +384,8 @@ class TenantBackupService {
         restoredTables++;
         for (final rawRow in rows) {
           // Enforce tenant boundary on EVERY restored row (even if archive JSON were crafted!)
-          if (table == 'institutions' && rawRow['id'] != targetInstId) continue;
-          if (table != 'institutions' && rawRow['institution_id'] != targetInstId) continue;
+          if (table == 'institutions' && rawRow['id'] != sourceInstId) continue;
+          if (table != 'institutions' && rawRow['institution_id'] != sourceInstId) continue;
 
           final cols = <String>[];
           final placeholders = <String>[];
@@ -312,9 +393,36 @@ class TenantBackupService {
 
           for (final entry in rawRow.entries) {
             if (!validCols.contains(entry.key)) continue;
+            var val = _deserializeValue(entry.value);
+            if (shouldRemap) {
+              if (entry.key == 'institution_id') {
+                val = targetInstId;
+              } else if (entry.key == 'sync_status') {
+                val = 'pending';
+              } else if (val is String && entry.key == 'stage_unit_id' && val.contains(',')) {
+                val = val
+                    .split(',')
+                    .map((part) => part.trim())
+                    .where((part) => part.isNotEmpty)
+                    .map(mapEntityId)
+                    .join(',');
+              } else if (val is String &&
+                  (entry.key == 'answer_key_json' || entry.key == 'questions_snapshot_json')) {
+                val = val.replaceAllMapped(
+                  RegExp(r'"source_question_id"\s*:\s*"([^"]+)"'),
+                  (m) => '"source_question_id":"${mapEntityId(m.group(1)!)}"',
+                );
+              } else if (val is String && fkIdColumns.contains(entry.key)) {
+                if (val.startsWith('UNMATCHED:')) {
+                  // Keep special prefix intact
+                } else {
+                  val = mapEntityId(val);
+                }
+              }
+            }
             cols.add('"${entry.key}"');
             placeholders.add('?');
-            args.add(_deserializeValue(entry.value));
+            args.add(val);
           }
           if (cols.isEmpty) continue;
 
@@ -326,15 +434,35 @@ class TenantBackupService {
         }
       }
 
+      // Restore preserved owner/admin account so cross-school import NEVER locks out the current user!
+      for (final uRow in preservedUsers) {
+        final cols = uRow.keys.map((k) => '"$k"').toList();
+        final ph = List<String>.filled(cols.length, '?');
+        await _db.customStatement(
+          'INSERT OR REPLACE INTO "users" (${cols.join(', ')}) VALUES (${ph.join(', ')})',
+          uRow.values.toList(),
+        );
+      }
+      for (final mRow in preservedMemberships) {
+        final cols = mRow.keys.map((k) => '"$k"').toList();
+        final ph = List<String>.filled(cols.length, '?');
+        await _db.customStatement(
+          'INSERT OR REPLACE INTO "institution_memberships" (${cols.join(', ')}) VALUES (${ph.join(', ')})',
+          mRow.values.toList(),
+        );
+      }
+
       // 4. Append immutable audit record for the restore event
       await _db.appendAuditLog(
         institutionId: targetInstId,
         actorUserId: actorUserId,
         actorRole: actorRole,
-        action: 'INSTITUTION_BACKUP_RESTORED',
+        action: shouldRemap ? 'INSTITUTION_BACKUP_IMPORTED_REMAPPED' : 'INSTITUTION_BACKUP_RESTORED',
         entityType: 'institutions',
         entityId: targetInstId,
         metadata: <String, dynamic>{
+          'source_institution_id': sourceInstId,
+          'remapped_to_active_institution': shouldRemap,
           'restored_rows': restoredRows,
           'restored_tables': restoredTables,
           'backup_exported_at_utc': parsed.preview.exportedAtUtc.toIso8601String(),

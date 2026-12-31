@@ -130,10 +130,10 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
 
   final localWinHalf = math.max(16, (w * 0.032).round());
 
-  // 3b. Detect 180-degree upside-down scans (flip fiducials [BR, BL, TR, TL] seamlessly!)
+  // 3b. Zero-Config Hybrid Identity Detection (QR-H first, automatic fallback to ID Bubble Grid + 180° flip!)
   String? effectiveQrPayload = input.qrPayload?.trim().isEmpty ?? true ? null : input.qrPayload!.trim();
   if (fids != null && homography != null) {
-    if (effectiveQrPayload == null && spec.identityMode == SheetIdentityMode.qrCode) {
+    if (effectiveQrPayload == null) {
       effectiveQrPayload = _tryDecodeQrFromRoi(
         gray: gray,
         w: w,
@@ -142,7 +142,6 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
         homography: homography,
       );
       if (effectiveQrPayload == null) {
-        // Try 180-degree rotated sheet homography in case paper was scanned upside-down!
         final flippedFids = <List<double>>[fids[3], fids[2], fids[1], fids[0]];
         final flippedH = _computeHomography(
           spec.fiducialCentersMm.map((p) => p.toList()).toList(),
@@ -163,8 +162,9 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
           }
         }
       }
-    } else if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid) {
-      // Compare header band (24..72mm) vs bottom margin (265..276mm) ink density to catch 180° inverted sheets
+    }
+    if (effectiveQrPayload == null) {
+      // Compare header band (24..68mm) vs bottom margin (229..273mm) ink density to catch 180° inverted generic sheets
       final topDark = _measureRectInkDensity(
         gray: gray,
         w: w,
@@ -199,7 +199,7 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     }
   }
 
-  // 4. Hybrid Identity Resolution (QR Payload OR Generic Student ID Bubble Grid)
+  // 4. Hybrid Identity Resolution (QR Payload -> automatic fallback to Generic Student ID Bubble Grid)
   String? resolvedStudentCode = input.studentCodeHint;
   String? resolvedVersionCode = input.versionCodeHint;
   StudentIdReadResult? studentIdRead;
@@ -218,7 +218,8 @@ OmrSheetGradingResult _gradeSheetSync(OmrGradingInput input, String engineName) 
     }
   }
 
-  if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid) {
+  if (spec.identityMode == SheetIdentityMode.studentIdBubbleGrid ||
+      (!qrSignatureInvalid && (resolvedStudentCode == null || resolvedVersionCode == null))) {
     studentIdRead = _readStudentIdAndVersionGrid(
       gray: gray,
       integral: integral,

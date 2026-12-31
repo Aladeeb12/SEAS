@@ -398,13 +398,18 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
       if (!mounted) return;
 
       final exportedLocal = preview.exportedAtUtc.toLocal().toString().substring(0, 16);
+      final isDifferentSchool = preview.institutionId != widget.institutionId;
       final confirmed = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          title: Text(s.t('تأكيد استعادة النسخة الاحتياطية', 'Confirm Backup Restore')),
+          title: Text(
+            isDifferentSchool
+                ? s.t('استيراد حزمة بيانات كاملة إلى مدرستك الحالية', 'Import Full Data Package into Current School')
+                : s.t('تأكيد استعادة النسخة الاحتياطية', 'Confirm Backup Restore'),
+          ),
           content: SizedBox(
-            width: 440,
+            width: 460,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -417,21 +422,30 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 10),
-                Text('${s.t("المؤسسة", "Institution")}: ${preview.institutionName} (${preview.institutionCode})'),
+                Text('${s.t("مصدر النسخة", "Source")}: ${preview.institutionName} (${preview.institutionCode})'),
                 Text('${s.t("تاريخ التصدير", "Exported At")}: $exportedLocal'),
                 Text(
                   '${s.t("إجمالي السجلات", "Total Records")}: ${preview.totalRows} '
                   '(${s.t("طلاب", "Students")}: ${preview.countFor("students")} • '
-                  '${s.t("اختبارات", "Exams")}: ${preview.countFor("exams")} • '
-                  '${s.t("أوراق مصححة", "Graded")}: ${preview.countFor("submissions")})',
+                  '${s.t("معلمون", "Teachers")}: ${preview.countFor("teacher_profiles")} • '
+                  '${s.t("اختبارات", "Exams")}: ${preview.countFor("exams")})',
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  s.t(
-                    'تنبيه: سيتم استبدال البيانات المحلية للمؤسسة الحالية بهذه النسخة، مع حفظ لقطة أمان تلقائية للحالة الحالية قبل الاستعادة.',
-                    'Note: Current local records for this institution will be replaced. An automatic safety snapshot will be created first.',
+                  isDifferentSchool
+                      ? s.t(
+                          'ملاحظة: سيتم استيراد جميع الصفوف والطلاب والمعلمين والجدول والدرجات والاختبارات داخل مدرستك الحالية مع الإبقاء على اسم مدرستك وحساب مديرك الحالي كما هو.',
+                          'Note: All classes, students, teachers, schedules, grades, and exams will be imported into your current school while keeping your school name and admin login intact.',
+                        )
+                      : s.t(
+                          'تنبيه: سيتم استبدال البيانات المحلية للمؤسسة الحالية بهذه النسخة، مع حفظ لقطة أمان تلقائية للحالة الحالية قبل الاستعادة.',
+                          'Note: Current local records for this institution will be replaced. An automatic safety snapshot will be created first.',
+                        ),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDifferentSchool ? SeasTheme.tealSecondary : Theme.of(ctx).colorScheme.error,
+                    fontWeight: FontWeight.w600,
                   ),
-                  style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.error),
                 ),
               ],
             ),
@@ -444,7 +458,11 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
             FilledButton.icon(
               onPressed: () => Navigator.of(ctx).pop(true),
               icon: const Icon(Icons.restore_rounded, size: 18),
-              label: Text(s.t('استعادة الآن', 'Restore Now')),
+              label: Text(
+                isDifferentSchool
+                    ? s.t('استيراد البيانات الآن', 'Import Data Now')
+                    : s.t('استعادة الآن', 'Restore Now'),
+              ),
             ),
           ],
         ),
@@ -458,6 +476,8 @@ class _InstitutionSettingsScreenState extends ConsumerState<InstitutionSettingsS
         expectedInstitutionId: widget.institutionId,
         actorUserId: session?.userId,
         actorRole: session?.role ?? 'institution_owner',
+        allowDifferentInstitution: isDifferentSchool,
+        remapToExpectedInstitution: isDifferentSchool,
       );
 
       _initialized = false; // Re-hydrate InstitutionSettingsScreen fields from restored row

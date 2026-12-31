@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../domain/entities/institutional_entities.dart';
 
@@ -26,6 +27,8 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
   late final TabController _tabController;
   String? _selectedYearId;
   String _subjectScopeFilter = 'ALL';
+  String? _selectedDirectoryGradeId;
+  bool _showFlatAllSubjects = false;
 
   @override
   void initState() {
@@ -633,68 +636,193 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
     );
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final nameEnCtrl = TextEditingController(text: existing?.nameEn ?? '');
-    String? targetUnitId = existing?.stageUnitId ?? initialTargetUnitId;
+
+    final stageUnits = stagesAndGrades.where((u) => u.unitLevel == 'stage').toList();
+    final gradeUnits =
+        stagesAndGrades.where((u) => u.unitLevel == 'class' || u.unitLevel == 'level').toList();
+
+    // Multi-grade / multi-stage selection! Allows picking 2, 3, or all grades at once.
+    final selectedUnitIds = <String>{
+      if (existing?.stageUnitId != null)
+        existing!.stageUnitId!
+      else if (initialTargetUnitId != null)
+        initialTargetUnitId,
+    };
+    var isGeneralAllSchool = existing != null ? existing.stageUnitId == null : false;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text(existing == null
-              ? s.t('إضافة مادة دراسية وربطها بالمرحلة أو الصف', 'Add Subject (Link to Stage or Grade)')
-              : s.t('تعديل المادة الدراسية', 'Edit Subject')),
+              ? s.t('إضافة مادة دراسية وتحديد الصفوف المقرّرة فيها', 'Add Subject (Multi-Grade Selection)')
+              : s.t('تعديل المادة الدراسية أو تعميمها على صفوف إضافية', 'Edit Subject & Assign Grades')),
           content: SizedBox(
-            width: 450,
+            width: 540,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextField(
                     controller: nameCtrl,
                     decoration: InputDecoration(labelText: s.t('اسم المادة بالعربية *', 'Subject Name (AR) *')),
                   ),
                   const SizedBox(height: 10),
-                  TextField(
-                    controller: codeCtrl,
-                    decoration: InputDecoration(
-                      labelText: s.t('رمز المادة الفريد * (مثال: MTH-G7)', 'Unique Subject Code *'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: nameEnCtrl,
-                    decoration: InputDecoration(labelText: s.t('اسم المادة بالإنجليزية (اختياري)', 'Subject Name (EN)')),
-                  ),
-                  if (stagesAndGrades.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<String?>(
-                      value: stagesAndGrades.any((u) => u.id == targetUnitId) ? targetUnitId : null,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: s.t('المرحلة أو الصف المقرّر فيه المادة', 'Assigned Stage or Grade'),
-                        helperText: s.t(
-                          'اختر مرحلة لتعميم المادة على كل صفوفها، أو اختر صفاً محدداً لتخصيصها له.',
-                          'Choose a Stage to apply to all its grades, or pick a specific Grade.',
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: codeCtrl,
+                          decoration: InputDecoration(
+                            labelText: s.t('رمز المادة الأساسي * (مثال: MTH)', 'Base Subject Code *'),
+                          ),
                         ),
                       ),
-                      items: [
-                        DropdownMenuItem<String?>(
-                          value: null,
-                          child: Text(s.t('مادة عامة لجميع المراحل والصفوف', 'General (All Stages & Grades)'), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: nameEnCtrl,
+                          decoration: InputDecoration(
+                            labelText: s.t('الاسم بالإنجليزية (اختياري)', 'Subject Name (EN)'),
+                          ),
                         ),
-                        for (final u in stagesAndGrades)
-                          DropdownMenuItem<String?>(
-                            value: u.id,
-                            child: Text(
-                              u.unitLevel == 'stage'
-                                  ? '🏛 ${u.name} (${s.t("كامل المرحلة", "Whole Stage")})'
-                                  : '  └─ ${u.name}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                            ),
+                      ),
+                    ],
+                  ),
+                  if (stagesAndGrades.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      s.t(
+                        'حدّد الصفوف الدراسية المقرّر فيها هذه المادة (يمكنك اختيار صف واحد أو عدة صفوف معاً):',
+                        'Select one or multiple grades for this subject:',
+                      ),
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        FilterChip(
+                          label: Text(s.t('تعميم كـ مادة عامة لكل المدرسة', 'General (All School)')),
+                          selected: isGeneralAllSchool,
+                          onSelected: (v) => setDialogState(() {
+                            isGeneralAllSchool = v;
+                            if (v) selectedUnitIds.clear();
+                          }),
+                        ),
+                        if (gradeUnits.isNotEmpty)
+                          ActionChip(
+                            avatar: const Icon(Icons.done_all, size: 15),
+                            label: Text(s.t('تحديد كل الصفوف (${gradeUnits.length})', 'Select All Grades')),
+                            onPressed: () => setDialogState(() {
+                              isGeneralAllSchool = false;
+                              selectedUnitIds
+                                ..clear()
+                                ..addAll(gradeUnits.map((g) => g.id));
+                            }),
+                          ),
+                        for (final st in stageUnits)
+                          ActionChip(
+                            avatar: const Icon(Icons.layers_outlined, size: 15),
+                            label: Text('${s.t("صفوف", "Grades:")} ${st.name}'),
+                            onPressed: () => setDialogState(() {
+                              isGeneralAllSchool = false;
+                              final childGrades = gradeUnits.where((g) => g.parentId == st.id).toList();
+                              if (childGrades.isNotEmpty) {
+                                final allSelected = childGrades.every((g) => selectedUnitIds.contains(g.id));
+                                if (allSelected) {
+                                  for (final g in childGrades) {
+                                    selectedUnitIds.remove(g.id);
+                                  }
+                                } else {
+                                  for (final g in childGrades) {
+                                    selectedUnitIds.add(g.id);
+                                  }
+                                }
+                              } else {
+                                selectedUnitIds.add(st.id);
+                              }
+                            }),
+                          ),
+                        if (selectedUnitIds.isNotEmpty)
+                          ActionChip(
+                            label: Text(s.t('مسح التحديد', 'Clear')),
+                            onPressed: () => setDialogState(selectedUnitIds.clear),
                           ),
                       ],
-                      onChanged: (v) => setDialogState(() => targetUnitId = v),
                     ),
+                    if (!isGeneralAllSchool) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: SeasTheme.tokensOf(ctx).cardBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final st in stageUnits) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4, bottom: 4),
+                                child: Text(
+                                  st.name,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: SeasTheme.tokensOf(ctx).tealAccent,
+                                  ),
+                                ),
+                              ),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final g in gradeUnits.where((u) => u.parentId == st.id))
+                                    FilterChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(g.name, style: const TextStyle(fontSize: 12)),
+                                      selected: selectedUnitIds.contains(g.id),
+                                      onSelected: (checked) => setDialogState(() {
+                                        if (checked) {
+                                          selectedUnitIds.add(g.id);
+                                        } else {
+                                          selectedUnitIds.remove(g.id);
+                                        }
+                                      }),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                            ],
+                            if (gradeUnits.any((g) => g.parentId == null || !stageUnits.any((st) => st.id == g.parentId)))
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final g in gradeUnits.where(
+                                    (u) => u.parentId == null || !stageUnits.any((st) => st.id == u.parentId),
+                                  ))
+                                    FilterChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(g.name, style: const TextStyle(fontSize: 12)),
+                                      selected: selectedUnitIds.contains(g.id),
+                                      onSelected: (checked) => setDialogState(() {
+                                        if (checked) {
+                                          selectedUnitIds.add(g.id);
+                                        } else {
+                                          selectedUnitIds.remove(g.id);
+                                        }
+                                      }),
+                                    ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -704,15 +832,61 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
             TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
             FilledButton(
               onPressed: () async {
-                if (codeCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) return;
-                await ref.read(institutionalRepositoryProvider).upsertSubject(
-                      id: existing?.id,
+                final baseCode = codeCtrl.text.trim();
+                final cleanName = nameCtrl.text.trim();
+                final cleanEn = nameEnCtrl.text.trim().isEmpty ? null : nameEnCtrl.text.trim();
+                if (baseCode.isEmpty || cleanName.isEmpty) return;
+
+                final repo = ref.read(institutionalRepositoryProvider);
+                final targets = isGeneralAllSchool || selectedUnitIds.isEmpty
+                    ? <String?>[null]
+                    : selectedUnitIds.toList().cast<String?>();
+
+                if (existing != null) {
+                  // Update the existing subject row on the first target, and create copies for any extra newly checked grades!
+                  final primaryTarget = targets.first;
+                  await repo.upsertSubject(
+                    id: existing.id,
+                    institutionId: widget.institutionId,
+                    stageUnitId: primaryTarget,
+                    code: baseCode,
+                    name: cleanName,
+                    nameEn: cleanEn,
+                  );
+                  for (var i = 1; i < targets.length; i++) {
+                    final unitId = targets[i];
+                    final gRank = unitId == null
+                        ? i + 1
+                        : AcademicUnitSorter.gradeRank(
+                            stagesAndGrades.firstWhere((u) => u.id == unitId).name,
+                            fallbackOrder: i + 1,
+                          );
+                    await repo.upsertSubject(
                       institutionId: widget.institutionId,
-                      stageUnitId: targetUnitId,
-                      code: codeCtrl.text.trim(),
-                      name: nameCtrl.text.trim(),
-                      nameEn: nameEnCtrl.text.trim().isEmpty ? null : nameEnCtrl.text.trim(),
+                      stageUnitId: unitId,
+                      code: '$baseCode-G$gRank',
+                      name: cleanName,
+                      nameEn: cleanEn,
                     );
+                  }
+                } else {
+                  for (var i = 0; i < targets.length; i++) {
+                    final unitId = targets[i];
+                    String itemCode = baseCode;
+                    if (targets.length > 1 && unitId != null) {
+                      final unitObj = stagesAndGrades.firstWhere((u) => u.id == unitId);
+                      final gRank = AcademicUnitSorter.gradeRank(unitObj.name, fallbackOrder: i + 1);
+                      itemCode = '$baseCode-G${gRank < 100 ? gRank : (i + 1)}';
+                    }
+                    await repo.upsertSubject(
+                      institutionId: widget.institutionId,
+                      stageUnitId: unitId,
+                      code: itemCode,
+                      name: cleanName,
+                      nameEn: cleanEn,
+                    );
+                  }
+                }
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
               child: Text(s.save),
@@ -1401,15 +1575,127 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
   ) {
     final unitById = <String, AcademicUnitEntity>{for (final u in allUnits) u.id: u};
     final stages = allUnits.where((u) => u.unitLevel == 'stage').toList();
+    final grades = allUnits.where((u) => u.unitLevel == 'class' || u.unitLevel == 'level').toList();
+
+    final selectedGrade = _selectedDirectoryGradeId != null ? unitById[_selectedDirectoryGradeId!] : null;
+
+    // Drill-down View: Inside a Specific Grade!
+    if (selectedGrade != null) {
+      final gradeSubjects = AcademicUnitSorter.subjectsForUnit(
+        unitId: selectedGrade.id,
+        allUnits: allUnits,
+        allSubjects: subjects,
+        deduplicateByName: true,
+      );
+      final parentStage = selectedGrade.parentId != null ? unitById[selectedGrade.parentId!] : null;
+
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => setState(() => _selectedDirectoryGradeId = null),
+                        icon: const Icon(Icons.arrow_back, size: 17),
+                        label: Text(s.t('رجوع لجميع الصفوف', 'Back to Grades')),
+                      ),
+                      const SizedBox(width: 12),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${s.t("مواد", "Subjects of")} ${selectedGrade.name} (${gradeSubjects.length})',
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                          ),
+                          if (parentStage != null)
+                            Text(
+                              parentStage.name,
+                              style: TextStyle(fontSize: 12, color: tokens.textSecondary),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  FilledButton.icon(
+                    onPressed: () => unawaited(
+                      _openSubjectDialog(
+                        stagesAndGrades: stagesAndGrades,
+                        initialTargetUnitId: selectedGrade.id,
+                      ),
+                    ),
+                    icon: const Icon(Icons.add),
+                    label: Text(s.t('إضافة مادة لهذا الصف', 'Add Subject to Grade')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (gradeSubjects.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Center(
+                  child: Text(
+                    s.t('لا توجد مواد مقررة لهذا الصف بعد — اضغط «إضافة مادة لهذا الصف».',
+                        'No subjects assigned to this grade yet.'),
+                  ),
+                ),
+              ),
+            )
+          else
+            for (final subj in gradeSubjects)
+              Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: tokens.tealAccent.withAlpha(35),
+                    foregroundColor: tokens.primaryNavy,
+                    child: const Icon(Icons.menu_book_outlined),
+                  ),
+                  title: Text(subj.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(
+                    '${subj.code}'
+                    '${subj.nameEn != null ? " • ${subj.nameEn}" : ""}'
+                    ' • ${subj.stageUnitId == selectedGrade.id ? s.t("مخصّصة لهذا الصف", "Grade-specific") : (subj.stageUnitId != null && unitById[subj.stageUnitId!] != null ? unitById[subj.stageUnitId!]!.name : s.t("عامة للمدرسة", "School-wide"))}',
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.edit_outlined),
+                    onPressed: () => unawaited(
+                      _openSubjectDialog(stagesAndGrades: stagesAndGrades, existing: subj),
+                    ),
+                  ),
+                ),
+              ),
+        ],
+      );
+    }
+
+    // Grades-First View when "الكل" (or a Stage) is selected and grades exist!
+    final visibleGrades = _subjectScopeFilter == 'ALL'
+        ? grades
+        : grades.where((g) => g.parentId == _subjectScopeFilter).toList();
 
     final filtered = subjects.where((sb) {
       if (_subjectScopeFilter == 'ALL') return true;
       if (_subjectScopeFilter == 'GENERAL') return sb.stageUnitId == null;
       if (sb.stageUnitId == _subjectScopeFilter) return true;
-      // Also match subjects bound directly to grades inside this stage!
       final linkedUnit = sb.stageUnitId != null ? unitById[sb.stageUnitId!] : null;
       return linkedUnit?.parentId == _subjectScopeFilter;
     }).toList();
+
+    final showGradesDirectory =
+        !_showFlatAllSubjects && _subjectScopeFilter != 'GENERAL' && visibleGrades.isNotEmpty;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1418,15 +1704,35 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
           spacing: 10,
           runSpacing: 8,
           alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              s.t('دليل المواد الدراسية (${filtered.length})', 'Subjects Directory (${filtered.length})'),
+              showGradesDirectory
+                  ? s.t('دليل المواد حسب الصفوف الدراسية (${visibleGrades.length} صف)', 'Subjects Directory by Grade')
+                  : s.t('دليل المواد الدراسية (${filtered.length})', 'Subjects Directory (${filtered.length})'),
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
             ),
-            FilledButton.icon(
-              onPressed: () => unawaited(_openSubjectDialog(stagesAndGrades: stagesAndGrades)),
-              icon: const Icon(Icons.add),
-              label: Text(s.t('إضافة مادة دراسية', 'Add Subject')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (grades.isNotEmpty && _subjectScopeFilter != 'GENERAL')
+                  FilterChip(
+                    avatar: Icon(_showFlatAllSubjects ? Icons.grid_view_rounded : Icons.list_rounded, size: 16),
+                    label: Text(
+                      _showFlatAllSubjects
+                          ? s.t('العرض حسب الصفوف', 'Group by Grades')
+                          : s.t('عرض كل المواد كقائمة', 'Flat List View'),
+                    ),
+                    selected: _showFlatAllSubjects,
+                    onSelected: (v) => setState(() => _showFlatAllSubjects = v),
+                  ),
+                FilledButton.icon(
+                  onPressed: () => unawaited(_openSubjectDialog(stagesAndGrades: stagesAndGrades)),
+                  icon: const Icon(Icons.add),
+                  label: Text(s.t('إضافة مادة دراسية', 'Add Subject')),
+                ),
+              ],
             ),
           ],
         ),
@@ -1436,25 +1742,129 @@ class _AcademicStructureScreenState extends ConsumerState<AcademicStructureScree
           runSpacing: 6,
           children: [
             ChoiceChip(
-              label: Text(s.t('الكل (${subjects.length})', 'All (${subjects.length})')),
+              label: Text(s.t('الكل (${grades.isNotEmpty ? "${grades.length} صف" : "${subjects.length}"})', 'All')),
               selected: _subjectScopeFilter == 'ALL',
-              onSelected: (_) => setState(() => _subjectScopeFilter = 'ALL'),
-            ),
-            ChoiceChip(
-              label: Text(s.t('عام لجميع المراحل', 'General')),
-              selected: _subjectScopeFilter == 'GENERAL',
-              onSelected: (_) => setState(() => _subjectScopeFilter = 'GENERAL'),
+              onSelected: (_) => setState(() {
+                _subjectScopeFilter = 'ALL';
+                _selectedDirectoryGradeId = null;
+              }),
             ),
             for (final st in stages)
               ChoiceChip(
                 label: Text(st.name),
                 selected: _subjectScopeFilter == st.id,
-                onSelected: (_) => setState(() => _subjectScopeFilter = st.id),
+                onSelected: (_) => setState(() {
+                  _subjectScopeFilter = st.id;
+                  _selectedDirectoryGradeId = null;
+                }),
               ),
+            ChoiceChip(
+              label: Text(s.t('عام لجميع المراحل', 'General')),
+              selected: _subjectScopeFilter == 'GENERAL',
+              onSelected: (_) => setState(() {
+                _subjectScopeFilter = 'GENERAL';
+                _selectedDirectoryGradeId = null;
+              }),
+            ),
           ],
         ),
         const SizedBox(height: 12),
-        if (filtered.isEmpty)
+        if (showGradesDirectory) ...[
+          for (final g in visibleGrades)
+            Builder(
+              builder: (context) {
+                final gSubjs = AcademicUnitSorter.subjectsForUnit(
+                  unitId: g.id,
+                  allUnits: allUnits,
+                  allSubjects: subjects,
+                  deduplicateByName: true,
+                );
+                final parentSt = g.parentId != null ? unitById[g.parentId!] : null;
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => setState(() => _selectedDirectoryGradeId = g.id),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: tokens.primaryNavy.withAlpha(24),
+                            foregroundColor: tokens.primaryNavy,
+                            child: Text(
+                              '${AcademicUnitSorter.gradeRank(g.name, fallbackOrder: 0) < 100 ? AcademicUnitSorter.gradeRank(g.name, fallbackOrder: 0) : "#"}',
+                              style: const TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        g.name,
+                                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                                      ),
+                                    ),
+                                    SeasStatusPill(
+                                      label: '${gSubjs.length} ${s.t("مواد", "subjects")}',
+                                      color: gSubjs.isEmpty ? tokens.warning : tokens.tealAccent,
+                                      icon: Icons.menu_book_rounded,
+                                    ),
+                                  ],
+                                ),
+                                if (parentSt != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      parentSt.name,
+                                      style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
+                                    ),
+                                  ),
+                                if (gSubjs.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 5,
+                                    runSpacing: 4,
+                                    children: [
+                                      for (final sb in gSubjs.take(6))
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: tokens.subtleSurface,
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Text(sb.name, style: const TextStyle(fontSize: 11)),
+                                        ),
+                                      if (gSubjs.length > 6)
+                                        Text(
+                                          '+${gSubjs.length - 6}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: tokens.tealAccent,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Icon(Icons.arrow_forward_ios_rounded, size: 15, color: tokens.textSecondary),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+        ] else if (filtered.isEmpty)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(24),

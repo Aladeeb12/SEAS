@@ -149,6 +149,17 @@ class SubjectEntity {
     required this.updatedAtUtc,
   });
 
+  /// Returns all explicitly linked Stage/Grade UUIDs (supports single UUID or comma-separated list).
+  List<String> get linkedUnitIds {
+    final raw = stageUnitId?.trim();
+    if (raw == null || raw.isEmpty) return const <String>[];
+    return raw
+        .split(',')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+  }
+
   Map<String, dynamic> toSupabaseJson() => <String, dynamic>{
         'id': id,
         'institution_id': institutionId,
@@ -347,4 +358,319 @@ class AuditLogEntity {
     this.metadataJson = '{}',
     required this.createdAtUtc,
   });
+}
+
+/// Canonical educational hierarchy sorter & scope resolver across **SEAS OMR**.
+///
+/// Guarantees logical school progression everywhere (`Stage: KG -> Primary -> Prep -> Secondary`,
+/// `Grades: 1 -> 2 -> ... -> 12`, `Sections: أ -> ب -> ج -> د`) regardless of creation order or
+/// Arabic alphabetical order, and provides strict teacher unit-expansion & grade-subject matching.
+class AcademicUnitSorter {
+  const AcademicUnitSorter._();
+
+  static String normalizeArabic(String input) {
+    return input
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+        .replaceAll(RegExp(r'[أإآٱ]'), 'ا')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ؤ', 'و')
+        .replaceAll('ئ', 'ي');
+  }
+
+  static int stageRank(String rawName) {
+    final n = normalizeArabic(rawName);
+    if (n.contains('روضه') || n.contains('تمهيد') || n.contains('kg') || n.contains('kinder')) {
+      return 0;
+    }
+    if (n.contains('ابتداي') || n.contains('ابتدائ') || n.contains('اساسي') || n.contains('primary') || n.contains('element')) {
+      return 1;
+    }
+    if (n.contains('اعداد') || n.contains('متوسط') || n.contains('prep') || n.contains('middle')) {
+      return 2;
+    }
+    if (n.contains('ثانو') || n.contains('second') || n.contains('high')) {
+      return 3;
+    }
+    if (n.contains('معهد') || n.contains('دبلوم') || n.contains('جامع') || n.contains('instit')) {
+      return 4;
+    }
+    return 9;
+  }
+
+  static int gradeRank(String rawName, {int fallbackOrder = 999}) {
+    final n = normalizeArabic(rawName);
+
+    // 1. Explicit secondary ordinals (Grades 10..12)
+    if (n.contains('ثانو')) {
+      if (n.contains('ثالث') || RegExp(r'(^|\D)12(\D|$)').hasMatch(n)) return 12;
+      if (n.contains('ثاني') || RegExp(r'(^|\D)11(\D|$)').hasMatch(n)) return 11;
+      if (n.contains('اول') || n.contains('عاشر') || RegExp(r'(^|\D)10(\D|$)').hasMatch(n)) return 10;
+    }
+
+    // 2. Explicit preparatory / middle ordinals (Grades 7..9)
+    if (n.contains('اعداد') || n.contains('متوسط')) {
+      if (n.contains('تاسع') || n.contains('ثالث') || RegExp(r'(^|\D)9(\D|$)').hasMatch(n)) return 9;
+      if (n.contains('ثامن') || n.contains('ثاني') || RegExp(r'(^|\D)8(\D|$)').hasMatch(n)) return 8;
+      if (n.contains('سابع') || n.contains('اول') || RegExp(r'(^|\D)7(\D|$)').hasMatch(n)) return 7;
+    }
+
+    // 3. Compound ordinals 11 & 12 MUST be checked before 1 & 2!
+    if (n.contains('ثاني عشر') || n.contains('الثاني عشر') || RegExp(r'(^|\D)12(\D|$)').hasMatch(n)) {
+      return 12;
+    }
+    if (n.contains('حادي عشر') || n.contains('احد عشر') || RegExp(r'(^|\D)11(\D|$)').hasMatch(n)) {
+      return 11;
+    }
+    if (n.contains('عاشر') || RegExp(r'(^|\D)10(\D|$)').hasMatch(n)) return 10;
+    if (n.contains('تاسع') || RegExp(r'(^|\D)9(\D|$)').hasMatch(n)) return 9;
+    if (n.contains('ثامن') || RegExp(r'(^|\D)8(\D|$)').hasMatch(n)) return 8;
+    if (n.contains('سابع') || RegExp(r'(^|\D)7(\D|$)').hasMatch(n)) return 7;
+    if (n.contains('سادس') || RegExp(r'(^|\D)6(\D|$)').hasMatch(n)) return 6;
+    if (n.contains('خامس') || RegExp(r'(^|\D)5(\D|$)').hasMatch(n)) return 5;
+    if (n.contains('رابع') || RegExp(r'(^|\D)4(\D|$)').hasMatch(n)) return 4;
+    if (n.contains('ثالث') || RegExp(r'(^|\D)3(\D|$)').hasMatch(n)) return 3;
+    if (n.contains('ثاني') || RegExp(r'(^|\D)2(\D|$)').hasMatch(n)) return 2;
+    if (n.contains('اول') || RegExp(r'(^|\D)1(\D|$)').hasMatch(n)) return 1;
+    if (n.contains('تمهيد') || n.contains('روضه')) return 0;
+
+    return fallbackOrder > 0 ? 100 + fallbackOrder : 999;
+  }
+
+  static int sectionRank(String rawName, {int fallbackOrder = 999}) {
+    final n = normalizeArabic(rawName);
+    String token = n;
+    final secMatch = RegExp(r'(?:شعبه|section|فصل)\s*([ا-يa-z0-9]+)').firstMatch(n);
+    if (secMatch != null) {
+      token = secMatch.group(1)!;
+    } else if (n.contains('-')) {
+      token = n.split('-').last.trim();
+    } else {
+      final parts = n.split(RegExp(r'\s+'));
+      if (parts.isNotEmpty) token = parts.last.trim();
+    }
+
+    const arLetters = <String, int>{
+      'ا': 1,
+      'ب': 2,
+      'ج': 3,
+      'د': 4,
+      'ه': 5,
+      'و': 6,
+      'ز': 7,
+      'ح': 8,
+      'ط': 9,
+      'ي': 10,
+      'a': 1,
+      'b': 2,
+      'c': 3,
+      'd': 4,
+      'e': 5,
+      'f': 6,
+    };
+    if (arLetters.containsKey(token)) return arLetters[token]!;
+    final parsedNum = int.tryParse(token);
+    if (parsedNum != null) return parsedNum;
+    return fallbackOrder > 0 ? 100 + fallbackOrder : 999;
+  }
+
+  /// Returns units ordered canonically:
+  /// 1. Stages (`ابتدائية -> إعدادية -> ثانوية`)
+  /// 2. Each Grade (`1 -> 2 -> ... -> 12`) immediately followed by its ordered Sections (`أ -> ب -> ج`)
+  /// 3. Any orphan Sections ordered cleanly at the end.
+  static List<AcademicUnitEntity> sortUnits(List<AcademicUnitEntity> units) {
+    if (units.length <= 1) return List<AcademicUnitEntity>.from(units);
+    final byId = <String, AcademicUnitEntity>{for (final u in units) u.id: u};
+
+    final stages = units.where((u) => u.unitLevel == 'stage').toList()
+      ..sort((a, b) {
+        final c1 = stageRank(a.name).compareTo(stageRank(b.name));
+        if (c1 != 0) return c1;
+        final c2 = a.displayOrder.compareTo(b.displayOrder);
+        return c2 != 0 ? c2 : a.name.compareTo(b.name);
+      });
+
+    final stageOrderById = <String, int>{
+      for (var i = 0; i < stages.length; i++) stages[i].id: i,
+    };
+
+    int resolveStageIndex(AcademicUnitEntity u) {
+      if (u.parentId != null && stageOrderById.containsKey(u.parentId)) {
+        return stageOrderById[u.parentId!]!;
+      }
+      final parent = u.parentId != null ? byId[u.parentId!] : null;
+      if (parent != null && parent.parentId != null && stageOrderById.containsKey(parent.parentId)) {
+        return stageOrderById[parent.parentId!]!;
+      }
+      return stageRank(u.name);
+    }
+
+    final grades = units.where((u) => u.unitLevel == 'class' || u.unitLevel == 'level').toList()
+      ..sort((a, b) {
+        final g1 = gradeRank(a.name, fallbackOrder: a.displayOrder);
+        final g2 = gradeRank(b.name, fallbackOrder: b.displayOrder);
+        // Primary sort by true numerical grade 1..12, with stage index as tiebreaker
+        final s1 = resolveStageIndex(a).compareTo(resolveStageIndex(b));
+        if (s1 != 0 && (g1 >= 100 || g2 >= 100)) return s1;
+        final cg = g1.compareTo(g2);
+        if (cg != 0) return cg;
+        if (s1 != 0) return s1;
+        final cd = a.displayOrder.compareTo(b.displayOrder);
+        return cd != 0 ? cd : a.name.compareTo(b.name);
+      });
+
+    final sections = units.where((u) => u.unitLevel == 'section').toList();
+    final sectionsByParent = <String, List<AcademicUnitEntity>>{};
+    final gradeIds = grades.map((g) => g.id).toSet();
+    final orphanSections = <AcademicUnitEntity>[];
+
+    for (final sec in sections) {
+      if (sec.parentId != null && gradeIds.contains(sec.parentId)) {
+        sectionsByParent.putIfAbsent(sec.parentId!, () => <AcademicUnitEntity>[]).add(sec);
+      } else {
+        orphanSections.add(sec);
+      }
+    }
+
+    int compareSections(AcademicUnitEntity a, AcademicUnitEntity b) {
+      final g1 = gradeRank(a.name, fallbackOrder: 0);
+      final g2 = gradeRank(b.name, fallbackOrder: 0);
+      if (g1 != g2 && g1 < 100 && g2 < 100) return g1.compareTo(g2);
+      final r1 = sectionRank(a.name, fallbackOrder: a.displayOrder);
+      final r2 = sectionRank(b.name, fallbackOrder: b.displayOrder);
+      final cr = r1.compareTo(r2);
+      if (cr != 0) return cr;
+      final cd = a.displayOrder.compareTo(b.displayOrder);
+      return cd != 0 ? cd : a.name.compareTo(b.name);
+    }
+
+    for (final list in sectionsByParent.values) {
+      list.sort(compareSections);
+    }
+    orphanSections.sort(compareSections);
+
+    final others = units
+        .where(
+          (u) =>
+              u.unitLevel != 'stage' &&
+              u.unitLevel != 'class' &&
+              u.unitLevel != 'level' &&
+              u.unitLevel != 'section',
+        )
+        .toList();
+
+    return <AcademicUnitEntity>[
+      ...stages,
+      for (final g in grades) ...[
+        g,
+        ...?sectionsByParent[g.id],
+      ],
+      ...orphanSections,
+      ...others,
+    ];
+  }
+
+  /// Expands a teacher's directly assigned `academicUnitId`s:
+  /// - A Section assignment stays strictly scoped to that Section (plus parent Grade lookup when needed).
+  /// - A Grade (`class`/`level`) assignment automatically covers its child Sections.
+  /// - A Stage assignment covers its child Grades and Sections.
+  static Set<String> expandAssignedUnitIds({
+    required Iterable<String> directUnitIds,
+    required List<AcademicUnitEntity> allUnits,
+  }) {
+    final expanded = <String>{...directUnitIds};
+    if (expanded.isEmpty) return expanded;
+
+    // Expand stage -> child grades
+    for (final u in allUnits) {
+      if ((u.unitLevel == 'class' || u.unitLevel == 'level') &&
+          u.parentId != null &&
+          expanded.contains(u.parentId)) {
+        expanded.add(u.id);
+      }
+    }
+    // Expand grade -> child sections
+    for (final u in allUnits) {
+      if (u.unitLevel == 'section' && u.parentId != null && expanded.contains(u.parentId)) {
+        expanded.add(u.id);
+      }
+    }
+    return expanded;
+  }
+
+  /// Checks whether an assignment on `assignedUnitId` applies to `targetUnitId`
+  /// (exact match OR `assignedUnitId` is an ancestor Grade/Stage of `targetUnitId`).
+  static bool assignmentCoversUnit({
+    required String assignedUnitId,
+    required String targetUnitId,
+    required Map<String, AcademicUnitEntity> unitById,
+  }) {
+    if (assignedUnitId == targetUnitId) return true;
+    var current = unitById[targetUnitId];
+    var hops = 0;
+    while (current?.parentId != null && hops < 4) {
+      if (current!.parentId == assignedUnitId) return true;
+      current = unitById[current.parentId!];
+      hops++;
+    }
+    return false;
+  }
+
+  /// Resolves active subjects applicable to `unitId` (Section, Grade, or Stage),
+  /// deduplicating subjects that share the same normalized name (preferring the most
+  /// specific Grade-level subject over Stage-level or General subjects).
+  static List<SubjectEntity> subjectsForUnit({
+    required String? unitId,
+    required List<AcademicUnitEntity> allUnits,
+    required List<SubjectEntity> allSubjects,
+    bool deduplicateByName = true,
+  }) {
+    final active = allSubjects.where((s) => s.isActive).toList();
+    if (unitId == null || unitId.isEmpty) {
+      if (!deduplicateByName) return active;
+      final seen = <String>{};
+      return [
+        for (final sb in active)
+          if (seen.add(normalizeArabic(sb.name))) sb,
+      ];
+    }
+
+    final byId = <String, AcademicUnitEntity>{for (final u in allUnits) u.id: u};
+    final lineage = <String>[];
+    String? cursor = unitId;
+    var guard = 0;
+    while (cursor != null && guard < 4) {
+      lineage.add(cursor);
+      cursor = byId[cursor]?.parentId;
+      guard++;
+    }
+
+    int specificity(SubjectEntity sb) {
+      final ids = sb.linkedUnitIds;
+      if (ids.isEmpty) return 99;
+      var best = -1;
+      for (final linkedId in ids) {
+        final idx = lineage.indexOf(linkedId);
+        if (idx >= 0 && (best == -1 || idx < best)) {
+          best = idx;
+        }
+      }
+      return best;
+    }
+
+    final matching = active.where((sb) => specificity(sb) >= 0).toList()
+      ..sort((a, b) {
+        final c = specificity(a).compareTo(specificity(b));
+        return c != 0 ? c : a.name.compareTo(b.name);
+      });
+
+    if (!deduplicateByName) return matching;
+    final seenNames = <String>{};
+    return <SubjectEntity>[
+      for (final sb in matching)
+        if (seenNames.add(normalizeArabic(sb.name))) sb,
+    ];
+  }
 }

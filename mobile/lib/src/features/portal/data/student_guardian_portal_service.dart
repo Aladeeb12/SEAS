@@ -92,33 +92,19 @@ class StudentGuardianPortalService {
     final results = <PortalPublishedResult>[];
 
     if (activeStudent != null) {
-      // 2. Load exam schedules (if permitted)
+      // 2. Load exam schedules & results WITHOUT brittle PostgREST implicit FK embedding
+      //    (prevents HTTP 400 PGRST200/PGRST201 across all schema revisions!)
+      List<Map<String, dynamic>> assignRows = const <Map<String, dynamic>>[];
       if (activeStudent.canViewSchedule) {
-        final assignRows = await _backend.data.selectRows(
+        assignRows = await _backend.data.selectRows(
           table: 'student_exam_assignments',
           accessToken: token,
           filters: <String, String>{'student_id': 'eq.${activeStudent.studentId}'},
-          select:
-              'attempt_number,assignment_status,exams(id,title,subject_name,exam_date,duration_minutes)',
+          select: 'exam_id,attempt_number,assignment_status',
         );
-        for (final row in assignRows) {
-          final ex = row['exams'] as Map<String, dynamic>?;
-          if (ex == null) continue;
-          schedules.add(
-            PortalExamSchedule(
-              examId: ex['id'] as String,
-              examTitle: (ex['title'] as String?) ?? '',
-              subjectName: (ex['subject_name'] as String?) ?? '',
-              examDateIso: (ex['exam_date'] as String?) ?? '',
-              durationMinutes: (ex['duration_minutes'] as num?)?.toInt() ?? 60,
-              attemptNumber: (row['attempt_number'] as num?)?.toInt() ?? 1,
-              assignmentStatus: (row['assignment_status'] as String?) ?? 'assigned',
-            ),
-          );
-        }
       }
 
-      // 3. Load published, approved, non-excluded official results (respecting active result holds!)
+      List<Map<String, dynamic>> resRows = const <Map<String, dynamic>>[];
       if (activeStudent.canViewResults) {
         final activeHolds = await _backend.data.selectRows(
           table: 'student_result_holds',
@@ -131,37 +117,80 @@ class StudentGuardianPortalService {
           limit: 1,
         );
         if (activeHolds.isEmpty) {
-          final resRows = await _backend.data.selectRows(
+          resRows = await _backend.data.selectRows(
             table: 'student_exam_results',
             accessToken: token,
             filters: <String, String>{'student_id': 'eq.${activeStudent.studentId}'},
             select:
-                'id,exam_id,scoring_policy_used,approved_attempts_count,official_score,official_total_marks,official_percentage,used_percentage_normalization,exams(title,subject_name,exam_date)',
+                'id,exam_id,scoring_policy_used,approved_attempts_count,official_score,official_total_marks,official_percentage,used_percentage_normalization',
           );
-          for (final row in resRows) {
-            final ex = row['exams'] as Map<String, dynamic>?;
-            final score = (row['official_score'] as num?)?.toDouble();
-            final total = (row['official_total_marks'] as num?)?.toDouble();
-            final pct = (row['official_percentage'] as num?)?.toDouble();
-            if (score == null || total == null || pct == null) continue;
-            results.add(
-              PortalPublishedResult(
-                resultId: row['id'] as String,
-                examId: row['exam_id'] as String,
-                examTitle: (ex?['title'] as String?) ?? '',
-                subjectName: (ex?['subject_name'] as String?) ?? '',
-                examDateIso: (ex?['exam_date'] as String?) ?? '',
-                scoringPolicyUsed: (row['scoring_policy_used'] as String?) ?? 'HIGHEST_APPROVED',
-                approvedAttemptsCount: (row['approved_attempts_count'] as num?)?.toInt() ?? 1,
-                officialScore: score,
-                officialTotalMarks: total,
-                officialPercentage: pct,
-                usedPercentageNormalization:
-                    (row['used_percentage_normalization'] as bool?) ?? false,
-              ),
-            );
-          }
         }
+      }
+
+      final examIds = <String>{
+        for (final r in assignRows)
+          if (r['exam_id'] is String && (r['exam_id'] as String).isNotEmpty) r['exam_id'] as String,
+        for (final r in resRows)
+          if (r['exam_id'] is String && (r['exam_id'] as String).isNotEmpty) r['exam_id'] as String,
+      };
+      final examMap = <String, Map<String, dynamic>>{};
+      if (examIds.isNotEmpty) {
+        try {
+          final examRows = await _backend.data.selectRows(
+            table: 'exams',
+            accessToken: token,
+            filters: <String, String>{'id': 'in.(${examIds.join(",")})'},
+            select: 'id,title,subject_name,exam_date,duration_minutes',
+          );
+          for (final ex in examRows) {
+            final id = ex['id']?.toString() ?? '';
+            if (id.isNotEmpty) examMap[id] = ex;
+          }
+        } catch (_) {
+          // Graceful fallback if exams metadata is restricted
+        }
+      }
+
+      for (final row in assignRows) {
+        final exId = (row['exam_id'] as String?) ?? '';
+        if (exId.isEmpty) continue;
+        final ex = examMap[exId];
+        schedules.add(
+          PortalExamSchedule(
+            examId: exId,
+            examTitle: (ex?['title'] as String?) ?? 'اختبار',
+            subjectName: (ex?['subject_name'] as String?) ?? '',
+            examDateIso: (ex?['exam_date'] as String?) ?? '',
+            durationMinutes: (ex?['duration_minutes'] as num?)?.toInt() ?? 60,
+            attemptNumber: (row['attempt_number'] as num?)?.toInt() ?? 1,
+            assignmentStatus: (row['assignment_status'] as String?) ?? 'assigned',
+          ),
+        );
+      }
+
+      for (final row in resRows) {
+        final exId = (row['exam_id'] as String?) ?? '';
+        final ex = examMap[exId];
+        final score = (row['official_score'] as num?)?.toDouble();
+        final total = (row['official_total_marks'] as num?)?.toDouble();
+        final pct = (row['official_percentage'] as num?)?.toDouble();
+        if (score == null || total == null || pct == null) continue;
+        results.add(
+          PortalPublishedResult(
+            resultId: row['id'] as String,
+            examId: exId,
+            examTitle: (ex?['title'] as String?) ?? 'نتيجة اختبار معتمد',
+            subjectName: (ex?['subject_name'] as String?) ?? '',
+            examDateIso: (ex?['exam_date'] as String?) ?? '',
+            scoringPolicyUsed: (row['scoring_policy_used'] as String?) ?? 'HIGHEST_APPROVED',
+            approvedAttemptsCount: (row['approved_attempts_count'] as num?)?.toInt() ?? 1,
+            officialScore: score,
+            officialTotalMarks: total,
+            officialPercentage: pct,
+            usedPercentageNormalization:
+                (row['used_percentage_normalization'] as bool?) ?? false,
+          ),
+        );
       }
     }
 

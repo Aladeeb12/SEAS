@@ -27,6 +27,7 @@ import '../../../pilot_ops/presentation/screens/attendance_screen.dart';
 import '../../../pilot_ops/presentation/screens/homework_screen.dart';
 import '../../../pilot_ops/presentation/screens/notes_and_notifications_screen.dart';
 import '../../../pilot_ops/presentation/screens/timetable_screen.dart';
+import '../../../reports/presentation/screens/gradebook_screen.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
 import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 
@@ -94,7 +95,7 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                         ),
                         Text(
-                          '$instName • ${s.isArabic ? session.appRole.labelAr : session.appRole.labelEn}',
+                          '$instName (${widget.institution?.code ?? session.institutionCode}) • ${s.isArabic ? session.appRole.labelAr : session.appRole.labelEn}',
                           style: TextStyle(fontSize: 12, color: tokens.textSecondary),
                         ),
                       ],
@@ -107,6 +108,31 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                 ],
               ),
               const SizedBox(height: 12),
+              if (session.memberships.length > 1) ...[
+                for (final m in session.memberships)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(
+                      m.institutionId == session.institutionId
+                          ? Icons.check_circle_rounded
+                          : Icons.school_outlined,
+                      color: m.institutionId == session.institutionId
+                          ? tokens.tealAccent
+                          : tokens.textSecondary,
+                    ),
+                    title: Text(m.institutionName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: Text('${s.t("رمز المدرسة", "Code")}: ${m.institutionCode}'),
+                    onTap: m.institutionId == session.institutionId
+                        ? null
+                        : () async {
+                            Navigator.of(ctx).pop();
+                            await ref
+                                .read(authSessionProvider.notifier)
+                                .switchActiveInstitution(m.institutionId);
+                          },
+                  ),
+                const Divider(height: 12),
+              ],
               ListTile(
                 leading: Icon(session.hasCloudToken ? Icons.cloud_sync_outlined : Icons.sync_outlined),
                 title: Text(s.t('مزامنة الدرجات والحضور الآن', 'Sync Grades & Attendance')),
@@ -264,6 +290,7 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                               body: NotesAndNotificationsScreen(
                                 institutionId: session.institutionId,
                                 currentUserId: session.userId,
+                                filterTeacherId: session.userId,
                                 canManageNotes: p.manageNotes,
                                 canViewSensitiveNotes: p.viewSensitiveNotes,
                               ),
@@ -338,6 +365,11 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                               icon: const Icon(Icons.menu_book_outlined, size: 17),
                               label: Text(s.t('الواجبات', 'Homework')),
                             ),
+                            ButtonSegment<int>(
+                              value: 2,
+                              icon: const Icon(Icons.grading_outlined, size: 17),
+                              label: Text(s.t('الدرجات', 'Grades')),
+                            ),
                           ],
                           selected: <int>{_classroomSegment},
                           onSelectionChanged: (sel) => setState(() => _classroomSegment = sel.first),
@@ -351,13 +383,19 @@ class _TeacherMobileCompanionShellState extends ConsumerState<TeacherMobileCompa
                                 canApprove: p.approveAttendance,
                                 filterTeacherId: session.userId,
                               )
-                            : HomeworkScreen(
-                                institutionId: session.institutionId,
-                                currentUserId: session.userId,
-                                canManage: p.manageHomework,
-                                canGrade: p.gradeHomework || p.approveHomework,
-                                isOversightOnly: false,
-                              ),
+                            : _classroomSegment == 1
+                                ? HomeworkScreen(
+                                    institutionId: session.institutionId,
+                                    currentUserId: session.userId,
+                                    canManage: p.manageHomework,
+                                    canGrade: p.gradeHomework || p.approveHomework,
+                                    isOversightOnly: false,
+                                  )
+                                : GradebookScreen(
+                                    institutionId: session.institutionId,
+                                    currentUserId: session.userId,
+                                    filterTeacherId: session.userId,
+                                  ),
                       ),
                     ],
                   ),

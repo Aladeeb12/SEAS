@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
@@ -20,8 +21,8 @@ import '../../domain/entities/question_item_entity.dart';
 /// Teacher & Subject-Scoped Question Bank Screen.
 ///
 /// Strict Cohesive Linkage:
-/// - Teachers ONLY view, create, edit, and import questions linked to their own account
-///   and their actively assigned subjects (`teacher_assignments`).
+/// - Teachers ONLY view, create, edit, and import questions & question groups linked to their own account
+///   and their actively assigned subjects & classes (`teacher_assignments`).
 /// - Administrators & Exam Managers (`canViewAllTeachers = true`) can inspect & filter
 ///   across teachers and subjects with clear teacher attribution on every question.
 class QuestionBankScreen extends ConsumerStatefulWidget {
@@ -61,11 +62,12 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
     super.dispose();
   }
 
-  Future<void> _openCreateQuestionGroupDialog({
+  Future<void> _openCreateOrEditQuestionGroupDialog({
     required List<SubjectEntity> allowedSubjects,
     required List<AcademicUnitEntity> allowedUnits,
     required List<TeacherProfileEntity> teachers,
     required TeacherProfileEntity? myTeacherProfile,
+    QuestionGroupEntity? existing,
   }) async {
     final s = SeasStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
@@ -85,20 +87,34 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
       return;
     }
 
-    var yearId = years.firstWhere((y) => y.isCurrent, orElse: () => years.first).id;
-    var subjectId = allowedSubjects.first.id;
-    String? unitId = allowedUnits.isNotEmpty ? allowedUnits.first.id : null;
-    String? teacherProfileId = widget.canViewAllTeachers
-        ? (teachers.isNotEmpty ? teachers.first.id : null)
-        : myTeacherProfile?.id;
-    final titleCtrl = TextEditingController();
-    final periodCtrl = TextEditingController(text: s.t('الشهر الأول', 'Month 1'));
+    var yearId = existing?.academicYearId ??
+        years.firstWhere((y) => y.isCurrent, orElse: () => years.first).id;
+    var subjectId = (existing != null && allowedSubjects.any((sb) => sb.id == existing.subjectId))
+        ? existing.subjectId
+        : allowedSubjects.first.id;
+    String? unitId = existing != null
+        ? existing.academicUnitId
+        : (allowedUnits.isNotEmpty ? allowedUnits.first.id : null);
+    String? teacherProfileId = existing != null
+        ? existing.teacherProfileId
+        : (widget.canViewAllTeachers
+            ? (teachers.isNotEmpty ? teachers.first.id : null)
+            : myTeacherProfile?.id);
+    final titleCtrl = TextEditingController(text: existing?.title ?? '');
+    final periodCtrl = TextEditingController(
+      text: existing?.periodLabel ?? s.t('الشهر الأول', 'Month 1'),
+    );
+    var isSaving = false;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: Text(s.t('إنشاء مجموعة أسئلة مرتبطة بالمادة والمعلم', 'Create Linked Question Group')),
+          title: Text(
+            existing == null
+                ? s.t('إنشاء مجموعة أسئلة مرتبطة بالمادة والمعلم', 'Create Linked Question Group')
+                : s.t('تعديل مجموعة الأسئلة', 'Edit Question Group'),
+          ),
           content: SizedBox(
             width: 480,
             child: SingleChildScrollView(
@@ -136,47 +152,54 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    value: yearId,
-                    decoration: InputDecoration(labelText: s.t('السنة الدراسية *', 'Academic Year *')),
-                    items: [for (final y in years) DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('السنة الدراسية *', 'Academic Year *'),
+                    value: years.any((y) => y.id == yearId) ? yearId : years.first.id,
+                    options: [
+                      for (final y in years) SeasSelectOption<String>(value: y.id, label: y.name),
+                    ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => yearId = v);
                     },
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('المادة الدراسية *', 'Subject *'),
                     value: subjectId,
-                    decoration: InputDecoration(labelText: s.t('المادة الدراسية *', 'Subject *')),
-                    items: [for (final sb in allowedSubjects) DropdownMenuItem<String>(value: sb.id, child: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
+                    options: [
+                      for (final sb in allowedSubjects)
+                        SeasSelectOption<String>(value: sb.id, label: sb.name),
+                    ],
                     onChanged: (v) {
                       if (v != null) setDlg(() => subjectId = v);
                     },
                   ),
                   if (allowedUnits.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String?>(
-                      isExpanded: true,
+                    SeasSearchableSelect<String?>(
+                      labelText: s.t('الصف / الشعبة', 'Class / Section'),
                       value: allowedUnits.any((u) => u.id == unitId) ? unitId : null,
-                      decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
-                      items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('عام', 'General'), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        for (final u in allowedUnits) DropdownMenuItem<String?>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      options: [
+                        if (widget.canViewAllTeachers)
+                          SeasSelectOption<String?>(value: null, label: s.t('عام', 'General')),
+                        for (final u in allowedUnits)
+                          SeasSelectOption<String?>(value: u.id, label: u.name),
                       ],
                       onChanged: (v) => setDlg(() => unitId = v),
                     ),
                   ],
                   if (widget.canViewAllTeachers && teachers.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String?>(
-                      isExpanded: true,
+                    SeasSearchableSelect<String?>(
+                      labelText: s.t('المعلم المسؤول', 'Responsible Teacher'),
                       value: teachers.any((t) => t.id == teacherProfileId) ? teacherProfileId : null,
-                      decoration: InputDecoration(labelText: s.t('المعلم المسؤول', 'Responsible Teacher')),
-                      items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('عام للمؤسسة', 'Institutional'), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        for (final t in teachers) DropdownMenuItem<String?>(value: t.id, child: Text(t.fullName, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      options: [
+                        SeasSelectOption<String?>(
+                          value: null,
+                          label: s.t('عام للمؤسسة', 'Institutional'),
+                        ),
+                        for (final t in teachers)
+                          SeasSelectOption<String?>(value: t.id, label: t.fullName),
                       ],
                       onChanged: (v) => setDlg(() => teacherProfileId = v),
                     ),
@@ -186,30 +209,43 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.of(ctx).pop(),
+              child: Text(s.cancel),
+            ),
             FilledButton(
-              onPressed: () async {
-                if (titleCtrl.text.trim().isEmpty) return;
-                await s2Repo.createQuestionGroup(
-                  institutionId: widget.institutionId,
-                  academicYearId: yearId,
-                  academicUnitId: unitId,
-                  subjectId: subjectId,
-                  teacherProfileId: teacherProfileId,
-                  title: titleCtrl.text.trim(),
-                  periodLabel: periodCtrl.text.trim(),
-                );
-                if (ctx.mounted) Navigator.of(ctx).pop();
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text(s.t(
-                      'تم إنشاء مجموعة الأسئلة وربطها بالمادة والمعلم ✓',
-                      'Question group created and linked ✓',
-                    )),
-                  ),
-                );
-              },
-              child: Text(s.t('إنشاء المجموعة', 'Create Group')),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      if (titleCtrl.text.trim().isEmpty) return;
+                      setDlg(() => isSaving = true);
+                      await s2Repo.createQuestionGroup(
+                        id: existing?.id,
+                        institutionId: widget.institutionId,
+                        academicYearId: yearId,
+                        academicUnitId: unitId,
+                        subjectId: subjectId,
+                        teacherProfileId: teacherProfileId,
+                        title: titleCtrl.text.trim(),
+                        periodLabel: periodCtrl.text.trim(),
+                      );
+                      if (ctx.mounted) Navigator.of(ctx).pop();
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            existing == null
+                                ? s.t('تم إنشاء مجموعة الأسئلة وربطها بالمادة والمعلم ✓',
+                                    'Question group created and linked ✓')
+                                : s.t('تم تحديث مجموعة الأسئلة بنجاح ✓', 'Question group updated ✓'),
+                          ),
+                        ),
+                      );
+                    },
+              child: Text(
+                existing == null
+                    ? s.t('إنشاء المجموعة', 'Create Group')
+                    : s.t('حفظ التعديلات', 'Save Changes'),
+              ),
             ),
           ],
         ),
@@ -259,6 +295,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
     var correct = existing?.correctOption ?? '1';
     var marks = existing?.marks ?? 1.0;
     var difficulty = existing?.difficulty ?? 'medium';
+    var isSaving = false;
 
     final saved = await showDialog<bool>(
       context: context,
@@ -275,17 +312,14 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (subjectNames.isNotEmpty)
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
+                    SeasSearchableSelect<String>(
+                      labelText: widget.canViewAllTeachers
+                          ? s.t('المادة الدراسية *', 'Subject *')
+                          : s.t('المادة الدراسية (من موادك المكلّف بها) *', 'Assigned Subject *'),
                       value: selectedSubjectName,
-                      decoration: InputDecoration(
-                        labelText: widget.canViewAllTeachers
-                            ? s.t('المادة الدراسية *', 'Subject *')
-                            : s.t('المادة الدراسية (من موادك المكلّف بها) *', 'Assigned Subject *'),
-                      ),
-                      items: [
+                      options: [
                         for (final name in subjectNames)
-                          DropdownMenuItem<String>(value: name, child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                          SeasSelectOption<String>(value: name, label: name),
                       ],
                       onChanged: (v) {
                         if (v != null) {
@@ -437,30 +471,33 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: isSaving ? null : () => Navigator.of(ctx).pop(false),
               child: Text(s.cancel),
             ),
             FilledButton(
-              onPressed: () async {
-                if (subjectCtrl.text.trim().isEmpty || textCtrl.text.trim().isEmpty) return;
-                final parsedMarks = double.tryParse(marksCtrl.text.trim()) ?? marks;
-                await ref.read(questionBankRepositoryProvider).upsertQuestion(
-                      id: existing?.id,
-                      institutionId: widget.institutionId,
-                      createdBy: existing?.createdBy ?? widget.userId,
-                      subjectName: subjectCtrl.text.trim(),
-                      topic: topicCtrl.text.trim(),
-                      questionText: textCtrl.text.trim(),
-                      questionType: qType,
-                      options: qType == OmrQuestionType.trueFalse
-                          ? const ['صحيح', 'خطأ']
-                          : [opt1Ctrl.text, opt2Ctrl.text, opt3Ctrl.text, opt4Ctrl.text],
-                      correctOption: correct,
-                      marks: parsedMarks > 0 ? parsedMarks : 1.0,
-                      difficulty: difficulty,
-                    );
-                if (ctx.mounted) Navigator.of(ctx).pop(true);
-              },
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      if (subjectCtrl.text.trim().isEmpty || textCtrl.text.trim().isEmpty) return;
+                      setDialogState(() => isSaving = true);
+                      final parsedMarks = double.tryParse(marksCtrl.text.trim()) ?? marks;
+                      await ref.read(questionBankRepositoryProvider).upsertQuestion(
+                            id: existing?.id,
+                            institutionId: widget.institutionId,
+                            createdBy: existing?.createdBy ?? widget.userId,
+                            subjectName: subjectCtrl.text.trim(),
+                            topic: topicCtrl.text.trim(),
+                            questionText: textCtrl.text.trim(),
+                            questionType: qType,
+                            options: qType == OmrQuestionType.trueFalse
+                                ? const ['صحيح', 'خطأ']
+                                : [opt1Ctrl.text, opt2Ctrl.text, opt3Ctrl.text, opt4Ctrl.text],
+                            correctOption: correct,
+                            marks: parsedMarks > 0 ? parsedMarks : 1.0,
+                            difficulty: difficulty,
+                          );
+                      if (ctx.mounted) Navigator.of(ctx).pop(true);
+                    },
               child: Text(s.t('حفظ السؤال', 'Save Question')),
             ),
           ],
@@ -532,7 +569,9 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
 
       // For Teachers with active subject assignments, ensure imported rows bind strictly to their assigned subjects!
       if (!widget.canViewAllTeachers && allowedSubjects.isNotEmpty) {
-        final allowedLower = {for (final sb in allowedSubjects) sb.name.trim().toLowerCase(): sb.name};
+        final allowedLower = {
+          for (final sb in allowedSubjects) sb.name.trim().toLowerCase(): sb.name,
+        };
         final fallbackSubject = allowedSubjects.first.name;
         drafts = drafts.map((d) {
           final matchedName = allowedLower[d.subjectName.trim().toLowerCase()] ?? fallbackSubject;
@@ -590,7 +629,9 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
         return StreamBuilder<List<AcademicUnitEntity>>(
           stream: instRepo.watchAcademicUnits(widget.institutionId),
           builder: (context, unitSnap) {
-            final allUnits = unitSnap.data ?? const <AcademicUnitEntity>[];
+            final allUnits = AcademicUnitSorter.sortUnits(
+              unitSnap.data ?? const <AcademicUnitEntity>[],
+            );
             return StreamBuilder<List<TeacherProfileEntity>>(
               stream: s2Repo.watchTeacherProfiles(widget.institutionId),
               builder: (context, profSnap) {
@@ -616,16 +657,21 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                         allAssigns.where((a) => a.isActive && myIds.contains(a.teacherId)).toList();
                     final mySubjectIds = myAssigns.map((a) => a.subjectId).toSet();
                     final myUnitIds = myAssigns.map((a) => a.academicUnitId).toSet();
+                    final expandedMyUnitIds = AcademicUnitSorter.expandAssignedUnitIds(
+                      directUnitIds: myUnitIds,
+                      allUnits: allUnits,
+                    );
 
                     // STRICT TEACHER ISOLATION:
                     // Teachers ONLY see subjects and classes they are actively assigned to!
-                    // Never fall back to allSubjects when a teacher has zero assignments!
                     final allowedSubjects = widget.canViewAllTeachers
                         ? allSubjects
                         : allSubjects.where((sb) => mySubjectIds.contains(sb.id)).toList();
                     final allowedUnits = widget.canViewAllTeachers
                         ? allUnits.where((u) => u.unitLevel != 'stage').toList()
-                        : allUnits.where((u) => myUnitIds.contains(u.id)).toList();
+                        : allUnits
+                            .where((u) => u.unitLevel != 'stage' && expandedMyUnitIds.contains(u.id))
+                            .toList();
                     final teacherUnassigned = !widget.canViewAllTeachers && allowedSubjects.isEmpty;
 
                     if (teacherUnassigned) {
@@ -666,16 +712,32 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                     final scopedSubjectNames = widget.canViewAllTeachers
                         ? null
                         : allowedSubjects.map((sb) => sb.name).toSet();
-                    final subjectById = <String, SubjectEntity>{for (final sb in allSubjects) sb.id: sb};
-                    final unitById = <String, AcademicUnitEntity>{for (final u in allUnits) u.id: u};
+                    final subjectById = <String, SubjectEntity>{
+                      for (final sb in allSubjects) sb.id: sb,
+                    };
+                    final unitById = <String, AcademicUnitEntity>{
+                      for (final u in allUnits) u.id: u,
+                    };
 
                     return StreamBuilder<List<QuestionGroupEntity>>(
                       stream: s2Repo.watchQuestionGroups(widget.institutionId),
                       builder: (context, groupSnap) {
                         final allGroups = groupSnap.data ?? const <QuestionGroupEntity>[];
+                        // Strict Teacher Isolation on QuestionGroups:
+                        // A teacher ONLY sees groups in their assigned subjects that belong to them (or institutional shared groups for their assigned classes)!
                         final scopedGroups = widget.canViewAllTeachers
                             ? allGroups
-                            : allGroups.where((g) => mySubjectIds.contains(g.subjectId)).toList();
+                            : allGroups.where((g) {
+                                if (!mySubjectIds.contains(g.subjectId)) return false;
+                                if (g.teacherProfileId != null && !myIds.contains(g.teacherProfileId)) {
+                                  return false;
+                                }
+                                if (g.academicUnitId != null &&
+                                    !expandedMyUnitIds.contains(g.academicUnitId)) {
+                                  return false;
+                                }
+                                return true;
+                              }).toList();
 
                         return StreamBuilder<List<QuestionItemEntity>>(
                           stream: repo.watchQuestions(
@@ -689,13 +751,17 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                               'الكل',
                               ...allowedSubjects.map((sb) => sb.name),
                             }.toList();
-                            final activeSubject = subjects.contains(_selectedSubject) ? _selectedSubject : 'الكل';
-                            final authorIds = all.map((q) => q.createdBy).whereType<String>().toSet().toList();
+                            final activeSubject =
+                                subjects.contains(_selectedSubject) ? _selectedSubject : 'الكل';
+                            final authorIds =
+                                all.map((q) => q.createdBy).whereType<String>().toSet().toList();
 
                             final filtered = all.where((q) {
-                              final subjectMatch = activeSubject == 'الكل' || q.subjectName == activeSubject;
+                              final subjectMatch =
+                                  activeSubject == 'الكل' || q.subjectName == activeSubject;
                               if (!subjectMatch) return false;
-                              if (_selectedGroupTitle != 'ALL' && (q.topic?.trim() ?? '') != _selectedGroupTitle) {
+                              if (_selectedGroupTitle != 'ALL' &&
+                                  (q.topic?.trim() ?? '') != _selectedGroupTitle) {
                                 return false;
                               }
                               if (widget.canViewAllTeachers &&
@@ -706,8 +772,8 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                               if (_query.isEmpty) return true;
                               final low = _query.toLowerCase();
                               return q.questionText.toLowerCase().contains(low) ||
-                                  q.subjectName.toLowerCase().contains(low) ||
-                                  (q.topic?.toLowerCase().contains(low) ?? false);
+                                    q.subjectName.toLowerCase().contains(low) ||
+                                    (q.topic?.toLowerCase().contains(low) ?? false);
                             }).toList();
 
                             return Padding(
@@ -738,8 +804,10 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                           ),
                                           Text(
                                             widget.canViewAllTeachers
-                                                ? s.t('منظمة حسب المادة والفترة (شهري / نصفي / نهائي) ومربوطة بتوليد الاختبارات.',
-                                                    'Organized by subject & exam cycle and directly linked to exam generation.')
+                                                ? s.t(
+                                                    'منظمة حسب المادة والفترة (شهري / نصفي / نهائي) ومربوطة بتوليد الاختبارات.',
+                                                    'Organized by subject & exam cycle and directly linked to exam generation.',
+                                                  )
                                                 : s.t(
                                                     'موادك المكلّف بها فقط: ${allowedSubjects.map((e) => e.name).join("، ")}',
                                                     'Your assigned subjects only: ${allowedSubjects.map((e) => e.name).join(", ")}',
@@ -753,12 +821,14 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                         runSpacing: 8,
                                         children: [
                                           FilledButton.tonalIcon(
-                                            onPressed: () => unawaited(_openCreateQuestionGroupDialog(
-                                              allowedSubjects: allowedSubjects,
-                                              allowedUnits: allowedUnits,
-                                              teachers: profiles,
-                                              myTeacherProfile: myProfile,
-                                            )),
+                                            onPressed: () => unawaited(
+                                              _openCreateOrEditQuestionGroupDialog(
+                                                allowedSubjects: allowedSubjects,
+                                                allowedUnits: allowedUnits,
+                                                teachers: profiles,
+                                                myTeacherProfile: myProfile,
+                                              ),
+                                            ),
                                             icon: const Icon(Icons.create_new_folder_outlined, size: 18),
                                             label: Text(s.t('بنك لاختبار/فترة', 'New Exam Bank')),
                                           ),
@@ -770,7 +840,9 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                           OutlinedButton.icon(
                                             onPressed: _importing
                                                 ? null
-                                                : () => unawaited(_importQuestionsFile(allowedSubjects: allowedSubjects)),
+                                                : () => unawaited(
+                                                      _importQuestionsFile(allowedSubjects: allowedSubjects),
+                                                    ),
                                             icon: const Icon(Icons.upload_file, size: 18),
                                             label: Text(_importing
                                                 ? s.t('جاري الاستيراد...', 'Importing...')
@@ -781,12 +853,15 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                               _openManualQuestionDialog(
                                                 allowedSubjects: allowedSubjects,
                                                 groups: scopedGroups,
-                                                initialTopic: _selectedGroupTitle == 'ALL' ? null : _selectedGroupTitle,
+                                                initialTopic:
+                                                    _selectedGroupTitle == 'ALL' ? null : _selectedGroupTitle,
                                               ),
                                             ),
                                             icon: const Icon(Icons.add, size: 18),
                                             label: Text(s.t('إضافة سؤال', 'Add Question')),
-                                            style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor: SeasTheme.navyPrimary,
+                                            ),
                                           ),
                                         ],
                                       ),
@@ -796,7 +871,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                   if (scopedGroups.isNotEmpty) ...[
                                     const SizedBox(height: 10),
                                     SizedBox(
-                                      height: 92,
+                                      height: 98,
                                       child: ListView.separated(
                                         scrollDirection: Axis.horizontal,
                                         itemCount: scopedGroups.length + 1,
@@ -848,8 +923,11 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                           final g = scopedGroups[idx - 1];
                                           final isSelected = _selectedGroupTitle == g.title;
                                           final subName = subjectById[g.subjectId]?.name ?? '';
-                                          final unitName = g.academicUnitId != null ? unitById[g.academicUnitId!]?.name : null;
-                                          final qInGroup = all.where((q) => (q.topic?.trim() ?? '') == g.title).length;
+                                          final unitName = g.academicUnitId != null
+                                              ? unitById[g.academicUnitId!]?.name
+                                              : null;
+                                          final qInGroup =
+                                              all.where((q) => (q.topic?.trim() ?? '') == g.title).length;
 
                                           return InkWell(
                                             onTap: () => setState(() {
@@ -860,7 +938,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                             }),
                                             borderRadius: BorderRadius.circular(10),
                                             child: Container(
-                                              width: 240,
+                                              width: 256,
                                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                               decoration: BoxDecoration(
                                                 color: isSelected
@@ -881,23 +959,49 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                                       Expanded(
                                                         child: Text(
                                                           g.title,
-                                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                                          style: const TextStyle(
+                                                            fontWeight: FontWeight.bold,
+                                                            fontSize: 12.5,
+                                                          ),
                                                           maxLines: 1,
                                                           overflow: TextOverflow.ellipsis,
                                                         ),
                                                       ),
                                                       if (g.periodLabel != null && g.periodLabel!.isNotEmpty)
                                                         Container(
-                                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                                          padding: const EdgeInsets.symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 1,
+                                                          ),
                                                           decoration: BoxDecoration(
                                                             color: tokens.subtleSurface,
                                                             borderRadius: BorderRadius.circular(8),
                                                           ),
                                                           child: Text(
                                                             g.periodLabel!,
-                                                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+                                                            style: const TextStyle(
+                                                              fontSize: 10,
+                                                              fontWeight: FontWeight.w600,
+                                                            ),
                                                           ),
                                                         ),
+                                                      const SizedBox(width: 4),
+                                                      InkWell(
+                                                        onTap: () => unawaited(
+                                                          _openCreateOrEditQuestionGroupDialog(
+                                                            allowedSubjects: allowedSubjects,
+                                                            allowedUnits: allowedUnits,
+                                                            teachers: profiles,
+                                                            myTeacherProfile: myProfile,
+                                                            existing: g,
+                                                          ),
+                                                        ),
+                                                        child: Icon(
+                                                          Icons.edit_outlined,
+                                                          size: 15,
+                                                          color: tokens.primaryNavy,
+                                                        ),
+                                                      ),
                                                     ],
                                                   ),
                                                   Text(
@@ -917,7 +1021,8 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                                           groupTopic: g.title,
                                                         ),
                                                         child: Text(
-                                                          s.t('← توليد اختبار من هذا البنك', 'Create Exam from Bank →'),
+                                                          s.t('← فتح / توليد الاختبار من هذا البنك',
+                                                              'Open / Create Exam from Bank →'),
                                                           style: TextStyle(
                                                             fontSize: 11.5,
                                                             fontWeight: FontWeight.bold,
@@ -954,26 +1059,23 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                       if (widget.canViewAllTeachers && authorIds.isNotEmpty) ...[
                                         const SizedBox(width: 10),
                                         SizedBox(
-                                          width: 220,
-                                          child: DropdownButtonFormField<String>(
-                                            isExpanded: true,
+                                          width: 230,
+                                          child: SeasSearchableSelect<String>(
+                                            isDense: true,
+                                            labelText: s.t('تصفية حسب المعلم', 'Filter by Teacher'),
                                             value: (_selectedTeacherFilter == 'ALL' ||
                                                     authorIds.contains(_selectedTeacherFilter))
                                                 ? _selectedTeacherFilter
                                                 : 'ALL',
-                                            decoration: InputDecoration(
-                                              isDense: true,
-                                              labelText: s.t('تصفية حسب المعلم', 'Filter by Teacher'),
-                                            ),
-                                            items: [
-                                              DropdownMenuItem<String>(
+                                            options: [
+                                              SeasSelectOption<String>(
                                                 value: 'ALL',
-                                                child: Text(s.t('جميع المعلمين', 'All Teachers'), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                                label: s.t('جميع المعلمين', 'All Teachers'),
                                               ),
                                               for (final aid in authorIds)
-                                                DropdownMenuItem<String>(
+                                                SeasSelectOption<String>(
                                                   value: aid,
-                                                  child: Text(teacherNameById[aid] ?? s.t('معلم', 'Instructor'), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                                  label: teacherNameById[aid] ?? s.t('معلم', 'Instructor'),
                                                 ),
                                             ],
                                             onChanged: (v) {
@@ -1010,11 +1112,18 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                             child: Column(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                const Icon(Icons.quiz_outlined, size: 56, color: SeasTheme.tealSecondary),
+                                                const Icon(
+                                                  Icons.quiz_outlined,
+                                                  size: 56,
+                                                  color: SeasTheme.tealSecondary,
+                                                ),
                                                 const SizedBox(height: 10),
                                                 Text(
                                                   s.t('لا توجد أسئلة مطابقة حالياً', 'No matching questions yet'),
-                                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                                  style: const TextStyle(
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
                                                 ),
                                                 const SizedBox(height: 6),
                                                 Text(
@@ -1033,7 +1142,8 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                             separatorBuilder: (_, __) => const SizedBox(height: 8),
                                             itemBuilder: (context, idx) {
                                               final q = filtered[idx];
-                                              final authorLabel = q.createdBy != null ? teacherNameById[q.createdBy!] : null;
+                                              final authorLabel =
+                                                  q.createdBy != null ? teacherNameById[q.createdBy!] : null;
                                               return Card(
                                                 child: ListTile(
                                                   title: Text(
@@ -1063,13 +1173,18 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                                         ),
                                                       ),
                                                       IconButton(
-                                                        icon: const Icon(Icons.delete_outline, color: SeasTheme.dangerRed),
+                                                        icon: const Icon(
+                                                          Icons.delete_outline,
+                                                          color: SeasTheme.dangerRed,
+                                                        ),
                                                         tooltip: s.t('حذف السؤال', 'Delete Question'),
                                                         onPressed: () async {
                                                           final confirmed = await showDialog<bool>(
                                                             context: context,
                                                             builder: (ctx) => AlertDialog(
-                                                              title: Text(s.t('تأكيد حذف السؤال', 'Confirm Delete Question')),
+                                                              title: Text(
+                                                                s.t('تأكيد حذف السؤال', 'Confirm Delete Question'),
+                                                              ),
                                                               content: Text(s.t(
                                                                 'هل تريد حذف هذا السؤال من بنك الأسئلة؟',
                                                                 'Are you sure you want to delete this question?',

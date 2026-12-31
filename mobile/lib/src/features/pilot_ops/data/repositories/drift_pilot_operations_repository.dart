@@ -105,12 +105,22 @@ class DriftPilotOperationsRepository implements PilotOperationsRepository {
       if (profile?.userId != null) profile!.userId!,
     };
 
+    // Allow Grade-level assignments (e.g. Homeroom teacher assigned to Grade 1) to cover
+    // Grade 1's child Sections, while sibling Section assignments stay strictly isolated!
+    final targetUnit = await (_db.select(_db.academicUnits)
+          ..where((u) => u.id.equals(academicUnitId) & u.institutionId.equals(institutionId)))
+        .getSingleOrNull();
+    final acceptableUnitIds = <String>{
+      academicUnitId,
+      if (targetUnit?.parentId != null) targetUnit!.parentId!,
+    };
+
     final assignments = await (_db.select(_db.teacherAssignments)
           ..where(
             (a) =>
                 a.institutionId.equals(institutionId) &
                 a.academicYearId.equals(academicYearId) &
-                a.academicUnitId.equals(academicUnitId) &
+                a.academicUnitId.isIn(acceptableUnitIds.toList()) &
                 a.subjectId.equals(subjectId) &
                 a.isActive.equals(true) &
                 a.deletedAt.isNull(),

@@ -443,11 +443,22 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           ..orderBy([(t) => OrderingTerm.asc(t.fullName)]))
         .get();
 
+    // Resolve parent Grade ID (if academicUnitId is a Section) so Grade-level assignments
+    // (e.g. Homeroom teacher assigned to Grade 1) are eligible for Grade 1's child Sections,
+    // while sibling Section assignments NEVER cross-leak!
+    final targetUnit = await (_db.select(_db.academicUnits)
+          ..where((u) => u.id.equals(academicUnitId) & u.institutionId.equals(institutionId)))
+        .getSingleOrNull();
+    final acceptableUnitIds = <String>{
+      academicUnitId,
+      if (targetUnit?.parentId != null) targetUnit!.parentId!,
+    };
+
     final assignments = await (_db.select(_db.teacherAssignments)
           ..where(
             (a) =>
                 a.institutionId.equals(institutionId) &
-                a.academicUnitId.equals(academicUnitId) &
+                a.academicUnitId.isIn(acceptableUnitIds.toList()) &
                 a.subjectId.equals(subjectId) &
                 a.academicYearId.equals(academicYearId) &
                 a.isActive.equals(true) &
@@ -500,20 +511,29 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     if (profile == null) return false;
     final activeProfile = profile;
 
+    final targetUnit = await (_db.select(_db.academicUnits)
+          ..where((u) => u.id.equals(academicUnitId) & u.institutionId.equals(institutionId)))
+        .getSingleOrNull();
+    final acceptableUnitIds = <String>{
+      academicUnitId,
+      if (targetUnit?.parentId != null) targetUnit!.parentId!,
+    };
+
     final lookupTeacherId = activeProfile.userId ?? activeProfile.id;
-    final assignment = await (_db.select(_db.teacherAssignments)
+    final assignments = await (_db.select(_db.teacherAssignments)
           ..where(
             (t) =>
                 t.institutionId.equals(institutionId) &
-                t.academicUnitId.equals(academicUnitId) &
+                t.academicUnitId.isIn(acceptableUnitIds.toList()) &
                 t.subjectId.equals(subjectId) &
                 t.isActive.equals(true) &
                 t.deletedAt.isNull() &
                 (t.teacherId.equals(lookupTeacherId) | t.teacherId.equals(activeProfile.id)),
-          ))
-        .getSingleOrNull();
+          )
+          ..limit(1))
+        .get();
 
-    return assignment != null;
+    return assignments.isNotEmpty;
   }
 
   // --------------------------------------------------------------------------
@@ -1226,6 +1246,7 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
 
   @override
   Future<QuestionGroupEntity> createQuestionGroup({
+    String? id,
     required String institutionId,
     required String academicYearId,
     String? termId,
@@ -1236,14 +1257,14 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     String? periodLabel,
     String status = 'draft',
   }) async {
-    final id = _uuid.v4();
+    final rowId = id ?? _uuid.v4();
     final now = DateTime.now().toUtc();
     final cleanTitle = title.trim();
 
     await _db.transaction(() async {
-      await _db.into(_db.questionGroups).insert(
+      await _db.into(_db.questionGroups).insertOnConflictUpdate(
             QuestionGroupsCompanion.insert(
-              id: id,
+              id: rowId,
               institutionId: institutionId,
               academicYearId: academicYearId,
               termId: Value(termId),
@@ -1260,10 +1281,10 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
           );
       await _db.enqueueOutboxChange(
         entityType: 'question_groups',
-        entityId: id,
+        entityId: rowId,
         operation: 'upsert',
         supabasePayload: <String, dynamic>{
-          'id': id,
+          'id': rowId,
           'institution_id': institutionId,
           'academic_year_id': academicYearId,
           'term_id': termId,
@@ -1279,7 +1300,7 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     });
 
     return QuestionGroupEntity(
-      id: id,
+      id: rowId,
       institutionId: institutionId,
       academicYearId: academicYearId,
       termId: termId,
@@ -1355,7 +1376,19 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
         .where((id) => id.isNotEmpty)
         .toList();
 
-    var versionId = _uuid.v4();
+    // Reuse existing snapshot ID for (institutionId, examId, cleanCode) to prevent
+    // duplicate version rows on re-lock or exam edit!
+    final existingLocalSnap = await (_db.select(_db.examVersionSnapshots)
+          ..where(
+            (t) =>
+                t.institutionId.equals(institutionId) &
+                t.examId.equals(examId) &
+                t.versionCode.equals(cleanCode),
+          )
+          ..limit(1))
+        .get();
+
+    var versionId = existingLocalSnap.isNotEmpty ? existingLocalSnap.first.id : _uuid.v4();
     var resolvedTotal = totalMarks;
     var serverConfirmed = false;
     final commandPayload = <String, dynamic>{
@@ -1394,6 +1427,16 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
     final syncState = serverConfirmed ? SyncStateValues.synced : SyncStateValues.pending;
 
     await _db.transaction(() async {
+      // Remove any stale duplicate rows for this same (institutionId, examId, cleanCode) with a different id
+      await (_db.delete(_db.examVersionSnapshots)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.examId.equals(examId) &
+                  t.versionCode.equals(cleanCode) &
+                  t.id.equals(versionId).not(),
+            ))
+          .go();
       await _db.into(_db.examVersionSnapshots).insertOnConflictUpdate(
             ExamVersionSnapshotsCompanion.insert(
               id: versionId,
@@ -1479,6 +1522,17 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
       );
       results.add(snap);
     }
+
+    // Clean up any leftover versions outside the requested 1..clampedCount range (e.g. C/D when reduced to A/B)
+    final activeCodes = results.map((r) => r.versionCode).toList();
+    await (_db.delete(_db.examVersionSnapshots)
+          ..where(
+            (t) =>
+                t.institutionId.equals(institutionId) &
+                t.examId.equals(examId) &
+                t.versionCode.isNotIn(activeCodes),
+          ))
+        .go();
 
     await _db.appendAuditLog(
       institutionId: institutionId,
@@ -2755,6 +2809,465 @@ class DriftStage2IntegrationRepository implements Stage2IntegrationRepository {
       unitsCreated: unitsCreated,
       subjectsCreated: subjectsCreated,
       bellsCreated: bellsCreated,
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. Customizable Grading Schemes & Unified Manual / Coursework / OMR Gradebook
+  // --------------------------------------------------------------------------
+
+  GradingSchemeEntity _mapGradingScheme(GradingSchemeRow r) {
+    return GradingSchemeEntity(
+      id: r.id,
+      institutionId: r.institutionId,
+      academicYearId: r.academicYearId,
+      termId: r.termId,
+      name: r.name,
+      homeworkLabel: r.homeworkLabel,
+      homeworkMax: r.homeworkMax,
+      courseworkLabel: r.courseworkLabel,
+      courseworkMax: r.courseworkMax,
+      examLabel: r.examLabel,
+      examMax: r.examMax,
+      passPercentage: r.passPercentage,
+      isDefault: r.isDefault,
+      updatedAtUtc: r.updatedAt.toUtc(),
+    );
+  }
+
+  StudentSubjectGradeEntity _mapSubjectGrade(StudentSubjectGradeRow r) {
+    return StudentSubjectGradeEntity(
+      id: r.id,
+      institutionId: r.institutionId,
+      academicYearId: r.academicYearId,
+      termId: r.termId,
+      academicUnitId: r.academicUnitId,
+      subjectId: r.subjectId,
+      studentId: r.studentId,
+      teacherId: r.teacherId,
+      homeworkScore: r.homeworkScore,
+      homeworkMax: r.homeworkMax,
+      courseworkScore: r.courseworkScore,
+      courseworkMax: r.courseworkMax,
+      examScore: r.examScore,
+      examMax: r.examMax,
+      examSource: r.examSource,
+      linkedExamId: r.linkedExamId,
+      totalScore: r.totalScore,
+      maxTotalScore: r.maxTotalScore,
+      approvalStatus: r.approvalStatus,
+      notes: r.notes,
+      updatedAtUtc: r.updatedAt.toUtc(),
+    );
+  }
+
+  @override
+  Stream<GradingSchemeEntity> watchActiveGradingScheme(
+    String institutionId, {
+    String? academicYearId,
+    String? termId,
+  }) {
+    final q = _db.select(_db.gradingSchemes)
+      ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull())
+      ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]);
+
+    return q.watch().map((rows) {
+      if (rows.isEmpty) {
+        return GradingSchemeEntity.defaultFor(
+          institutionId,
+          academicYearId: academicYearId,
+          termId: termId,
+        );
+      }
+      if (termId != null) {
+        for (final r in rows) {
+          if (r.termId == termId) return _mapGradingScheme(r);
+        }
+      }
+      if (academicYearId != null) {
+        for (final r in rows) {
+          if (r.academicYearId == academicYearId && r.termId == null) return _mapGradingScheme(r);
+        }
+      }
+      return _mapGradingScheme(rows.first);
+    });
+  }
+
+  @override
+  Future<GradingSchemeEntity> upsertGradingScheme({
+    String? id,
+    required String institutionId,
+    String? academicYearId,
+    String? termId,
+    String name = 'نظام التقييم المعتمد',
+    required String homeworkLabel,
+    required double homeworkMax,
+    required String courseworkLabel,
+    required double courseworkMax,
+    required String examLabel,
+    required double examMax,
+    double passPercentage = 50.0,
+  }) async {
+    final now = DateTime.now().toUtc();
+    final safeHwMax = homeworkMax < 0 ? 0.0 : homeworkMax;
+    final safeCwMax = courseworkMax < 0 ? 0.0 : courseworkMax;
+    final safeExMax = examMax < 0 ? 0.0 : examMax;
+    final safePass = passPercentage.clamp(1.0, 100.0);
+
+    return _db.transaction(() async {
+      GradingSchemeRow? existing;
+      if (id != null && !id.startsWith('default-')) {
+        existing = await (_db.select(_db.gradingSchemes)..where((t) => t.id.equals(id))).getSingleOrNull();
+      }
+      if (existing == null) {
+        final candidates = await (_db.select(_db.gradingSchemes)
+              ..where((t) => t.institutionId.equals(institutionId) & t.deletedAt.isNull()))
+            .get();
+        for (final c in candidates) {
+          if (c.academicYearId == academicYearId && c.termId == termId) {
+            existing = c;
+            break;
+          }
+        }
+      }
+
+      final schemeId = existing?.id ?? _uuid.v4();
+      final createdAt = existing?.createdAt ?? now;
+      final cleanHw = homeworkLabel.trim().isEmpty ? 'واجبات' : homeworkLabel.trim();
+      final cleanCw = courseworkLabel.trim().isEmpty ? 'أعمال الفصل / الشهر' : courseworkLabel.trim();
+      final cleanEx = examLabel.trim().isEmpty ? 'اختبار' : examLabel.trim();
+      final cleanName = name.trim().isEmpty ? 'نظام التقييم المعتمد' : name.trim();
+
+      await _db.into(_db.gradingSchemes).insertOnConflictUpdate(
+            GradingSchemesCompanion.insert(
+              id: schemeId,
+              institutionId: institutionId,
+              academicYearId: Value(academicYearId),
+              termId: Value(termId),
+              name: Value(cleanName),
+              homeworkLabel: Value(cleanHw),
+              homeworkMax: Value(safeHwMax),
+              courseworkLabel: Value(cleanCw),
+              courseworkMax: Value(safeCwMax),
+              examLabel: Value(cleanEx),
+              examMax: Value(safeExMax),
+              passPercentage: Value(safePass),
+              isDefault: const Value(true),
+              createdAt: createdAt,
+              updatedAt: now,
+              syncStatus: const Value(SyncStateValues.pending),
+            ),
+          );
+
+      await _db.enqueueOutboxChange(
+        entityType: 'grading_schemes',
+        entityId: schemeId,
+        operation: 'UPSERT',
+        institutionId: institutionId,
+        timestampUtc: now,
+        supabasePayload: <String, dynamic>{
+          'id': schemeId,
+          'institution_id': institutionId,
+          'academic_year_id': academicYearId,
+          'term_id': termId,
+          'name': cleanName,
+          'homework_label': cleanHw,
+          'homework_max': safeHwMax,
+          'coursework_label': cleanCw,
+          'coursework_max': safeCwMax,
+          'exam_label': cleanEx,
+          'exam_max': safeExMax,
+          'pass_percentage': safePass,
+          'is_default': true,
+          'created_at': createdAt.toUtc().toIso8601String(),
+          'updated_at': now.toIso8601String(),
+          'deleted_at': null,
+        },
+      );
+
+      return GradingSchemeEntity(
+        id: schemeId,
+        institutionId: institutionId,
+        academicYearId: academicYearId,
+        termId: termId,
+        name: cleanName,
+        homeworkLabel: cleanHw,
+        homeworkMax: safeHwMax,
+        courseworkLabel: cleanCw,
+        courseworkMax: safeCwMax,
+        examLabel: cleanEx,
+        examMax: safeExMax,
+        passPercentage: safePass,
+        isDefault: true,
+        updatedAtUtc: now,
+      );
+    });
+  }
+
+  @override
+  Stream<List<StudentSubjectGradeEntity>> watchStudentSubjectGrades(
+    String institutionId, {
+    String? academicYearId,
+    String? termId,
+    String? academicUnitId,
+    String? subjectId,
+    String? studentId,
+  }) {
+    final q = _db.select(_db.studentSubjectGrades)
+      ..where((t) {
+        var pred = t.institutionId.equals(institutionId) & t.deletedAt.isNull();
+        if (academicYearId != null) pred = pred & t.academicYearId.equals(academicYearId);
+        if (termId != null) pred = pred & t.termId.equals(termId);
+        if (academicUnitId != null) pred = pred & t.academicUnitId.equals(academicUnitId);
+        if (subjectId != null) pred = pred & t.subjectId.equals(subjectId);
+        if (studentId != null) pred = pred & t.studentId.equals(studentId);
+        return pred;
+      });
+    return q.watch().map((rows) => rows.map(_mapSubjectGrade).toList());
+  }
+
+  @override
+  Future<StudentSubjectGradeEntity> upsertStudentSubjectGrade({
+    String? id,
+    required String institutionId,
+    required String academicYearId,
+    String? termId,
+    required String academicUnitId,
+    required String subjectId,
+    required String studentId,
+    String? teacherId,
+    required double homeworkScore,
+    required double homeworkMax,
+    required double courseworkScore,
+    required double courseworkMax,
+    required double examScore,
+    required double examMax,
+    String examSource = 'manual',
+    String? linkedExamId,
+    String approvalStatus = 'approved',
+    String? notes,
+  }) async {
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      return _upsertSingleGradeInTx(
+        id: id,
+        institutionId: institutionId,
+        academicYearId: academicYearId,
+        termId: termId,
+        academicUnitId: academicUnitId,
+        subjectId: subjectId,
+        studentId: studentId,
+        teacherId: teacherId,
+        homeworkScore: homeworkScore,
+        homeworkMax: homeworkMax,
+        courseworkScore: courseworkScore,
+        courseworkMax: courseworkMax,
+        examScore: examScore,
+        examMax: examMax,
+        examSource: examSource,
+        linkedExamId: linkedExamId,
+        approvalStatus: approvalStatus,
+        notes: notes,
+        now: now,
+      );
+    });
+  }
+
+  @override
+  Future<int> saveStudentSubjectGradesBatch({
+    required String institutionId,
+    required String academicYearId,
+    String? termId,
+    required String academicUnitId,
+    required String subjectId,
+    String? teacherId,
+    required GradingSchemeEntity scheme,
+    required List<
+            ({
+              String studentId,
+              double homeworkScore,
+              double courseworkScore,
+              double examScore,
+              String examSource,
+              String? linkedExamId,
+              String? notes,
+            })>
+        entries,
+    String approvalStatus = 'approved',
+  }) async {
+    if (entries.isEmpty) return 0;
+    final now = DateTime.now().toUtc();
+    return _db.transaction(() async {
+      var saved = 0;
+      for (final item in entries) {
+        await _upsertSingleGradeInTx(
+          institutionId: institutionId,
+          academicYearId: academicYearId,
+          termId: termId,
+          academicUnitId: academicUnitId,
+          subjectId: subjectId,
+          studentId: item.studentId,
+          teacherId: teacherId,
+          homeworkScore: item.homeworkScore,
+          homeworkMax: scheme.homeworkMax,
+          courseworkScore: item.courseworkScore,
+          courseworkMax: scheme.courseworkMax,
+          examScore: item.examScore,
+          examMax: scheme.examMax,
+          examSource: item.examSource,
+          linkedExamId: item.linkedExamId,
+          approvalStatus: approvalStatus,
+          notes: item.notes,
+          now: now,
+        );
+        saved++;
+      }
+      return saved;
+    });
+  }
+
+  Future<StudentSubjectGradeEntity> _upsertSingleGradeInTx({
+    String? id,
+    required String institutionId,
+    required String academicYearId,
+    required String? termId,
+    required String academicUnitId,
+    required String subjectId,
+    required String studentId,
+    required String? teacherId,
+    required double homeworkScore,
+    required double homeworkMax,
+    required double courseworkScore,
+    required double courseworkMax,
+    required double examScore,
+    required double examMax,
+    required String examSource,
+    required String? linkedExamId,
+    required String approvalStatus,
+    required String? notes,
+    required DateTime now,
+  }) async {
+    StudentSubjectGradeRow? existing;
+    if (id != null) {
+      existing = await (_db.select(_db.studentSubjectGrades)..where((t) => t.id.equals(id))).getSingleOrNull();
+    }
+    if (existing == null) {
+      final matches = await (_db.select(_db.studentSubjectGrades)
+            ..where(
+              (t) =>
+                  t.institutionId.equals(institutionId) &
+                  t.academicYearId.equals(academicYearId) &
+                  t.subjectId.equals(subjectId) &
+                  t.studentId.equals(studentId) &
+                  t.deletedAt.isNull(),
+            ))
+          .get();
+      for (final m in matches) {
+        if (m.termId == termId) {
+          existing = m;
+          break;
+        }
+      }
+    }
+
+    final gradeId = existing?.id ?? id ?? _uuid.v4();
+    final createdAt = existing?.createdAt ?? now;
+    final safeHwMax = homeworkMax < 0 ? 0.0 : homeworkMax;
+    final safeCwMax = courseworkMax < 0 ? 0.0 : courseworkMax;
+    final safeExMax = examMax < 0 ? 0.0 : examMax;
+    final safeHw = homeworkScore.clamp(0.0, safeHwMax > 0 ? safeHwMax : 1000.0);
+    final safeCw = courseworkScore.clamp(0.0, safeCwMax > 0 ? safeCwMax : 1000.0);
+    final safeEx = examScore.clamp(0.0, safeExMax > 0 ? safeExMax : 1000.0);
+    final total = double.parse((safeHw + safeCw + safeEx).toStringAsFixed(2));
+    final maxTotalRaw = safeHwMax + safeCwMax + safeExMax;
+    final maxTotal = maxTotalRaw > 0 ? double.parse(maxTotalRaw.toStringAsFixed(2)) : 100.0;
+    final safeSource = examSource == 'omr' ? 'omr' : 'manual';
+    final safeApproval = approvalStatus == 'draft' ? 'draft' : 'approved';
+    final cleanNotes = (notes == null || notes.trim().isEmpty) ? null : notes.trim();
+
+    await _db.into(_db.studentSubjectGrades).insertOnConflictUpdate(
+          StudentSubjectGradesCompanion.insert(
+            id: gradeId,
+            institutionId: institutionId,
+            academicYearId: academicYearId,
+            termId: Value(termId),
+            academicUnitId: academicUnitId,
+            subjectId: subjectId,
+            studentId: studentId,
+            teacherId: Value(teacherId),
+            homeworkScore: Value(safeHw),
+            homeworkMax: Value(safeHwMax),
+            courseworkScore: Value(safeCw),
+            courseworkMax: Value(safeCwMax),
+            examScore: Value(safeEx),
+            examMax: Value(safeExMax),
+            examSource: Value(safeSource),
+            linkedExamId: Value(linkedExamId),
+            totalScore: Value(total),
+            maxTotalScore: Value(maxTotal),
+            approvalStatus: Value(safeApproval),
+            notes: Value(cleanNotes),
+            createdAt: createdAt,
+            updatedAt: now,
+            syncStatus: const Value(SyncStateValues.pending),
+          ),
+        );
+
+    await _db.enqueueOutboxChange(
+      entityType: 'student_subject_grades',
+      entityId: gradeId,
+      operation: 'UPSERT',
+      institutionId: institutionId,
+      timestampUtc: now,
+      supabasePayload: <String, dynamic>{
+        'id': gradeId,
+        'institution_id': institutionId,
+        'academic_year_id': academicYearId,
+        'term_id': termId,
+        'academic_unit_id': academicUnitId,
+        'subject_id': subjectId,
+        'student_id': studentId,
+        'teacher_id': teacherId,
+        'homework_score': safeHw,
+        'homework_max': safeHwMax,
+        'coursework_score': safeCw,
+        'coursework_max': safeCwMax,
+        'exam_score': safeEx,
+        'exam_max': safeExMax,
+        'exam_source': safeSource,
+        'linked_exam_id': linkedExamId,
+        'total_score': total,
+        'max_total_score': maxTotal,
+        'approval_status': safeApproval,
+        'notes': cleanNotes,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'updated_at': now.toIso8601String(),
+        'deleted_at': null,
+      },
+    );
+
+    return StudentSubjectGradeEntity(
+      id: gradeId,
+      institutionId: institutionId,
+      academicYearId: academicYearId,
+      termId: termId,
+      academicUnitId: academicUnitId,
+      subjectId: subjectId,
+      studentId: studentId,
+      teacherId: teacherId,
+      homeworkScore: safeHw,
+      homeworkMax: safeHwMax,
+      courseworkScore: safeCw,
+      courseworkMax: safeCwMax,
+      examScore: safeEx,
+      examMax: safeExMax,
+      examSource: safeSource,
+      linkedExamId: linkedExamId,
+      totalScore: total,
+      maxTotalScore: maxTotal,
+      approvalStatus: safeApproval,
+      notes: cleanNotes,
+      updatedAtUtc: now,
     );
   }
 }

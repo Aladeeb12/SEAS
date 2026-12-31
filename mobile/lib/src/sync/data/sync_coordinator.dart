@@ -50,6 +50,8 @@ class SyncCoordinator {
     'question_bank',
     'exams',
     'submissions',
+    'grading_schemes',
+    'student_subject_grades',
     'attendance_sessions',
     'daily_attendance',
     'lesson_attendance',
@@ -85,6 +87,8 @@ class SyncCoordinator {
     'exams',
     'exam_versions',
     'submissions',
+    'grading_schemes',
+    'student_subject_grades',
     'attendance_sessions',
     'daily_attendance',
     'lesson_attendance',
@@ -714,6 +718,14 @@ class SyncCoordinator {
         await (_db.update(_db.submissions)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
             .write(const SubmissionsCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'grading_schemes':
+        await (_db.update(_db.gradingSchemes)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const GradingSchemesCompanion(syncStatus: Value(SyncStateValues.synced)));
+      case 'student_subject_grades':
+        await (_db.update(_db.studentSubjectGrades)
+              ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
+            .write(const StudentSubjectGradesCompanion(syncStatus: Value(SyncStateValues.synced)));
       case 'teacher_profiles':
         await (_db.update(_db.teacherProfiles)
               ..where((t) => t.id.equals(entityId) & t.updatedAt.equals(expectedUpdatedAt)))
@@ -1386,6 +1398,75 @@ class SyncCoordinator {
               ),
             );
         return local != null && local.syncStatus == SyncStateValues.pending;
+
+      case 'grading_schemes':
+        final localScheme = await (_db.select(_db.gradingSchemes)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (localScheme != null &&
+            localScheme.syncStatus == SyncStateValues.pending &&
+            !remoteUpdated.isAfter(localScheme.updatedAt.toUtc())) {
+          return true;
+        }
+        await _db.into(_db.gradingSchemes).insertOnConflictUpdate(
+              GradingSchemesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicYearId: Value(remote['academic_year_id'] as String?),
+                termId: Value(remote['term_id'] as String?),
+                name: Value((remote['name'] as String?) ?? 'نظام التقييم المعتمد'),
+                homeworkLabel: Value((remote['homework_label'] as String?) ?? 'واجبات'),
+                homeworkMax: Value((remote['homework_max'] as num?)?.toDouble() ?? 20.0),
+                courseworkLabel: Value((remote['coursework_label'] as String?) ?? 'أعمال الفصل / الشهر'),
+                courseworkMax: Value((remote['coursework_max'] as num?)?.toDouble() ?? 30.0),
+                examLabel: Value((remote['exam_label'] as String?) ?? 'اختبار'),
+                examMax: Value((remote['exam_max'] as num?)?.toDouble() ?? 50.0),
+                passPercentage: Value((remote['pass_percentage'] as num?)?.toDouble() ?? 50.0),
+                isDefault: Value((remote['is_default'] as bool?) ?? true),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return false;
+
+      case 'student_subject_grades':
+        final localGrade = await (_db.select(_db.studentSubjectGrades)..where((t) => t.id.equals(id)))
+            .getSingleOrNull();
+        if (localGrade != null &&
+            localGrade.syncStatus == SyncStateValues.pending &&
+            !remoteUpdated.isAfter(localGrade.updatedAt.toUtc())) {
+          return true;
+        }
+        await _db.into(_db.studentSubjectGrades).insertOnConflictUpdate(
+              StudentSubjectGradesCompanion.insert(
+                id: id,
+                institutionId: remote['institution_id'] as String,
+                academicYearId: remote['academic_year_id'] as String,
+                termId: Value(remote['term_id'] as String?),
+                academicUnitId: remote['academic_unit_id'] as String,
+                subjectId: remote['subject_id'] as String,
+                studentId: remote['student_id'] as String,
+                teacherId: Value(remote['teacher_id'] as String?),
+                homeworkScore: Value((remote['homework_score'] as num?)?.toDouble() ?? 0.0),
+                homeworkMax: Value((remote['homework_max'] as num?)?.toDouble() ?? 20.0),
+                courseworkScore: Value((remote['coursework_score'] as num?)?.toDouble() ?? 0.0),
+                courseworkMax: Value((remote['coursework_max'] as num?)?.toDouble() ?? 30.0),
+                examScore: Value((remote['exam_score'] as num?)?.toDouble() ?? 0.0),
+                examMax: Value((remote['exam_max'] as num?)?.toDouble() ?? 50.0),
+                examSource: Value((remote['exam_source'] as String?) ?? 'manual'),
+                linkedExamId: Value(remote['linked_exam_id'] as String?),
+                totalScore: Value((remote['total_score'] as num?)?.toDouble() ?? 0.0),
+                maxTotalScore: Value((remote['max_total_score'] as num?)?.toDouble() ?? 100.0),
+                approvalStatus: Value((remote['approval_status'] as String?) ?? 'approved'),
+                notes: Value(remote['notes'] as String?),
+                createdAt: remoteCreated,
+                updatedAt: remoteUpdated,
+                deletedAt: Value(remoteDeleted),
+                syncStatus: const Value(SyncStateValues.synced),
+              ),
+            );
+        return false;
 
       case 'attendance_sessions':
         await _db.into(_db.attendanceSessions).insertOnConflictUpdate(

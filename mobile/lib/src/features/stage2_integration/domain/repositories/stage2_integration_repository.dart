@@ -284,12 +284,19 @@ class ExamVersionSnapshotEntity {
                 (qType == OmrQuestionType.trueFalse ? 'T' : '1'))
             .toString();
         final marks = ((m['max_marks'] ?? m['marks']) as num?)?.toDouble() ?? 1.0;
+        final rawOpts = m['options'];
+        final parsedOpts = rawOpts is List<dynamic>
+            ? rawOpts.map((e) => e.toString()).toList()
+            : const <String>[];
         specs.add(
           SheetQuestionSpec(
             questionNumber: qNo,
             type: qType,
             correctOption: correct,
             marks: marks > 0 ? marks : 1.0,
+            questionText: ((m['question_text'] ?? m['text']) as String?) ?? '',
+            options: parsedOpts,
+            sourceQuestionId: (m['source_question_id'] ?? m['id'])?.toString(),
           ),
         );
       }
@@ -452,6 +459,7 @@ abstract interface class Stage2IntegrationRepository {
   });
 
   Future<QuestionGroupEntity> createQuestionGroup({
+    String? id,
     required String institutionId,
     required String academicYearId,
     String? termId,
@@ -559,4 +567,180 @@ abstract interface class Stage2IntegrationRepository {
     String startDateIso = '2026-09-01',
     String endDateIso = '2027-06-30',
   });
+
+  // 7. Customizable Grading Schemes & Manual / Coursework / OMR Unified Gradebook
+  Stream<GradingSchemeEntity> watchActiveGradingScheme(
+    String institutionId, {
+    String? academicYearId,
+    String? termId,
+  });
+
+  Future<GradingSchemeEntity> upsertGradingScheme({
+    String? id,
+    required String institutionId,
+    String? academicYearId,
+    String? termId,
+    String name = 'نظام التقييم المعتمد',
+    required String homeworkLabel,
+    required double homeworkMax,
+    required String courseworkLabel,
+    required double courseworkMax,
+    required String examLabel,
+    required double examMax,
+    double passPercentage = 50.0,
+  });
+
+  Stream<List<StudentSubjectGradeEntity>> watchStudentSubjectGrades(
+    String institutionId, {
+    String? academicYearId,
+    String? termId,
+    String? academicUnitId,
+    String? subjectId,
+    String? studentId,
+  });
+
+  Future<StudentSubjectGradeEntity> upsertStudentSubjectGrade({
+    String? id,
+    required String institutionId,
+    required String academicYearId,
+    String? termId,
+    required String academicUnitId,
+    required String subjectId,
+    required String studentId,
+    String? teacherId,
+    required double homeworkScore,
+    required double homeworkMax,
+    required double courseworkScore,
+    required double courseworkMax,
+    required double examScore,
+    required double examMax,
+    String examSource = 'manual',
+    String? linkedExamId,
+    String approvalStatus = 'approved',
+    String? notes,
+  });
+
+  Future<int> saveStudentSubjectGradesBatch({
+    required String institutionId,
+    required String academicYearId,
+    String? termId,
+    required String academicUnitId,
+    required String subjectId,
+    String? teacherId,
+    required GradingSchemeEntity scheme,
+    required List<
+            ({
+              String studentId,
+              double homeworkScore,
+              double courseworkScore,
+              double examScore,
+              String examSource,
+              String? linkedExamId,
+              String? notes,
+            })>
+        entries,
+    String approvalStatus = 'approved',
+  });
+}
+
+/// Customizable school grading scheme (`واجبات | أعمال الشهر/الفصل | اختبار`).
+class GradingSchemeEntity {
+  final String id;
+  final String institutionId;
+  final String? academicYearId;
+  final String? termId;
+  final String name;
+  final String homeworkLabel;
+  final double homeworkMax;
+  final String courseworkLabel;
+  final double courseworkMax;
+  final String examLabel;
+  final double examMax;
+  final double passPercentage;
+  final bool isDefault;
+  final DateTime updatedAtUtc;
+
+  const GradingSchemeEntity({
+    required this.id,
+    required this.institutionId,
+    this.academicYearId,
+    this.termId,
+    this.name = 'نظام التقييم المعتمد',
+    this.homeworkLabel = 'واجبات',
+    this.homeworkMax = 20.0,
+    this.courseworkLabel = 'أعمال الفصل / الشهر',
+    this.courseworkMax = 30.0,
+    this.examLabel = 'اختبار',
+    this.examMax = 50.0,
+    this.passPercentage = 50.0,
+    this.isDefault = true,
+    required this.updatedAtUtc,
+  });
+
+  double get maxTotalScore {
+    final sum = homeworkMax + courseworkMax + examMax;
+    return sum > 0 ? sum : 100.0;
+  }
+
+  static GradingSchemeEntity defaultFor(String institutionId, {String? academicYearId, String? termId}) {
+    return GradingSchemeEntity(
+      id: 'default-$institutionId',
+      institutionId: institutionId,
+      academicYearId: academicYearId,
+      termId: termId,
+      updatedAtUtc: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    );
+  }
+}
+
+/// Unified student subject grade combining Homework, Coursework/Monthly, and Manual/OMR Exam scores.
+class StudentSubjectGradeEntity {
+  final String id;
+  final String institutionId;
+  final String academicYearId;
+  final String? termId;
+  final String academicUnitId;
+  final String subjectId;
+  final String studentId;
+  final String? teacherId;
+  final double homeworkScore;
+  final double homeworkMax;
+  final double courseworkScore;
+  final double courseworkMax;
+  final double examScore;
+  final double examMax;
+  final String examSource; // 'manual' | 'omr'
+  final String? linkedExamId;
+  final double totalScore;
+  final double maxTotalScore;
+  final String approvalStatus; // 'draft' | 'approved'
+  final String? notes;
+  final DateTime updatedAtUtc;
+
+  const StudentSubjectGradeEntity({
+    required this.id,
+    required this.institutionId,
+    required this.academicYearId,
+    this.termId,
+    required this.academicUnitId,
+    required this.subjectId,
+    required this.studentId,
+    this.teacherId,
+    required this.homeworkScore,
+    required this.homeworkMax,
+    required this.courseworkScore,
+    required this.courseworkMax,
+    required this.examScore,
+    required this.examMax,
+    this.examSource = 'manual',
+    this.linkedExamId,
+    required this.totalScore,
+    required this.maxTotalScore,
+    this.approvalStatus = 'approved',
+    this.notes,
+    required this.updatedAtUtc,
+  });
+
+  double get percentage =>
+      maxTotalScore <= 0 ? 0.0 : double.parse(((totalScore / maxTotalScore) * 100.0).toStringAsFixed(1));
 }

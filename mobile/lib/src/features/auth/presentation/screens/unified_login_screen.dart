@@ -11,6 +11,8 @@ import '../../../../core/utils/user_friendly_errors.dart';
 import '../../../../core/widgets/seas_brand_logo.dart';
 import '../../../../sync/presentation/sync_providers.dart';
 
+import '../../domain/entities/auth_session.dart';
+
 /// Modern, Global-Standard Unified Sign-In Screen for **SEAS OMR**.
 ///
 /// Design Philosophy:
@@ -29,10 +31,12 @@ class UnifiedLoginScreen extends ConsumerStatefulWidget {
 class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
   final TextEditingController _identifierCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
+  final TextEditingController _schoolCodeCtrl = TextEditingController();
 
   bool _submitting = false;
   bool _obscurePass = true;
   bool _rememberMe = true;
+  bool _showSchoolCodeField = false;
   String? _errorMsg;
   String? _infoMsg;
 
@@ -40,6 +44,7 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
   void dispose() {
     _identifierCtrl.dispose();
     _passwordCtrl.dispose();
+    _schoolCodeCtrl.dispose();
     super.dispose();
   }
 
@@ -62,18 +67,69 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
       _infoMsg = null;
     });
 
+    final explicitSchoolCode = _schoolCodeCtrl.text.trim();
     try {
-      await ref.read(authSessionProvider.notifier).signInUnified(
+      final session = await ref.read(authSessionProvider.notifier).signInUnified(
             identifier: _identifierCtrl.text.trim(),
             password: _passwordCtrl.text,
+            preferredInstitutionCode: explicitSchoolCode.isEmpty ? null : explicitSchoolCode,
             rememberMe: _rememberMe,
           );
+      if (mounted && explicitSchoolCode.isEmpty && session.memberships.length > 1) {
+        await _promptMultiSchoolSelection(session);
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _errorMsg = UserFriendlyErrors.formatFor(e, s));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _promptMultiSchoolSelection(AuthSession session) async {
+    final s = SeasStrings.of(context);
+    final chosenId = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.t('اختر المدرسة للدخول إليها', 'Choose School Workspace')),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                s.t(
+                  'حسابك مرتبط بأكثر من مدرسة — اختر المدرسة التي ترغب بالعمل عليها في هذه الجلسة:',
+                  'Your account belongs to multiple schools — pick which school to enter:',
+                ),
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              for (final m in session.memberships)
+                Card(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  child: ListTile(
+                    leading: Icon(
+                      m.institutionId == session.institutionId
+                          ? Icons.check_circle_rounded
+                          : Icons.school_outlined,
+                      color: SeasTheme.tealSecondary,
+                    ),
+                    title: Text(m.institutionName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text('${s.t("رمز المدرسة", "Code")}: ${m.institutionCode}'),
+                    onTap: () => Navigator.of(ctx).pop(m.institutionId),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (chosenId != null && chosenId != session.institutionId) {
+      await ref.read(authSessionProvider.notifier).switchActiveInstitution(chosenId);
     }
   }
 
@@ -669,6 +725,44 @@ class _UnifiedLoginScreenState extends ConsumerState<UnifiedLoginScreen> {
           onSubmitted: (_) => unawaited(_submitUnifiedSignIn()),
         ),
         const SizedBox(height: 8),
+        if (_showSchoolCodeField) ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _schoolCodeCtrl,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: s.t('رمز المدرسة (مثال: najah — اختياري)', 'School Code (optional)'),
+              prefixIcon: const Icon(Icons.domain_outlined),
+              suffixIcon: IconButton(
+                tooltip: s.t('إخفاء', 'Hide'),
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() {
+                  _schoolCodeCtrl.clear();
+                  _showSchoolCodeField = false;
+                }),
+              ),
+            ),
+            onSubmitted: (_) => unawaited(_submitUnifiedSignIn()),
+          ),
+          const SizedBox(height: 4),
+        ] else
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              onPressed: () => setState(() => _showSchoolCodeField = true),
+              icon: const Icon(Icons.domain_outlined, size: 16),
+              label: Text(
+                s.t('تعمل في أكثر من مدرسة؟ حدّد رمز المدرسة', 'Multi-school account? Specify school code'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ),
         Row(
           children: [
             Expanded(

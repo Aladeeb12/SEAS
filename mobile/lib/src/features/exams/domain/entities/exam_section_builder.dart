@@ -29,7 +29,7 @@ class ExamSectionDraft {
       );
 }
 
-/// Editable answer-key & individual-mark row for a single exam question.
+/// Editable answer-key, individual-mark, and question-content row for a single exam question.
 class ExamQuestionRowDraft {
   final int questionNumber;
   final int sectionIndex;
@@ -38,6 +38,9 @@ class ExamQuestionRowDraft {
   final String correctOption;
   final double marks;
   final bool hasCustomMark;
+  final String questionText;
+  final List<String> options;
+  final String? sourceQuestionId;
 
   const ExamQuestionRowDraft({
     required this.questionNumber,
@@ -47,6 +50,9 @@ class ExamQuestionRowDraft {
     required this.correctOption,
     required this.marks,
     this.hasCustomMark = false,
+    this.questionText = '',
+    this.options = const <String>[],
+    this.sourceQuestionId,
   });
 
   ExamQuestionRowDraft copyWith({
@@ -57,6 +63,9 @@ class ExamQuestionRowDraft {
     String? correctOption,
     double? marks,
     bool? hasCustomMark,
+    String? questionText,
+    List<String>? options,
+    String? sourceQuestionId,
   }) =>
       ExamQuestionRowDraft(
         questionNumber: questionNumber ?? this.questionNumber,
@@ -66,10 +75,13 @@ class ExamQuestionRowDraft {
         correctOption: correctOption ?? this.correctOption,
         marks: marks ?? this.marks,
         hasCustomMark: hasCustomMark ?? this.hasCustomMark,
+        questionText: questionText ?? this.questionText,
+        options: options ?? this.options,
+        sourceQuestionId: sourceQuestionId ?? this.sourceQuestionId,
       );
 }
 
-/// Pure domain builder that keeps Exam Sections and per-question answer/mark rows
+/// Pure domain builder that keeps Exam Sections and per-question answer/mark/content rows
 /// synchronized, computes total marks, and supports editing existing exams seamlessly.
 final class ExamSectionBuilder {
   static const int maxOmrQuestions = 50;
@@ -91,8 +103,8 @@ final class ExamSectionBuilder {
         ),
       ];
 
-  /// Rebuilds numbered question rows `1..N` from [sections], preserving user answers
-  /// and explicit per-question mark overrides while capping total count at [maxQuestions].
+  /// Rebuilds numbered question rows `1..N` from [sections], preserving user answers,
+  /// question text, options, and explicit per-question mark overrides while capping total count at [maxQuestions].
   static List<ExamQuestionRowDraft> synchronizeRows({
     required List<ExamSectionDraft> sections,
     required List<ExamQuestionRowDraft> previousRows,
@@ -118,6 +130,9 @@ final class ExamSectionBuilder {
                 ? (i.isEven ? 'T' : 'F')
                 : '${(i % 4) + 1}');
         final useCustomMark = prev != null && prev.hasCustomMark;
+        final preservedOptions = sameType
+            ? prev.options
+            : (sec.type == OmrQuestionType.trueFalse ? const <String>['صحيح', 'خطأ'] : const <String>[]);
         out.add(
           ExamQuestionRowDraft(
             questionNumber: qNo++,
@@ -127,6 +142,9 @@ final class ExamSectionBuilder {
             correctOption: correct,
             marks: useCustomMark ? prev.marks : safeMarks,
             hasCustomMark: useCustomMark,
+            questionText: prev?.questionText ?? '',
+            options: preservedOptions,
+            sourceQuestionId: sameType ? prev.sourceQuestionId : null,
           ),
         );
       }
@@ -182,6 +200,9 @@ final class ExamSectionBuilder {
             correctOption: sp.correctOption,
             marks: mark,
             hasCustomMark: (mark - baseMark).abs() > 0.001,
+            questionText: sp.questionText,
+            options: sp.options,
+            sourceQuestionId: sp.sourceQuestionId,
           ),
         );
       }
@@ -208,6 +229,9 @@ final class ExamSectionBuilder {
         type: rows[i].type,
         correctOption: rows[i].correctOption,
         marks: rows[i].marks > 0 ? rows[i].marks : 1.0,
+        questionText: rows[i].questionText.trim(),
+        options: rows[i].options,
+        sourceQuestionId: rows[i].sourceQuestionId,
       ),
     );
   }

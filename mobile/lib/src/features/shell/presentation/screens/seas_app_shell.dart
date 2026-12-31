@@ -32,6 +32,7 @@ import '../../../pilot_ops/presentation/screens/timetable_screen.dart';
 import '../../../pilot_ops/presentation/screens/tuition_fees_and_policy_screen.dart';
 import '../../../pilot_ops/presentation/screens/whatsapp_settings_screen.dart';
 import '../../../portal/presentation/screens/student_guardian_portal_screen.dart';
+import '../../../reports/presentation/screens/gradebook_screen.dart';
 import '../../../reports/presentation/screens/reports_screen.dart';
 import 'dashboard_and_sync_tab.dart';
 
@@ -275,9 +276,43 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               builder: () => NotesAndNotificationsScreen(
                 institutionId: session.institutionId,
                 currentUserId: session.userId,
+                filterTeacherId: (!p.manageInstitution &&
+                        !p.manageStudents &&
+                        !p.viewSensitiveNotes &&
+                        session.hasRole('teacher'))
+                    ? session.userId
+                    : null,
                 canManageNotes: p.manageNotes,
                 canViewSensitiveNotes: p.viewSensitiveNotes,
                 canViewFinancialSummary: p.manageFees || p.recordFeePayments || p.approveFeePayments,
+              ),
+            ),
+          if (p.manageExams ||
+              p.resultsApprove ||
+              p.resultsPublish ||
+              p.manageAcademicStructure ||
+              session.hasRole('teacher'))
+            _NavItem(
+              keyId: 'gradebook',
+              groupId: 'exams',
+              label: s.t('رصد الدرجات وأعمال الفصل', 'Gradebook & Coursework'),
+              icon: Icons.grading_outlined,
+              selectedIcon: Icons.grading_rounded,
+              builder: () => GradebookScreen(
+                institutionId: session.institutionId,
+                currentUserId: session.userId,
+                canCustomizeScheme: p.manageInstitution ||
+                    p.manageAcademicStructure ||
+                    session.hasRole('academic_manager') ||
+                    session.hasRole('exam_manager'),
+                filterTeacherId: (!p.manageInstitution &&
+                        !p.manageAcademicStructure &&
+                        !session.hasRole('academic_manager') &&
+                        !session.hasRole('exam_manager') &&
+                        !session.hasRole('results_approver') &&
+                        session.hasRole('teacher'))
+                    ? session.userId
+                    : null,
               ),
             ),
           if (p.manageExams || p.manageQuestionBank)
@@ -331,20 +366,31 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
               label: s.navReports,
               icon: Icons.analytics_outlined,
               selectedIcon: Icons.analytics,
-              builder: () => ReportsScreen(
-                institutionId: session.institutionId,
-                institutionName: instName,
-                institutionLogoBytes: logoBytes,
-                canExportReports: p.exportReports,
-                filterTeacherId: (!p.manageInstitution &&
-                        !session.hasRole('academic_manager') &&
-                        !session.hasRole('exam_manager') &&
-                        !session.hasRole('results_approver') &&
-                        !session.hasRole('accountant') &&
-                        session.hasRole('teacher'))
-                    ? session.userId
-                    : null,
-              ),
+              builder: () {
+                final isPureAccountant = session.hasRole('accountant') &&
+                    !p.manageInstitution &&
+                    !p.resultsApprove &&
+                    !session.hasRole('teacher') &&
+                    !session.hasRole('exam_manager') &&
+                    !session.hasRole('academic_manager');
+                return ReportsScreen(
+                  institutionId: session.institutionId,
+                  institutionName: instName,
+                  institutionLogoBytes: logoBytes,
+                  canExportReports: p.exportReports,
+                  canViewAcademicReports: !isPureAccountant,
+                  canViewFinancialReports:
+                      p.manageFees || p.recordFeePayments || p.approveFeePayments || p.manageInstitution,
+                  filterTeacherId: (!p.manageInstitution &&
+                          !session.hasRole('academic_manager') &&
+                          !session.hasRole('exam_manager') &&
+                          !session.hasRole('results_approver') &&
+                          !session.hasRole('accountant') &&
+                          session.hasRole('teacher'))
+                      ? session.userId
+                      : null,
+                );
+              },
             ),
           if (p.manageInstitution)
             _NavItem(
@@ -717,7 +763,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     Text(
-                                      instName,
+                                      '$instName  •  ${s.t("رمز المدرسة", "School Code")}: ${inst?.code ?? session.institutionCode}',
                                       style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -725,9 +771,9 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                                   ],
                                 ),
                               ),
-                              if (session.memberships.length > 1 && session.hasCloudToken)
+                              if (session.memberships.length > 1)
                                 PopupMenuButton<String>(
-                                  tooltip: s.t('تبديل المؤسسة النشطة', 'Switch Active Institution'),
+                                  tooltip: s.t('تبديل المدرسة النشطة', 'Switch Active School'),
                                   icon: Icon(Icons.swap_horiz_rounded, color: tokens.textPrimary),
                                   onSelected: (targetInstId) async {
                                     if (targetInstId == session.institutionId) return;
@@ -739,8 +785,8 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                                       messenger.showSnackBar(
                                         SnackBar(
                                           content: Text(s.t(
-                                            'تم تبديل المؤسسة النشطة لهذه الجلسة بنجاح ✓',
-                                            'Switched active institution ✓',
+                                            'تم تبديل المدرسة النشطة لهذه الجلسة بنجاح ✓',
+                                            'Switched active school ✓',
                                           )),
                                         ),
                                       );
@@ -763,7 +809,7 @@ class _SeasAppShellState extends ConsumerState<SeasAppShell> {
                                               size: 18,
                                             ),
                                             const SizedBox(width: 8),
-                                            Text(m.institutionName),
+                                            Text('${m.institutionName} (${m.institutionCode})'),
                                           ],
                                         ),
                                       ),

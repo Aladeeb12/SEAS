@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
@@ -186,37 +188,85 @@ class SupabaseAuthService {
     return session;
   }
 
+  static bool _isNetworkOrTimeoutError(Object err) {
+    if (err is SocketException || err is TimeoutException || err is HandshakeException || err is http.ClientException) {
+      return true;
+    }
+    final msg = err.toString().toLowerCase();
+    return msg.contains('timeoutexception') ||
+        msg.contains('socketexception') ||
+        msg.contains('handshakeexception') ||
+        msg.contains('clientexception') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('connection refused') ||
+        msg.contains('network is unreachable');
+  }
+
   Future<AuthSession> signInLocalAccount({
     required String emailOrUsername,
     required String pinOrPassword,
     required StudentRepository studentRepo,
     required UserManagementRepository userRepo,
+    String? preferredInstitutionCode,
     bool rememberMe = true,
   }) async {
-    final UserAccountEntity? user = await userRepo.authenticateLocal(
+    final matches = await userRepo.authenticateLocalAll(
       emailOrUsername: emailOrUsername,
       pinOrPassword: pinOrPassword,
     );
-    if (user == null) {
+    if (matches.isEmpty) {
       throw Exception('بيانات الدخول المحلية غير صحيحة، أو أن الحساب موقوف من قِبل الإدارة.');
     }
 
-    final inst = await studentRepo.watchInstitution(user.institutionId).first;
+    final localMemberships = <InstitutionMembershipSummary>[];
+    final instByUserId = <String, dynamic>{};
+    for (final u in matches) {
+      final inst = await studentRepo.watchInstitution(u.institutionId).first;
+      instByUserId[u.id] = inst;
+      if (!localMemberships.any((m) => m.institutionId == u.institutionId)) {
+        localMemberships.add(
+          InstitutionMembershipSummary(
+            institutionId: u.institutionId,
+            institutionCode: inst?.code ?? 'seas',
+            institutionName: inst?.name ?? 'SEAS OMR',
+            membershipStatus: 'active',
+            isDefault: localMemberships.isEmpty,
+          ),
+        );
+      }
+    }
+
+    var chosenUser = matches.first;
+    final cleanCode = preferredInstitutionCode?.trim().toLowerCase() ?? '';
+    if (cleanCode.isNotEmpty) {
+      for (final u in matches) {
+        final inst = instByUserId[u.id];
+        final code = (inst?.code as String?)?.trim().toLowerCase() ?? '';
+        final name = (inst?.name as String?)?.trim().toLowerCase() ?? '';
+        if (code == cleanCode || name == cleanCode) {
+          chosenUser = u;
+          break;
+        }
+      }
+    }
+
+    final chosenInst = instByUserId[chosenUser.id];
     final session = AuthSession(
-      userId: user.id,
-      userScope: user.role.scope,
-      institutionId: user.institutionId,
-      institutionCode: inst?.code ?? 'seas',
-      institutionName: inst?.name ?? 'SEAS OMR',
-      institutionType: inst?.institutionType ?? 'SCHOOL',
-      fullName: user.fullName,
-      email: user.emailOrUsername,
-      role: user.role.wireValue,
-      activeRoles: <String>[user.role.wireValue],
-      permissions: user.permissions,
-      linkedStudentId: user.linkedStudentId,
+      userId: chosenUser.id,
+      userScope: chosenUser.role.scope,
+      institutionId: chosenUser.institutionId,
+      institutionCode: (chosenInst?.code as String?) ?? 'seas',
+      institutionName: (chosenInst?.name as String?) ?? 'SEAS OMR',
+      institutionType: (chosenInst?.institutionType as String?) ?? 'SCHOOL',
+      fullName: chosenUser.fullName,
+      email: chosenUser.emailOrUsername,
+      role: chosenUser.role.wireValue,
+      activeRoles: <String>[chosenUser.role.wireValue],
+      permissions: chosenUser.permissions,
+      linkedStudentId: chosenUser.linkedStudentId,
       isOfflineMode: true,
       rememberMe: rememberMe,
+      memberships: localMemberships,
     );
     await saveSession(session);
     return session;
@@ -224,13 +274,14 @@ class SupabaseAuthService {
 
   /// Smart Unified Sign-In: ONE single login flow for Cloud AND Local/Offline accounts!
   /// - Tries Cloud Sign-In when an email is entered; if successful, returns the Cloud Session.
-  /// - If offline, unreachable, or the account exists locally on this device (e.g. local school
-  ///   workspace or auto-activated teacher), transparently falls back to verified local PBKDF2 auth!
+  /// - Supports optional [preferredInstitutionCode] for teachers/staff who work across >1 school.
+  /// - Preserves real network/timeout errors instead of disguising slow internet as wrong password!
   Future<AuthSession> signInUnified({
     required String identifier,
     required String password,
     required StudentRepository studentRepo,
     required UserManagementRepository userRepo,
+    String? preferredInstitutionCode,
     bool rememberMe = true,
     AuthSession? fallbackLocalSession,
   }) async {
@@ -245,15 +296,16 @@ class SupabaseAuthService {
         return await signInWithCloud(
           email: cleanId,
           password: password,
+          preferredInstitutionCode: preferredInstitutionCode,
           rememberMe: rememberMe,
           studentRepo: studentRepo,
           fallbackLocalSession: fallbackLocalSession,
-        ).timeout(const Duration(seconds: 6));
+        ).timeout(const Duration(seconds: 25));
       } catch (e) {
         final msg = e.toString();
         // Fail-Closed Security Guard: NEVER fall back to local cached PIN when the Cloud
         // explicitly rejected the account as suspended or missing profile!
-        if (msg.contains('موقوف') || msg.contains('ملف المستخدم')) {
+        if (msg.contains('موقوف') || msg.contains('ملف المستخدم') || msg.contains('رمز المدرسة المحدد')) {
           rethrow;
         }
         cloudError = e;
@@ -265,26 +317,37 @@ class SupabaseAuthService {
       return await signInLocalAccount(
         emailOrUsername: cleanId,
         pinOrPassword: password,
+        preferredInstitutionCode: preferredInstitutionCode,
         rememberMe: rememberMe,
         studentRepo: studentRepo,
         userRepo: userRepo,
       );
-    } catch (_) {
+    } catch (localErr) {
+      final localMsg = localErr.toString();
+      if (localMsg.contains('ACCOUNT_TEMPORARILY_LOCKED')) {
+        rethrow;
+      }
       if (cloudError != null) {
         final msg = cloudError.toString();
-        if (msg.contains('موقوف') || msg.contains('ملف المستخدم')) {
+        if (msg.contains('موقوف') || msg.contains('ملف المستخدم') || msg.contains('رمز المدرسة المحدد')) {
           throw cloudError;
+        }
+        if (_isNetworkOrTimeoutError(cloudError)) {
+          throw Exception(
+            'انتهت مهلة الاتصال بالخادم السحابي أو أن اتصال الإنترنت ضعيف حالياً. تحقق من الشبكة وحاول مرة أخرى.',
+          );
         }
       }
       throw Exception('بيانات الدخول غير صحيحة. تأكد من البريد الإلكتروني وكلمة المرور.');
     }
   }
 
-  /// Primary Cloud SaaS Sign-In (Fail-Closed on missing profile + Multi-Role RBAC loading).
+  /// Primary Cloud SaaS Sign-In (Fail-Closed on missing profile + Parallel Multi-Role RBAC loading).
   Future<AuthSession> signInWithCloud({
     required String email,
     required String password,
     required StudentRepository studentRepo,
+    String? preferredInstitutionCode,
     bool rememberMe = true,
     AuthSession? fallbackLocalSession,
   }) async {
@@ -312,7 +375,7 @@ class SupabaseAuthService {
     }
 
     final userScope = (profile['user_scope'] as String?) ?? 'institution';
-    final instId = (profile['institution_id'] as String?) ?? '';
+    var instId = (profile['institution_id'] as String?) ?? '';
     final fullName = (profile['full_name'] as String?) ?? email.split('@').first;
     final primaryRoleWire = (profile['role'] as String?) ?? AppRole.teacher.wireValue;
     final mustChangePassword = (profile['must_change_password'] as bool?) ?? false;
@@ -329,8 +392,6 @@ class SupabaseAuthService {
       logoBase64 = instMap['logo_base64'] as String?;
     }
 
-    // Stage 2: Register device-scoped session key in `public.user_session_contexts`
-    // BEFORE attaching `x-seas-session-id` (PostgreSQL RLS & Edge Functions are fail-closed!).
     final candidateSessionKey = _uuid.v4();
     final membershipRows = userScope == 'institution'
         ? await _backend.auth.fetchUserMemberships(
@@ -338,10 +399,29 @@ class SupabaseAuthService {
             accessToken: tokens.accessToken,
           )
         : const <Map<String, dynamic>>[];
+
     final memberships = membershipRows
         .map(InstitutionMembershipSummary.fromJson)
         .where((m) => m.institutionId.isNotEmpty)
         .toList();
+
+    // If user specified a school code (e.g. multi-school teacher), resolve target institution directly!
+    final wantedCode = preferredInstitutionCode?.trim().toLowerCase() ?? '';
+    if (wantedCode.isNotEmpty && memberships.isNotEmpty) {
+      final matched = memberships.where(
+        (m) =>
+            m.institutionCode.trim().toLowerCase() == wantedCode ||
+            m.institutionName.trim().toLowerCase() == wantedCode,
+      );
+      if (matched.isEmpty) {
+        await _backend.auth.signOut(accessToken: tokens.accessToken);
+        throw Exception('رمز المدرسة المحدد «$preferredInstitutionCode» غير مرتبط بهذا الحساب.');
+      }
+      final target = matched.first;
+      instId = target.institutionId;
+      instCode = target.institutionCode;
+      instName = target.institutionName;
+    }
 
     String? registeredSessionKey;
     if (userScope == 'institution' && instId.isNotEmpty) {
@@ -372,11 +452,12 @@ class SupabaseAuthService {
       _backend.auth.setSessionContext(sessionKey: null, activeInstitutionId: null);
     }
 
-    // Load authoritative Multi-Role RBAC assignments & overrides STRICTLY for active scope/institution
+    // Fetch RBAC roles & overrides AFTER session registration so PostgREST carries `x-seas-session-id`!
     final rbacBundle = await _backend.auth.fetchUserRbac(
       userId: tokens.userId,
       accessToken: tokens.accessToken,
     );
+
     final roleRows = (rbacBundle['roles'] as List<dynamic>?) ?? const <dynamic>[];
     final overrideRows = (rbacBundle['overrides'] as List<dynamic>?) ?? const <dynamic>[];
 

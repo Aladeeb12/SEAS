@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
@@ -147,11 +148,17 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
                   ),
                   if (scope == 'academic_unit' && units.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
+                    SeasSearchableSelect<String?>(
+                      labelText: s.t('الصف / الشعبة (ابحث بالاسم)', 'Class / Section'),
                       value: targetUnitId,
-                      decoration: InputDecoration(labelText: s.t('الصف / الشعبة', 'Class / Section')),
-                      items: [for (final u in units) DropdownMenuItem<String>(value: u.id, child: Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis))],
+                      options: [
+                        for (final u in units)
+                          SeasSelectOption<String?>(
+                            value: u.id,
+                            label: u.name,
+                            subtitle: u.levelLabelAr,
+                          ),
+                      ],
                       onChanged: (v) => setDlg(() => targetUnitId = v),
                     ),
                   ],
@@ -334,17 +341,20 @@ class _TuitionFeesAndPolicyScreenState extends ConsumerState<TuitionFeesAndPolic
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('الطالب * (ابحث بالاسم أو الرقم الأكاديمي أو الصف)', 'Student *'),
                     value: studentId,
-                    decoration: InputDecoration(labelText: s.t('الطالب *', 'Student *')),
-                    items: [
+                    prefixIcon: Icons.person_search_outlined,
+                    options: [
                       for (final st in students)
-                        DropdownMenuItem<String>(value: st.id, child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        SeasSelectOption<String>(
+                          value: st.id,
+                          label: '${st.fullName} (${st.academicNumber})',
+                          subtitle: st.classSection,
+                          searchKeywords: '${st.academicNumber} ${st.classSection ?? ""}',
+                        ),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setDlg(() => studentId = v);
-                    },
+                    onChanged: (v) => setDlg(() => studentId = v),
                   ),
                   const SizedBox(height: 10),
                   Row(

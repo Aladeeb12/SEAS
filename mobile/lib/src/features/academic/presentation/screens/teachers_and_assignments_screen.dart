@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../auth/domain/entities/user_account_entity.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
@@ -62,6 +63,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
   Future<void> _openCreateOrEditTeacherDialog({
     TeacherProfileEntity? existing,
     required List<SubjectEntity> subjects,
+    required List<AcademicUnitEntity> allUnits,
     required List<AcademicUnitEntity> assignableUnits,
     required List<AcademicYearEntity> years,
   }) async {
@@ -69,7 +71,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     final messenger = ScaffoldMessenger.of(context);
     final nameCtrl = TextEditingController(text: existing?.fullName ?? '');
     final empCtrl = TextEditingController(text: existing?.employeeCode ?? '');
-    final customSpecCtrl = TextEditingController(text: existing?.specialization ?? '');
+    final customSpecCtrl = TextEditingController();
     final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
     final emailCtrl = TextEditingController(text: existing?.email ?? '');
     final pinCtrl = TextEditingController();
@@ -78,22 +80,29 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     ProvisionedTeacherResult? provisioned;
     String? err;
 
-    // Build deduplicated subject names for the Specialization Dropdown!
+    // Deduplicated school subject names + Homeroom ("مربي فصل") & Multi-Subject support!
     final uniqueSubjectNames = <String>{for (final sb in subjects) sb.name.trim()}
         .where((n) => n.isNotEmpty)
         .toList();
-    const otherValue = '__OTHER__';
-    String? selectedSpec;
+    final selectedSpecNames = <String>{};
+    var isHomeroomTeacher = false;
     if (existing?.specialization != null && existing!.specialization!.trim().isNotEmpty) {
-      final exSpec = existing.specialization!.trim();
-      selectedSpec = uniqueSubjectNames.contains(exSpec) ? exSpec : otherValue;
+      final raw = existing.specialization!.trim();
+      if (raw.contains('مربي')) {
+        isHomeroomTeacher = true;
+      }
+      for (final part in raw.split(RegExp(r'[،,/|]+'))) {
+        final clean = part.trim();
+        if (uniqueSubjectNames.contains(clean)) {
+          selectedSpecNames.add(clean);
+        } else if (clean.isNotEmpty && !clean.contains('مربي')) {
+          customSpecCtrl.text = clean;
+        }
+      }
     } else if (uniqueSubjectNames.isNotEmpty) {
-      selectedSpec = uniqueSubjectNames.first;
-    } else {
-      selectedSpec = otherValue;
+      selectedSpecNames.add(uniqueSubjectNames.first);
     }
 
-    // Optional quick class/section assignment on new teacher creation
     final selectedQuickUnitIds = <String>{};
     final activeYear = years.isEmpty
         ? null
@@ -105,11 +114,11 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
         builder: (ctx, setDlg) => AlertDialog(
           title: Text(
             existing == null
-                ? s.t('إضافة معلم جديد وتفعيل حسابه تلقائياً', 'Add Teacher (Auto-Activate Account)')
-                : s.t('تعديل ملف المعلم', 'Edit Teacher Profile'),
+                ? s.t('إضافة معلم / مربي فصل وتفعيل حسابه تلقائياً', 'Add Teacher / Homeroom Teacher')
+                : s.t('تعديل ملف المعلم وتخصصاته', 'Edit Teacher Profile'),
           ),
           content: SizedBox(
-            width: 500,
+            width: 540,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -117,7 +126,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                 children: [
                   TextField(
                     controller: nameCtrl,
-                    decoration: InputDecoration(labelText: s.t('الاسم الكامل للمعلم *', 'Teacher Full Name *')),
+                    decoration: InputDecoration(labelText: s.t('الاسم الكامل للمعلم / المعلمة *', 'Teacher Full Name *')),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -125,45 +134,59 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                     decoration: InputDecoration(labelText: s.t('الرقم الوظيفي (اختياري)', 'Employee Number')),
                   ),
                   const SizedBox(height: 10),
-                  if (uniqueSubjectNames.isNotEmpty) ...[
-                    DropdownButtonFormField<String>(
-                      value: selectedSpec,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: s.t('التخصص الدراسي (اختر من مواد المدرسة)', 'Specialization (School Subjects)'),
-                      ),
-                      items: [
-                        for (final subName in uniqueSubjectNames)
-                          DropdownMenuItem<String>(value: subName, child: Text(subName, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem<String>(
-                          value: otherValue,
-                          child: Text(s.t('تخصص آخر (كتابة يدوية)...', 'Other (Custom)...'), maxLines: 1, overflow: TextOverflow.ellipsis),
-                        ),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) {
-                          setDlg(() {
-                            selectedSpec = v;
-                            if (v != otherValue) customSpecCtrl.text = v;
-                          });
-                        }
-                      },
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.auto_awesome_outlined, color: SeasTheme.tealSecondary),
+                    title: Text(
+                      s.t('مربي / مربية فصل (يدرّس جميع مواد الصف — مثل الصفوف 1 و2 و3)',
+                          'Homeroom Teacher (Teaches ALL subjects of assigned grade)'),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                     ),
-                    if (selectedSpec == otherValue) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: customSpecCtrl,
-                        decoration: InputDecoration(labelText: s.t('اكتب التخصص الدراسي', 'Custom Specialization')),
-                      ),
-                    ],
-                  ] else ...[
-                    TextField(
-                      controller: customSpecCtrl,
-                      decoration: InputDecoration(
-                        labelText: s.t('التخصص الدراسي (أضف مواد في الهيكل لتظهر هنا تلقائياً)', 'Specialization'),
-                      ),
+                    subtitle: Text(
+                      s.t('يكلف تلقائياً بجميع مواد الصفوف المختارة دفعة واحدة دون اختيار كل مادة منفردة.',
+                          'Automatically assigns all subjects of selected grade(s) at once.'),
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: isHomeroomTeacher,
+                    onChanged: (v) => setDlg(() => isHomeroomTeacher = v),
+                  ),
+                  if (!isHomeroomTeacher && uniqueSubjectNames.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      s.t('المواد والتخصصات (يمكنك اختيار مادة واحدة أو عدة مواد معاً):',
+                          'Subjects / Specializations (select one or multiple):'),
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final subName in uniqueSubjectNames)
+                          FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(subName, style: const TextStyle(fontSize: 12)),
+                            selected: selectedSpecNames.contains(subName),
+                            onSelected: (checked) => setDlg(() {
+                              if (checked) {
+                                selectedSpecNames.add(subName);
+                              } else {
+                                selectedSpecNames.remove(subName);
+                              }
+                            }),
+                          ),
+                      ],
                     ),
                   ],
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: customSpecCtrl,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      labelText: s.t('تخصص إضافي يدوي (اختياري)', 'Additional Custom Specialization (optional)'),
+                    ),
+                  ),
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -185,14 +208,16 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                     ],
                   ),
                   if (existing == null &&
-                      selectedSpec != null &&
-                      selectedSpec != otherValue &&
+                      (isHomeroomTeacher || selectedSpecNames.isNotEmpty) &&
                       assignableUnits.isNotEmpty &&
                       activeYear != null) ...[
                     const SizedBox(height: 12),
                     Text(
-                      s.t('تكليف فوري بالصفوف والشعب لمادة «$selectedSpec» (اختياري):',
-                          'Quick Assign Classes for "$selectedSpec" (optional):'),
+                      isHomeroomTeacher
+                          ? s.t('اختر الصفوف/الشعب لتكليفه كمربي بجميع موادها فوراً (مثل الأول، الثاني، الثالث):',
+                              'Select Grades/Sections to assign ALL their subjects as Homeroom Teacher:')
+                          : s.t('تكليف فوري بالصفوف والشعب للمواد المحددة (اختياري):',
+                              'Quick Assign Classes/Sections for selected subjects (optional):'),
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 6),
@@ -200,7 +225,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                       spacing: 6,
                       runSpacing: 4,
                       children: [
-                        for (final u in assignableUnits.take(18))
+                        for (final u in assignableUnits.take(24))
                           FilterChip(
                             visualDensity: VisualDensity.compact,
                             label: Text(u.name, style: const TextStyle(fontSize: 11.5)),
@@ -274,9 +299,12 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                   setDlg(() => err = s.t('يرجى إدخال الاسم الكامل للمعلم.', 'Enter teacher full name.'));
                   return;
                 }
-                final resolvedSpec = (selectedSpec != null && selectedSpec != otherValue)
-                    ? selectedSpec!
-                    : customSpecCtrl.text.trim();
+                final specParts = <String>[
+                  if (isHomeroomTeacher) 'مربي فصل (جميع مواد الصف)',
+                  ...selectedSpecNames,
+                  if (customSpecCtrl.text.trim().isNotEmpty) customSpecCtrl.text.trim(),
+                ];
+                final resolvedSpec = specParts.join('، ');
                 try {
                   final repo = ref.read(stage2IntegrationRepositoryProvider);
                   if (existing == null) {
@@ -292,15 +320,42 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                       actorUserId: widget.currentUserId,
                     );
                     if (selectedQuickUnitIds.isNotEmpty && activeYear != null && provisioned != null) {
-                      final matchedSub = subjects.where((sb) => sb.name.trim() == resolvedSpec).toList();
-                      if (matchedSub.isNotEmpty) {
-                        final teacherKey = provisioned!.profile.userId ?? provisioned!.profile.id;
-                        final instRepo = ref.read(institutionalRepositoryProvider);
-                        for (final unitId in selectedQuickUnitIds) {
+                      final teacherKey = provisioned!.profile.userId ?? provisioned!.profile.id;
+                      final instRepo = ref.read(institutionalRepositoryProvider);
+                      for (final unitId in selectedQuickUnitIds) {
+                        final unitSubjects = AcademicUnitSorter.subjectsForUnit(
+                          unitId: unitId,
+                          allUnits: allUnits,
+                          allSubjects: subjects,
+                          deduplicateByName: true,
+                        );
+                        final targetSubjects = isHomeroomTeacher
+                            ? (unitSubjects.isNotEmpty ? unitSubjects : subjects)
+                            : unitSubjects
+                                .where(
+                                  (sb) => selectedSpecNames.any(
+                                    (sp) =>
+                                        AcademicUnitSorter.normalizeArabic(sp) ==
+                                        AcademicUnitSorter.normalizeArabic(sb.name),
+                                  ),
+                                )
+                                .toList();
+                        final resolvedSubs = targetSubjects.isNotEmpty
+                            ? targetSubjects
+                            : subjects
+                                .where(
+                                  (sb) => selectedSpecNames.any(
+                                    (sp) =>
+                                        AcademicUnitSorter.normalizeArabic(sp) ==
+                                        AcademicUnitSorter.normalizeArabic(sb.name),
+                                  ),
+                                )
+                                .toList();
+                        for (final sub in resolvedSubs) {
                           await instRepo.upsertTeacherAssignment(
                             institutionId: widget.institutionId,
                             teacherId: teacherKey,
-                            subjectId: matchedSub.first.id,
+                            subjectId: sub.id,
                             academicUnitId: unitId,
                             academicYearId: activeYear.id,
                           );
@@ -511,13 +566,15 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
   Future<void> _openAssignDialog({
     required List<TeacherProfileEntity> teachers,
     required List<SubjectEntity> subjects,
+    required List<AcademicUnitEntity> allUnits,
     required List<AcademicUnitEntity> classes,
     required List<AcademicYearEntity> years,
   }) async {
     final s = SeasStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
     final activeTeachers = teachers.where((t) => t.isActive).toList();
     if (activeTeachers.isEmpty || subjects.isEmpty || classes.isEmpty || years.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(
           content: Text(s.t(
             'يرجى إضافة معلم نشط ومادة وفصل وعام دراسي واحد على الأقل قبل التعيين.',
@@ -529,109 +586,260 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
     }
 
     var selectedProfile = activeTeachers.first;
-    var subjectId = subjects.first.id;
-    var unitId = classes.first.id;
-    var yearId = years.first.id;
+    final selectedUnitIds = <String>{classes.first.id};
+    var homeroomAllGradeSubjects = selectedProfile.specialization?.contains('مربي') ?? false;
+    final selectedSubjectIds = <String>{};
+    var yearId = years.firstWhere((y) => y.isCurrent, orElse: () => years.first).id;
+
+    List<SubjectEntity> relevantSubjectsForSelectedUnits() {
+      final result = <SubjectEntity>[];
+      final seenIds = <String>{};
+      final seenNames = <String>{};
+      for (final uId in selectedUnitIds) {
+        final unitSubs = AcademicUnitSorter.subjectsForUnit(
+          unitId: uId,
+          allUnits: allUnits,
+          allSubjects: subjects,
+          deduplicateByName: true,
+        );
+        for (final sb in unitSubs) {
+          if (seenIds.add(sb.id) && seenNames.add(AcademicUnitSorter.normalizeArabic(sb.name))) {
+            result.add(sb);
+          }
+        }
+      }
+      return result.isNotEmpty ? result : subjects;
+    }
+
+    void prefillTeacherSubjects() {
+      final avail = relevantSubjectsForSelectedUnits();
+      if (homeroomAllGradeSubjects) {
+        selectedSubjectIds
+          ..clear()
+          ..addAll(avail.map((sb) => sb.id));
+        return;
+      }
+      selectedSubjectIds.clear();
+      final spec = selectedProfile.specialization ?? '';
+      for (final sb in avail) {
+        if (spec.isNotEmpty &&
+            AcademicUnitSorter.normalizeArabic(spec)
+                .contains(AcademicUnitSorter.normalizeArabic(sb.name))) {
+          selectedSubjectIds.add(sb.id);
+        }
+      }
+      if (selectedSubjectIds.isEmpty && avail.isNotEmpty) {
+        selectedSubjectIds.add(avail.first.id);
+      }
+    }
+
+    prefillTeacherSubjects();
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(s.t('تكليف معلم لمادة وفصل/شعبة', 'Assign Teacher to Subject & Class/Section')),
-          content: SizedBox(
-            width: 480,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  value: selectedProfile.id,
-                  decoration: InputDecoration(labelText: s.t('المعلم (من ملفات المعلمين النشطين فقط)', 'Active Teacher Profile')),
-                  items: [
-                    for (final t in activeTeachers)
-                      DropdownMenuItem<String>(
-                        value: t.id,
-                        child: Text(
-                          '${t.fullName}${t.specialization != null ? " — ${t.specialization}" : ""}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+        builder: (ctx, setDialogState) {
+          final availSubjects = relevantSubjectsForSelectedUnits();
+          return AlertDialog(
+            title: Text(
+              s.t('تكليف معلم / مربي فصل بمادة أو عدة مواد وصفوف',
+                  'Assign Teacher / Homeroom to Subjects & Classes'),
+            ),
+            content: SizedBox(
+              width: 540,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SeasSearchableSelect<String>(
+                      labelText: s.t('المعلم / المعلمة * (ابحث بالاسم أو التخصص)', 'Active Teacher *'),
+                      value: selectedProfile.id,
+                      prefixIcon: Icons.person_search_outlined,
+                      options: [
+                        for (final t in activeTeachers)
+                          SeasSelectOption<String>(
+                            value: t.id,
+                            label: t.fullName,
+                            subtitle: t.specialization ?? s.t('عام', 'General'),
+                            searchKeywords: '${t.employeeCode ?? ""} ${t.specialization ?? ""} ${t.phone ?? ""}',
+                          ),
+                      ],
+                      onChanged: (v) {
+                        setDialogState(() {
+                          selectedProfile = activeTeachers.firstWhere((e) => e.id == v);
+                          homeroomAllGradeSubjects =
+                              selectedProfile.specialization?.contains('مربي') ?? false;
+                          prefillTeacherSubjects();
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      value: yearId,
+                      decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
+                      items: [
+                        for (final y in years)
+                          DropdownMenuItem<String>(
+                            value: y.id,
+                            child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => yearId = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      s.t('الصفوف / الشعب المستهدفة (مرتبة منطقياً — يمكنك اختيار صف أو أكثر):',
+                          'Target Grades / Sections (select one or multiple):'),
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      constraints: const BoxConstraints(maxHeight: 150),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: SeasTheme.tokensOf(ctx).cardBorder),
+                      ),
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final c in classes)
+                              FilterChip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(c.name, style: const TextStyle(fontSize: 11.5)),
+                                selected: selectedUnitIds.contains(c.id),
+                                onSelected: (checked) => setDialogState(() {
+                                  if (checked) {
+                                    selectedUnitIds.add(c.id);
+                                  } else if (selectedUnitIds.length > 1) {
+                                    selectedUnitIds.remove(c.id);
+                                  }
+                                  if (homeroomAllGradeSubjects) {
+                                    prefillTeacherSubjects();
+                                  }
+                                }),
+                              ),
+                          ],
                         ),
                       ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) {
-                      setDialogState(() {
-                        selectedProfile = activeTeachers.firstWhere((e) => e.id == v);
-                      });
-                    }
-                  },
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  value: subjectId,
-                  decoration: InputDecoration(labelText: s.t('المادة الدراسية', 'Subject')),
-                  items: [
-                    for (final subj in subjects)
-                      DropdownMenuItem<String>(
-                        value: subj.id,
-                        child: Text('${subj.name} (${subj.code})', maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
+                    const SizedBox(height: 10),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.auto_awesome_rounded, color: SeasTheme.tealSecondary),
+                      title: Text(
+                        s.t('مربي فصل — تكليف بجميع مواد الصف تلقائياً (${availSubjects.length} مادة)',
+                            'Homeroom Teacher — Assign ALL grade subjects (${availSubjects.length})'),
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.8),
                       ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => subjectId = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  value: unitId,
-                  decoration: InputDecoration(labelText: s.t('المستوى / الصف / الشعبة', 'Level / Class / Section')),
-                  items: [
-                    for (final c in classes)
-                      DropdownMenuItem<String>(
-                        value: c.id,
-                        child: Text('${c.name} (${c.levelLabelAr})', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        s.t('مثالي للصفوف الأولية (الأول، الثاني، الثالث) التي يدرّسها معلم واحد.',
+                            'Ideal for Primary Grades 1–3 taught by a single homeroom teacher.'),
+                        style: const TextStyle(fontSize: 11.2),
                       ),
+                      value: homeroomAllGradeSubjects,
+                      onChanged: (v) => setDialogState(() {
+                        homeroomAllGradeSubjects = v;
+                        prefillTeacherSubjects();
+                      }),
+                    ),
+                    if (!homeroomAllGradeSubjects) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        s.t('المواد المكلّف بتدريسها (يمكنك اختيار مادة أو عدة مواد):',
+                            'Assigned Subjects (select one or multiple):'),
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final subj in availSubjects)
+                            FilterChip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text(subj.name, style: const TextStyle(fontSize: 12)),
+                              selected: selectedSubjectIds.contains(subj.id),
+                              onSelected: (checked) => setDialogState(() {
+                                if (checked) {
+                                  selectedSubjectIds.add(subj.id);
+                                } else if (selectedSubjectIds.length > 1) {
+                                  selectedSubjectIds.remove(subj.id);
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => unitId = v);
-                  },
                 ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  value: yearId,
-                  decoration: InputDecoration(labelText: s.t('العام الدراسي', 'Academic Year')),
-                  items: [
-                    for (final y in years)
-                      DropdownMenuItem<String>(value: y.id, child: Text(y.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => yearId = v);
-                  },
-                ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
-            FilledButton(
-              onPressed: () async {
-                final resolvedTeacherKey = selectedProfile.userId ?? selectedProfile.id;
-                await ref.read(institutionalRepositoryProvider).upsertTeacherAssignment(
-                      institutionId: widget.institutionId,
-                      teacherId: resolvedTeacherKey,
-                      subjectId: subjectId,
-                      academicUnitId: unitId,
-                      academicYearId: yearId,
-                    );
-                if (ctx.mounted) Navigator.of(ctx).pop();
-              },
-              child: Text(s.t('حفظ التكليف', 'Save Assignment')),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(s.cancel)),
+              FilledButton(
+                onPressed: selectedUnitIds.isEmpty ||
+                        (!homeroomAllGradeSubjects && selectedSubjectIds.isEmpty)
+                    ? null
+                    : () async {
+                        final resolvedTeacherKey = selectedProfile.userId ?? selectedProfile.id;
+                        final instRepo = ref.read(institutionalRepositoryProvider);
+                        var count = 0;
+                        for (final uId in selectedUnitIds) {
+                          final unitSpecific = AcademicUnitSorter.subjectsForUnit(
+                            unitId: uId,
+                            allUnits: allUnits,
+                            allSubjects: subjects,
+                            deduplicateByName: true,
+                          );
+                          List<SubjectEntity> subsToAssign;
+                          if (homeroomAllGradeSubjects) {
+                            subsToAssign = unitSpecific.isNotEmpty ? unitSpecific : availSubjects;
+                          } else {
+                            final chosenNames = availSubjects
+                                .where((sb) => selectedSubjectIds.contains(sb.id))
+                                .map((sb) => AcademicUnitSorter.normalizeArabic(sb.name))
+                                .toSet();
+                            final matchedForUnit = unitSpecific
+                                .where((sb) => chosenNames.contains(AcademicUnitSorter.normalizeArabic(sb.name)))
+                                .toList();
+                            subsToAssign = matchedForUnit.isNotEmpty
+                                ? matchedForUnit
+                                : subjects.where((sb) => selectedSubjectIds.contains(sb.id)).toList();
+                          }
+                          for (final sb in subsToAssign) {
+                            await instRepo.upsertTeacherAssignment(
+                              institutionId: widget.institutionId,
+                              teacherId: resolvedTeacherKey,
+                              subjectId: sb.id,
+                              academicUnitId: uId,
+                              academicYearId: yearId,
+                            );
+                            count++;
+                          }
+                        }
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text(s.t(
+                              'تم حفظ $count تكليفاً دراسياً للمعلم «${selectedProfile.fullName}» بنجاح ✓',
+                              'Saved $count teaching assignment(s) for "${selectedProfile.fullName}" ✓',
+                            )),
+                          ),
+                        );
+                      },
+                child: Text(s.t('حفظ التكليفات', 'Save Assignments')),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -766,6 +974,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                     onPressed: () => unawaited(
                                                       _openCreateOrEditTeacherDialog(
                                                         subjects: subjects,
+                                                        allUnits: units,
                                                         assignableUnits: assignableUnits,
                                                         years: years,
                                                       ),
@@ -828,6 +1037,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                           _openCreateOrEditTeacherDialog(
                                                             existing: p,
                                                             subjects: subjects,
+                                                            allUnits: units,
                                                             assignableUnits: assignableUnits,
                                                             years: years,
                                                           ),
@@ -869,43 +1079,51 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                 runSpacing: 8,
                                                 children: [
                                                   SizedBox(
-                                                    width: 220,
-                                                    child: DropdownButtonFormField<String>(
+                                                    width: 240,
+                                                    child: SeasSearchableSelect<String>(
+                                                      isDense: true,
+                                                      labelText: s.t('تصفية حسب المعلم', 'Filter Teacher'),
                                                       value: _assignTeacherFilter == 'ALL' ||
                                                               profiles.any((p) => p.id == _assignTeacherFilter)
                                                           ? _assignTeacherFilter
                                                           : 'ALL',
-                                                      isDense: true,
-                                                      isExpanded: true,
-                                                      decoration: InputDecoration(labelText: s.t('تصفية حسب المعلم', 'Filter Teacher')),
-                                                      items: [
-                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المعلمين', 'All Teachers'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                                      options: [
+                                                        SeasSelectOption<String>(
+                                                          value: 'ALL',
+                                                          label: s.t('كل المعلمين', 'All Teachers'),
+                                                        ),
                                                         for (final p in profiles)
-                                                          DropdownMenuItem<String>(value: p.id, child: Text(p.fullName, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                                          SeasSelectOption<String>(
+                                                            value: p.id,
+                                                            label: p.fullName,
+                                                            subtitle: p.specialization,
+                                                          ),
                                                       ],
-                                                      onChanged: (v) {
-                                                        if (v != null) setState(() => _assignTeacherFilter = v);
-                                                      },
+                                                      onChanged: (v) => setState(() => _assignTeacherFilter = v),
                                                     ),
                                                   ),
                                                   SizedBox(
-                                                    width: 210,
-                                                    child: DropdownButtonFormField<String>(
+                                                    width: 220,
+                                                    child: SeasSearchableSelect<String>(
+                                                      isDense: true,
+                                                      labelText: s.t('تصفية حسب المادة', 'Filter Subject'),
                                                       value: _assignSubjectFilter == 'ALL' ||
                                                               subjects.any((sb) => sb.id == _assignSubjectFilter)
                                                           ? _assignSubjectFilter
                                                           : 'ALL',
-                                                      isDense: true,
-                                                      isExpanded: true,
-                                                      decoration: InputDecoration(labelText: s.t('تصفية حسب المادة', 'Filter Subject')),
-                                                      items: [
-                                                        DropdownMenuItem<String>(value: 'ALL', child: Text(s.t('كل المواد', 'All Subjects'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                                      options: [
+                                                        SeasSelectOption<String>(
+                                                          value: 'ALL',
+                                                          label: s.t('كل المواد', 'All Subjects'),
+                                                        ),
                                                         for (final sb in subjects)
-                                                          DropdownMenuItem<String>(value: sb.id, child: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                                          SeasSelectOption<String>(
+                                                            value: sb.id,
+                                                            label: sb.name,
+                                                            subtitle: sb.code,
+                                                          ),
                                                       ],
-                                                      onChanged: (v) {
-                                                        if (v != null) setState(() => _assignSubjectFilter = v);
-                                                      },
+                                                      onChanged: (v) => setState(() => _assignSubjectFilter = v),
                                                     ),
                                                   ),
                                                 ],
@@ -915,6 +1133,7 @@ class _TeachersAndAssignmentsScreenState extends ConsumerState<TeachersAndAssign
                                                   _openAssignDialog(
                                                     teachers: profiles,
                                                     subjects: subjects,
+                                                    allUnits: units,
                                                     classes: assignableUnits,
                                                     years: years,
                                                   ),

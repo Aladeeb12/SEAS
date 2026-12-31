@@ -12,15 +12,17 @@ import '../../../../core/config/app_platform.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
+import '../../../academic/domain/entities/institutional_entities.dart';
 import '../../../academic/domain/entities/student_entity.dart';
 import '../../../exams/domain/entities/exam_entity.dart';
 import '../../../sheet_generator/domain/entities/omr_sheet_spec.dart';
+import '../../../stage2_integration/domain/repositories/stage2_integration_repository.dart';
 import '../../domain/entities/omr_grading_models.dart';
 import '../../domain/entities/submission_entity.dart';
 import '../providers/omr_providers.dart';
 import 'live_camera_omr_scanner_screen.dart';
-import 'sheet_studio_and_omr_lab_screen.dart';
 
 /// Unified Offline-First OMR Grading Hub (Batch Desktop Scanner + Android Live Camera + Review + Manual Override).
 class GradingHubScreen extends ConsumerStatefulWidget {
@@ -52,7 +54,6 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
 
   String? _selectedExamId;
   String _filter = 'all'; // all | review | clean
-  SheetIdentityMode? _overrideIdentityMode; // null => auto use exam.defaultIdentityMode
   bool _grading = false;
   int _batchDone = 0;
   int _batchTotal = 0;
@@ -164,10 +165,9 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
     try {
       final versionKeys = await _loadExamVersionKeys(exam);
       final primaryKey = versionKeys['A'] ?? exam.answerKeyForVersion('A');
-      final activeIdentityMode = _overrideIdentityMode ?? exam.defaultIdentityMode;
       final spec = OmrSheetLayoutSpec.forQuestionCount(
         primaryKey.length,
-        identityMode: activeIdentityMode,
+        identityMode: exam.defaultIdentityMode,
       );
 
       final engine = ref.read(omrEngineProvider);
@@ -447,22 +447,6 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      unawaited(
-                        Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => SheetStudioAndOmrLabScreen(
-                              initialInstitutionName: widget.institutionName,
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.print_outlined),
-                    label: Text(s.t('تصميم وطباعة ورقة إجابة قياسية', 'Design & Print Answer Sheet')),
-                  ),
                 ],
               ),
             ),
@@ -474,12 +458,54 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
           orElse: () => exams.first,
         );
 
-        return StreamBuilder<List<StudentEntity>>(
-          stream: studentRepo.watchStudents(widget.institutionId),
-          builder: (context, stSnap) {
-            final studentsById = {
-              for (final s in (stSnap.data ?? const <StudentEntity>[])) s.id: s,
-            };
+        final instRepo = ref.watch(institutionalRepositoryProvider);
+        final s2Repo = ref.watch(stage2IntegrationRepositoryProvider);
+
+        return StreamBuilder<List<AcademicUnitEntity>>(
+          stream: instRepo.watchAcademicUnits(widget.institutionId),
+          builder: (context, unitSnap) {
+            final allUnits = unitSnap.data ?? const <AcademicUnitEntity>[];
+            return StreamBuilder<List<TeacherProfileEntity>>(
+              stream: s2Repo.watchTeacherProfiles(widget.institutionId),
+              builder: (context, profSnap) {
+                final profiles = profSnap.data ?? const <TeacherProfileEntity>[];
+                return StreamBuilder<List<TeacherAssignmentEntity>>(
+                  stream: instRepo.watchTeacherAssignments(widget.institutionId),
+                  builder: (context, assignSnap) {
+                    final assignments = assignSnap.data ?? const <TeacherAssignmentEntity>[];
+                    Set<String>? allowedTeacherUnitIds;
+                    if (widget.filterTeacherId != null && widget.filterTeacherId!.isNotEmpty) {
+                      final myKeys = <String>{widget.filterTeacherId!};
+                      for (final tp in profiles) {
+                        if (tp.userId == widget.filterTeacherId || tp.id == widget.filterTeacherId) {
+                          myKeys.add(tp.id);
+                          if (tp.userId != null) myKeys.add(tp.userId!);
+                        }
+                      }
+                      allowedTeacherUnitIds = AcademicUnitSorter.expandAssignedUnitIds(
+                        directUnitIds: assignments
+                            .where((a) => a.isActive && myKeys.contains(a.teacherId))
+                            .map((a) => a.academicUnitId),
+                        allUnits: allUnits,
+                      );
+                    }
+
+                    return StreamBuilder<List<StudentEntity>>(
+                      stream: studentRepo.watchStudents(widget.institutionId),
+                      builder: (context, stSnap) {
+                        final allEnrolled = stSnap.data ?? const <StudentEntity>[];
+                        final studentsById = {
+                          for (final s in allEnrolled) s.id: s,
+                        };
+                        final linkableStudents = allowedTeacherUnitIds == null
+                            ? allEnrolled
+                            : allEnrolled
+                                .where(
+                                  (st) =>
+                                      st.academicUnitId != null &&
+                                      allowedTeacherUnitIds!.contains(st.academicUnitId!),
+                                )
+                                .toList();
 
             return StreamBuilder<List<SubmissionEntity>>(
               stream: subRepo.watchExamSubmissions(selectedExam.id),
@@ -509,16 +535,17 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           SizedBox(
-                            width: 280,
-                            child: DropdownButtonFormField<String>(
-                              isExpanded: true,
+                            width: 310,
+                            child: SeasSearchableSelect<String>(
+                              labelText: s.t('الاختبار النشط للتصحيح', 'Active Exam'),
                               value: selectedExam.id,
-                              decoration: const InputDecoration(labelText: 'الاختبار النشط'),
-                              items: [
+                              prefixIcon: Icons.assignment_turned_in_outlined,
+                              options: [
                                 for (final ex in exams)
-                                  DropdownMenuItem<String>(
+                                  SeasSelectOption<String>(
                                     value: ex.id,
-                                    child: Text('${ex.title} (${ex.questionCount} س)', maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    label: '${ex.title} (${ex.questionCount} س)',
+                                    subtitle: ex.subjectName,
                                   ),
                               ],
                               onChanged: (v) => setState(() {
@@ -527,43 +554,6 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                                 _loadedAuditPath = null;
                                 _selectedAuditPreviewBytes = null;
                               }),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 195,
-                            child: DropdownButtonFormField<SheetIdentityMode?>(
-                              isExpanded: true,
-                              value: _overrideIdentityMode,
-                              decoration: InputDecoration(
-                                labelText: s.t('نوع الورقة عند المسح', 'Sheet Scan Mode'),
-                              ),
-                              items: [
-                                DropdownMenuItem<SheetIdentityMode?>(
-                                  value: null,
-                                  child: Text(
-                                    s.t('افتراضي للاختبار', 'Exam Default'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                DropdownMenuItem<SheetIdentityMode?>(
-                                  value: SheetIdentityMode.qrCode,
-                                  child: Text(
-                                    s.t('أوراق QR-H', 'QR-H Sheets'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                DropdownMenuItem<SheetIdentityMode?>(
-                                  value: SheetIdentityMode.studentIdBubbleGrid,
-                                  child: Text(
-                                    s.t('شبكة الرقم الأكاديمي', 'Student ID Grid'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                              onChanged: (v) => setState(() => _overrideIdentityMode = v),
                             ),
                           ),
                           if (AppPlatform.supportsLiveCameraScanner)
@@ -578,24 +568,6 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                             icon: const Icon(Icons.document_scanner_outlined),
                             label: Text(s.t('استيراد صور / PDF وتصحيح الأوراق', 'Import Images / PDF & Grade')),
                             style: FilledButton.styleFrom(backgroundColor: SeasTheme.navyPrimary),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              unawaited(
-                                Navigator.of(context).push<void>(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => SheetStudioAndOmrLabScreen(
-                                      initialInstitutionName: widget.institutionName,
-                                      initialExamTitle: selectedExam.title,
-                                      initialSubjectName: selectedExam.subjectName,
-                                      initialQuestionCount: selectedExam.questionCount,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.print_outlined),
-                            label: Text(s.t('قالب ورقة الإجابة', 'Sheet Designer')),
                           ),
                           if (widget.canApproveResults && activeSub != null)
                             FilledButton.tonalIcon(
@@ -728,7 +700,7 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                                           s,
                                           activeSub,
                                           studentsById[activeSub.studentId],
-                                          stSnap.data ?? const <StudentEntity>[],
+                                          linkableStudents,
                                         );
 
                                   if (split) {
@@ -762,6 +734,12 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
         );
       },
     );
+  },
+);
+},
+);
+},
+);
   }
 
   Widget _buildReviewDetailCard(
@@ -812,17 +790,17 @@ class _GradingHubScreenState extends ConsumerState<GradingHubScreen> {
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        labelText: s.t('اختر الطالب المسجّل', 'Select Enrolled Student'),
-                      ),
-                      items: [
+                    SeasSearchableSelect<String?>(
+                      isDense: true,
+                      labelText: s.t('اختر الطالب المسجّل (ابحث بالاسم أو الرقم)', 'Select Enrolled Student'),
+                      value: null,
+                      options: [
                         for (final st in allStudents)
-                          DropdownMenuItem<String>(
+                          SeasSelectOption<String?>(
                             value: st.id,
-                            child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            label: '${st.fullName} (${st.academicNumber})',
+                            subtitle: st.classSection,
+                            searchKeywords: '${st.academicNumber} ${st.classSection ?? ""}',
                           ),
                       ],
                       onChanged: widget.canManualOverride

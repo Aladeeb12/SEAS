@@ -50,6 +50,7 @@ backend/data/*.db-wal
 *.sqlite3
 *.sqlite-shm
 *.sqlite-wal
+*.seasbackup
 backend/data/backups/
 backend/data/exports/
 backend/data/tenants/

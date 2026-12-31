@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/l10n/seas_strings.dart';
 import '../../../../core/theme/seas_theme.dart';
 import '../../../../core/utils/user_friendly_errors.dart';
+import '../../../../core/widgets/seas_modern_ui.dart';
 import '../../../../database/repository_providers.dart';
 import '../../../reports/data/exporters/offline_xlsx_gradebook_exporter.dart';
 import '../../domain/entities/institutional_entities.dart';
@@ -140,16 +141,24 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
                   ),
                   const SizedBox(height: 10),
                   if (classes.isNotEmpty)
-                    DropdownButtonFormField<String?>(
-                      isExpanded: true,
+                    SeasSearchableSelect<String?>(
+                      labelText: s.t('الفصل / الشعبة (بحث بالكتابة)', 'Class / Section (Type to search)'),
                       value: classes.any((u) => u.id == selectedUnitId) ? selectedUnitId : null,
-                      decoration: InputDecoration(labelText: s.t('الفصل / الشعبة', 'Class / Section')),
-                      items: [
-                        DropdownMenuItem<String?>(value: null, child: Text(s.t('غير معيّن', 'Unassigned'), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      options: [
+                        SeasSelectOption<String?>(
+                          value: null,
+                          label: s.t('غير معيّن', 'Unassigned'),
+                          icon: Icons.help_outline_rounded,
+                        ),
                         for (final c in classes)
-                          DropdownMenuItem<String?>(
+                          SeasSelectOption<String?>(
                             value: c.id,
-                            child: Text('${c.name} (${c.levelLabelAr})', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            label: c.name,
+                            subtitle: c.levelLabelAr,
+                            searchKeywords: c.code,
+                            icon: c.unitLevel == 'section'
+                                ? Icons.meeting_room_outlined
+                                : Icons.layers_outlined,
                           ),
                       ],
                       onChanged: (v) {
@@ -495,33 +504,43 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('ولي الأمر * (ابحث بالاسم أو الجوال أو البريد)', 'Guardian * (Search by name/phone)'),
+                    searchHintText: s.t('اكتب اسم ولي الأمر أو رقم جواله...', 'Type guardian name or phone...'),
                     value: selectedGuardianId,
-                    decoration: InputDecoration(labelText: s.t('ولي الأمر', 'Guardian')),
-                    items: [
+                    prefixIcon: Icons.family_restroom_outlined,
+                    options: [
                       for (final g in guardians)
-                        DropdownMenuItem<String>(value: g.id, child: Text(g.fullName, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => selectedGuardianId = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    value: selectedStudentId,
-                    decoration: InputDecoration(labelText: s.t('الطالب', 'Student')),
-                    items: [
-                      for (final st in students)
-                        DropdownMenuItem<String>(
-                          value: st.id,
-                          child: Text('${st.fullName} (${st.academicNumber})', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        SeasSelectOption<String>(
+                          value: g.id,
+                          label: g.fullName,
+                          subtitle: [
+                            if (g.phone != null && g.phone!.isNotEmpty) g.phone!,
+                            if (g.email != null && g.email!.isNotEmpty) g.email!,
+                          ].join(' • '),
+                          searchKeywords: '${g.phone ?? ""} ${g.email ?? ""}',
+                          icon: Icons.person_outline_rounded,
                         ),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => selectedStudentId = v);
-                    },
+                    onChanged: (v) => setDialogState(() => selectedGuardianId = v),
+                  ),
+                  const SizedBox(height: 10),
+                  SeasSearchableSelect<String>(
+                    labelText: s.t('الطالب * (ابحث بالاسم أو الرقم الأكاديمي أو الصف)', 'Student * (Search by name/ID/class)'),
+                    searchHintText: s.t('اكتب اسم الطالب أو رقمه الأكاديمي أو فصله...', 'Type student name, ID, or class...'),
+                    value: selectedStudentId,
+                    prefixIcon: Icons.school_outlined,
+                    options: [
+                      for (final st in students)
+                        SeasSelectOption<String>(
+                          value: st.id,
+                          label: '${st.fullName} (${st.academicNumber})',
+                          subtitle: st.classSection,
+                          searchKeywords: '${st.academicNumber} ${st.classSection ?? ""} ${st.guardianPhone ?? ""}',
+                          icon: Icons.badge_outlined,
+                        ),
+                    ],
+                    onChanged: (v) => setDialogState(() => selectedStudentId = v),
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(

@@ -203,6 +203,7 @@ class AuthSession {
   }
 
   AuthSession copyWith({
+    String? userId,
     String? userScope,
     String? accessToken,
     String? refreshToken,
@@ -225,7 +226,7 @@ class AuthSession {
     List<InstitutionMembershipSummary>? memberships,
   }) {
     return AuthSession(
-      userId: userId,
+      userId: userId ?? this.userId,
       userScope: userScope ?? this.userScope,
       institutionId: institutionId ?? this.institutionId,
       institutionCode: institutionCode ?? this.institutionCode,

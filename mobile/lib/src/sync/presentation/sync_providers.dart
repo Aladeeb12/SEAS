@@ -57,6 +57,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
   Future<AuthSession> signInUnified({
     required String identifier,
     required String password,
+    String? preferredInstitutionCode,
     bool rememberMe = true,
   }) async {
     final current = state.valueOrNull;
@@ -66,6 +67,7 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     final session = await auth.signInUnified(
       identifier: identifier,
       password: password,
+      preferredInstitutionCode: preferredInstitutionCode,
       rememberMe: rememberMe,
       studentRepo: studentRepo,
       userRepo: userRepo,
@@ -117,17 +119,47 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     await ref.read(supabaseAuthServiceProvider).sendPasswordResetEmail(email: email);
   }
 
-  /// Stage 2/3: Switches active institution strictly for THIS device session.
-  /// Pending outbox rows of the previous institution remain safely tagged with
-  /// their original `institution_id` and are NEVER pushed under the new session.
+  /// Stage 2/3: Switches active institution strictly for THIS device session
+  /// (supports BOTH Cloud SaaS multi-tenant sessions and Local multi-school teachers!).
   Future<AuthSession?> switchActiveInstitution(String targetInstitutionId) async {
     final current = state.valueOrNull;
-    if (current == null || !current.hasCloudToken) return current;
-    final updated = await ref.read(supabaseAuthServiceProvider).switchActiveInstitution(
-          currentSession: current,
-          targetInstitutionId: targetInstitutionId,
-          studentRepo: ref.read(studentRepositoryProvider),
-        );
+    if (current == null || targetInstitutionId == current.institutionId) return current;
+    final studentRepo = ref.read(studentRepositoryProvider);
+
+    if (current.hasCloudToken) {
+      final updated = await ref.read(supabaseAuthServiceProvider).switchActiveInstitution(
+            currentSession: current,
+            targetInstitutionId: targetInstitutionId,
+            studentRepo: studentRepo,
+          );
+      _setSession(updated);
+      return updated;
+    }
+
+    // Local multi-school account switch on the same device
+    final userRepo = ref.read(userManagementRepositoryProvider);
+    final targetUsers = await userRepo.listActiveAccounts(targetInstitutionId);
+    final matchedUser = targetUsers
+        .where((u) => u.emailOrUsername.trim().toLowerCase() == current.email.trim().toLowerCase())
+        .toList();
+    if (matchedUser.isEmpty) {
+      throw Exception('هذا الحساب غير مسجل في المدرسة المحددة محلياً.');
+    }
+    final nextUser = matchedUser.first;
+    final nextInst = await studentRepo.watchInstitution(targetInstitutionId).first;
+    final updated = current.copyWith(
+      userId: nextUser.id,
+      institutionId: targetInstitutionId,
+      institutionCode: nextInst?.code ?? current.institutionCode,
+      institutionName: nextInst?.name ?? current.institutionName,
+      institutionType: nextInst?.institutionType ?? current.institutionType,
+      fullName: nextUser.fullName,
+      role: nextUser.role.wireValue,
+      activeRoles: <String>[nextUser.role.wireValue],
+      permissions: nextUser.permissions,
+      linkedStudentId: nextUser.linkedStudentId,
+    );
+    await ref.read(supabaseAuthServiceProvider).saveSession(updated);
     _setSession(updated);
     return updated;
   }
