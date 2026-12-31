@@ -646,12 +646,10 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> with TickerProviderSt
                                       SeasSelectOption<String>(value: name, label: name),
                                   ],
                                   onChanged: (v) {
-                                    if (v != null) {
-                                      setDlg(() {
-                                        selectedSubjectName = v;
-                                        subjectCtrl.text = v;
-                                      });
-                                    }
+                                    setDlg(() {
+                                      selectedSubjectName = v;
+                                      subjectCtrl.text = v;
+                                    });
                                   },
                                 )
                               : TextField(

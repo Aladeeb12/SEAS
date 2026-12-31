@@ -158,9 +158,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                     options: [
                       for (final y in years) SeasSelectOption<String>(value: y.id, label: y.name),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setDlg(() => yearId = v);
-                    },
+                    onChanged: (v) => setDlg(() => yearId = v),
                   ),
                   const SizedBox(height: 10),
                   SeasSearchableSelect<String>(
@@ -170,9 +168,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                       for (final sb in allowedSubjects)
                         SeasSelectOption<String>(value: sb.id, label: sb.name),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setDlg(() => subjectId = v);
-                    },
+                    onChanged: (v) => setDlg(() => subjectId = v),
                   ),
                   if (allowedUnits.isNotEmpty) ...[
                     const SizedBox(height: 10),
@@ -322,12 +318,10 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                           SeasSelectOption<String>(value: name, label: name),
                       ],
                       onChanged: (v) {
-                        if (v != null) {
-                          setDialogState(() {
-                            selectedSubjectName = v;
-                            subjectCtrl.text = v;
-                          });
-                        }
+                        setDialogState(() {
+                          selectedSubjectName = v;
+                          subjectCtrl.text = v;
+                        });
                       },
                     )
                   else
@@ -1078,9 +1072,7 @@ class _QuestionBankScreenState extends ConsumerState<QuestionBankScreen> {
                                                   label: teacherNameById[aid] ?? s.t('معلم', 'Instructor'),
                                                 ),
                                             ],
-                                            onChanged: (v) {
-                                              if (v != null) setState(() => _selectedTeacherFilter = v);
-                                            },
+                                            onChanged: (v) => setState(() => _selectedTeacherFilter = v),
                                           ),
                                         ),
                                       ],

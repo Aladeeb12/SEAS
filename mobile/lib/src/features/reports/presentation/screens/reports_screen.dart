@@ -1470,7 +1470,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   for (final st in (stuSnap.data ?? const <StudentEntity>[])) st.id: st,
                 };
                 return StreamBuilder<List<StudentFeeAccountEntity>>(
-                  stream: pilotRepo.watchStudentFeeAccounts(widget.institutionId),
+                  stream: pilotRepo.watchFeeAccounts(widget.institutionId),
                   builder: (context, accSnap) {
                     var accounts = accSnap.data ?? const <StudentFeeAccountEntity>[];
                     if (activeYear != null) {

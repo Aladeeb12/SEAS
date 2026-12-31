@@ -13,7 +13,6 @@ import '../../../infrastructure/backends/supabase/supabase_backend_adapter.dart'
 import '../../academic/domain/repositories/student_repository.dart';
 import '../domain/entities/auth_session.dart';
 import '../domain/entities/rbac_permissions.dart';
-import '../domain/entities/user_account_entity.dart';
 import '../domain/repositories/user_management_repository.dart';
 
 /// Authenticated Session Manager implementing Stage A + Pilot security invariants:

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
@@ -18,7 +17,6 @@ import 'package:seas_mobile/src/features/sheet_generator/data/services/offline_p
 import 'package:seas_mobile/src/features/sheet_generator/data/services/offline_question_paper_pdf_generator.dart';
 import 'package:seas_mobile/src/features/sheet_generator/domain/entities/omr_sheet_spec.dart';
 import 'package:seas_mobile/src/features/stage2_integration/data/repositories/drift_stage2_integration_repository.dart';
-import 'package:seas_mobile/src/features/stage2_integration/domain/repositories/stage2_integration_repository.dart';
 
 AppDatabase _openMemoryDb() {
   return AppDatabase.forTesting(
@@ -33,8 +31,8 @@ Future<EmbeddedArabicFonts> _loadRepoArabicFonts() async {
   final reg = await File('assets/fonts/IBMPlexSansArabic-Regular.ttf').readAsBytes();
   final bold = await File('assets/fonts/IBMPlexSansArabic-Bold.ttf').readAsBytes();
   return EmbeddedArabicFonts(
-    regularTtf: ByteData.sublistView(reg),
-    boldTtf: ByteData.sublistView(bold),
+    regularTtf: reg,
+    boldTtf: bold,
   );
 }
 
@@ -184,17 +182,15 @@ void main() {
         examMax: 50,
         passPercentage: 50,
       );
-      expect(scheme.maxTotal, 100);
+      expect(scheme.maxTotalScore, 100);
 
       final savedCount = await s2Repo.saveStudentSubjectGradesBatch(
         institutionId: 'inst-gb',
         academicYearId: yr.id,
         academicUnitId: cls.id,
         subjectId: math.id,
-        homeworkMax: 20,
-        courseworkMax: 30,
-        examMax: 50,
-        rows: <({
+        scheme: scheme,
+        entries: <({
           String studentId,
           double homeworkScore,
           double courseworkScore,
@@ -224,11 +220,15 @@ void main() {
 
       // Excel template export & parse round-trip
       final templateBytes = OfflineXlsxGradebookExporter.exportManualGradebookTemplateXlsx(
-        homeworkHeader: scheme.homeworkLabel,
-        courseworkHeader: scheme.courseworkLabel,
-        examHeader: scheme.examLabel,
-        students: <({String academicNumber, String fullName, double? homework, double? coursework, double? exam})>[
-          (academicNumber: '260501', fullName: st1.fullName, homework: 19, coursework: 28, exam: 46),
+        subjectName: 'الرياضيات',
+        homeworkLabel: scheme.homeworkLabel,
+        homeworkMax: scheme.homeworkMax,
+        courseworkLabel: scheme.courseworkLabel,
+        courseworkMax: scheme.courseworkMax,
+        examLabel: scheme.examLabel,
+        examMax: scheme.examMax,
+        students: <({String academicNumber, String fullName, double hw, double cw, double ex, String? notes})>[
+          (academicNumber: '260501', fullName: st1.fullName, hw: 19, cw: 28, ex: 46, notes: 'ممتاز'),
         ],
       );
       final parsedRows = OfflineXlsxGradebookExporter.parseManualGradesFile(templateBytes);
@@ -243,16 +243,16 @@ void main() {
       final reportCardPdf = await pdfExporter.exportStudentReportCardsPdf(
         institutionName: 'مدارس التميز',
         academicYearName: yr.name,
-        termName: 'الفصل الأول',
-        homeworkLabel: scheme.homeworkLabel,
-        courseworkLabel: scheme.courseworkLabel,
-        examLabel: scheme.examLabel,
-        cards: <StudentReportCardData>[
-          StudentReportCardData(
+        termLabel: 'الفصل الأول',
+        homeworkColumnLabel: scheme.homeworkLabel,
+        courseworkColumnLabel: scheme.courseworkLabel,
+        examColumnLabel: scheme.examLabel,
+        cards: <StudentReportCardPayload>[
+          StudentReportCardPayload(
             studentName: st1.fullName,
             academicNumber: st1.academicNumber,
             className: cls.name,
-            rows: const <ReportCardSubjectLine>[
+            subjects: const <ReportCardSubjectLine>[
               ReportCardSubjectLine(
                 subjectName: 'الرياضيات',
                 homeworkScore: 18,
@@ -261,6 +261,8 @@ void main() {
                 courseworkMax: 30,
                 examScore: 44,
                 examMax: 50,
+                totalScore: 89,
+                maxTotalScore: 100,
               ),
             ],
           ),
@@ -403,13 +405,13 @@ void main() {
 
       // Target school owned by the user (`inst-target`)
       await stuRepo.upsertInstitution(id: 'inst-target', code: 'myschool', name: 'مدرستي الخاصة', enqueueOutbox: false);
-      final myOwner = await userRepo.createUser(
+      final myOwner = await userRepo.upsertUser(
         institutionId: 'inst-target',
         fullName: 'مدير مدرستي',
         emailOrUsername: 'myowner@school.ye',
         role: AppRole.institutionOwner,
         permissions: UserPermissions.fullAdmin,
-        rawPin: '998877',
+        newLocalPin: '998877',
       );
 
       final importRes = await backupSvc.restoreEncryptedBackup(
